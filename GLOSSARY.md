@@ -152,3 +152,19 @@ _Avoid_: Default (reserved for the default RAG arm)
 **Model role**:
 The named job a model call fills: generator, interviewer, scout, experiment, eval designer, supervisor, simulator or judge. Five roles are agents; generator, simulator and judge are not.
 _Avoid_: Provider, model (when the job is meant)
+
+## Running commands
+
+**Attempt log**:
+The append-only record in `manifests/` of every run of a Specwalk command, including runs that fail. Each run adds a start entry, written before any external call, and an outcome entry. Entries hold only fixed codes, IDs and counts, never response or error text. Earlier entries are never rewritten.
+_Avoid_: Run log, audit log
+
+**Completed**:
+The outcome of a run that finished its work.
+
+**Refused**:
+The outcome of a run that a rule stopped on purpose before it did the forbidden work, for example a window that reaches the cutoff. Recorded with a fixed reason code.
+
+**Aborted**:
+The outcome of a run stopped by a failure: a transport error, a timeout, an unexpected error or an interruption. Recorded with a fixed reason code.
+_Avoid_: Failed (as an outcome name)

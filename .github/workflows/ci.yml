@@ -1,4 +1,4 @@
-# Runs lint and tests on every pull request. Tests never call real services.
+# Runs lint, type checks and tests on every pull request. Tests never call real services.
 name: ci
 
 on:
@@ -9,7 +9,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -20,4 +24,5 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
+      - run: uv run pyright
       - run: uv run pytest
