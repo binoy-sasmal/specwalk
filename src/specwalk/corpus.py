@@ -1,32 +1,28 @@
 """The authoritative corpus commit (pre-registration section 4), checked under both readings."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import NamedTuple
 
-from specwalk.attempts import Reason, Refused
-from specwalk.clock import iso_z
+from specwalk.attempts import Aborted, Reason, Refused
 from specwalk.github import GitHub
 
 OWNER, NAME = "renovatebot", "renovate"
 CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)
 PINNED_SHA = "6f9411c7d48238544861baca9b6b484d73899b39"
-# shortcut: the server-side `since` filter only narrows paging; both readings re-check every
-# date client-side, and a first-parent walk that leaves the fetched set refuses. Widen the
-# margin if a run refuses with corpus_commit_not_found.
-_HISTORY_SINCE = CUTOFF - timedelta(days=31)
 
-# Only IDs, dates and parents: commit messages after the cutoff may quote holdout discussions.
+# Full history with no date filter (ADR-0012), and only IDs, dates and parents: commit
+# messages after the cutoff may quote holdout discussions.
 _HEAD_QUERY = """
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { defaultBranchRef { target { oid } } }
 }
 """
 _HISTORY_QUERY = """
-query($owner: String!, $name: String!, $oid: GitObjectID!, $since: GitTimestamp!, $after: String) {
+query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
   repository(owner: $owner, name: $name) {
     object(oid: $oid) {
       ... on Commit {
-        history(first: 100, after: $after, since: $since) {
+        history(first: 100, after: $after) {
           pageInfo { hasNextPage endCursor }
           nodes { oid committedDate parents(first: 100) { nodes { oid } } }
         }
@@ -39,7 +35,7 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $since: GitTimestamp!
 
 class Commit(NamedTuple):
     committed: datetime  # committer date, tz-aware
-    parents: tuple[str, ...]  # in git order: parents[0] is the first parent
+    parents: tuple[str, ...]  # assumed git order, parents[0] first (ADR-0012)
 
 
 def first_parent_reading(commits: dict[str, Commit], head: str) -> str:
@@ -50,9 +46,9 @@ def first_parent_reading(commits: dict[str, Commit], head: str) -> str:
         if commit.committed < CUTOFF:
             return sha
         if not commit.parents:
-            break
+            raise Refused(Reason.CORPUS_COMMIT_NOT_FOUND)
         sha = commit.parents[0]
-    raise Refused(Reason.CORPUS_COMMIT_NOT_FOUND)
+    raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
 
 
 def date_reading(commits: dict[str, Commit]) -> str:
@@ -75,12 +71,12 @@ def _committer_date(text: str) -> datetime:
 
 
 def fetch_history(gh: GitHub) -> tuple[str, dict[str, Commit]]:
-    """The default branch head and its history back to the paging margin, by SHA."""
+    """The default branch head and its full history, by SHA."""
     repo = {"owner": OWNER, "name": NAME}
     data = gh.graphql(_HEAD_QUERY, repo)["data"]
     head = data["repository"]["defaultBranchRef"]["target"]["oid"]
     commits: dict[str, Commit] = {}
-    variables = {**repo, "oid": head, "since": iso_z(_HISTORY_SINCE), "after": None}
+    variables = {**repo, "oid": head, "after": None}
     while True:
         data = gh.graphql(_HISTORY_QUERY, variables)["data"]
         history = data["repository"]["object"]["history"]
@@ -95,10 +91,12 @@ def fetch_history(gh: GitHub) -> tuple[str, dict[str, Commit]]:
 def check_corpus_commit(gh: GitHub) -> str:
     """Recompute both readings; refuse unless both equal the pinned SHA. Prints SHAs only."""
     head, commits = fetch_history(gh)
-    first_parent, by_date = first_parent_reading(commits, head), date_reading(commits)
-    print(f"first-parent reading: {first_parent}")
-    print(f"date reading:         {by_date}")
     print(f"pinned:               {PINNED_SHA}")
+    print(f"default branch head:  {head}")
+    first_parent = first_parent_reading(commits, head)
+    print(f"first-parent reading: {first_parent}")
+    by_date = date_reading(commits)
+    print(f"date reading:         {by_date}")
     if first_parent != by_date:
         raise Refused(Reason.CORPUS_READINGS_DISAGREE)
     if first_parent != PINNED_SHA:
@@ -111,7 +109,7 @@ query($owner: String!, $name: String!, $expression: String!) {
   repository(owner: $owner, name: $name) {
     object(expression: $expression) {
       __typename
-      ... on Blob { text isBinary isTruncated }
+      ... on Blob { text isTruncated }
       ... on Tree { entries { name type } }
     }
   }

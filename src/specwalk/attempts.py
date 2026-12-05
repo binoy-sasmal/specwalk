@@ -24,6 +24,7 @@ class Reason(StrEnum):
     CORPUS_NOT_PINNED = "corpus_not_pinned"
     CORPUS_COMMIT_NOT_FOUND = "corpus_commit_not_found"
     CORPUS_DATE_TIE = "corpus_date_tie"
+    CORPUS_HISTORY_INCOMPLETE = "corpus_history_incomplete"
     TRANSPORT_ERROR = "transport_error"
     TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"
@@ -32,6 +33,14 @@ class Reason(StrEnum):
 
 class Refused(Exception):
     """A deliberate refusal; the reason is a fixed code."""
+
+    def __init__(self, reason: Reason):
+        self.reason = Reason(reason)
+        super().__init__(self.reason.value)
+
+
+class Aborted(Exception):
+    """A failure a check detected (not a rule firing); the reason is a fixed code."""
 
     def __init__(self, reason: Reason):
         self.reason = Reason(reason)
@@ -89,6 +98,9 @@ def attempt(
         outcome, reason = "completed", None
     except Refused as refusal:
         outcome, reason = "refused", refusal.reason
+        raise
+    except Aborted as failure:
+        reason = failure.reason
         raise
     except TransportTimeout:
         reason = Reason.TRANSPORT_TIMEOUT

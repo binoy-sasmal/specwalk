@@ -5,7 +5,7 @@ import pytest
 
 from specwalk import cli
 from specwalk.attempts import Reason, Refused
-from specwalk.corpus import CUTOFF, PINNED_SHA
+from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub
 from specwalk.stage_a import setup
 
@@ -57,16 +57,15 @@ def test_setup_proceeds_when_both_readings_give_the_pinned_sha(tmp_path, capsys)
 
     assert setup(gh, clock, tmp_path) == 0
 
-    assert PINNED_SHA in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert HEAD in out and PINNED_SHA in out
     assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
     assert entries(tmp_path)[-1]["outcome"] == "completed"
     history_requests = [r for r in gh.requests if "history" in r.target]
     assert len(history_requests) == 2  # paged
-    for request in gh.requests:  # commit messages after the cutoff are never requested
-        assert "message" not in request.target and "author" not in request.target
-    for request in history_requests:  # a date filter narrows paging, never past the cutoff
-        assert request.variables is not None
-        assert datetime.fromisoformat(request.variables["since"]) < CUTOFF
+    for request in gh.requests:  # metadata only, full history: no messages, no date filter
+        for word in ("message", "author", "since", "until"):
+            assert word not in request.target
 
 
 @pytest.mark.parametrize(
@@ -121,6 +120,24 @@ def test_setup_stops_when_both_readings_agree_on_another_sha(tmp_path, capsys):
 
     assert info.value.reason == Reason.CORPUS_NOT_PINNED
     assert OTHER in capsys.readouterr().out
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+
+
+def test_setup_shows_the_first_parent_sha_when_the_date_reading_ties(tmp_path, capsys):
+    gh = history_fake(
+        HEAD,
+        {
+            HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA, OTHER]),
+            PINNED_SHA: ("2026-05-31T00:00:00Z", []),
+            OTHER: ("2026-05-31T01:00:00+01:00", []),  # the same instant
+        },
+    )
+
+    with pytest.raises(Refused) as info:
+        setup(gh, clock, tmp_path)
+
+    assert info.value.reason == Reason.CORPUS_DATE_TIE
+    assert PINNED_SHA in capsys.readouterr().out
     assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
 
 

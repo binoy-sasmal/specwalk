@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from specwalk.attempts import Reason, Refused
+from specwalk.attempts import Aborted, Reason, Refused
 from specwalk.corpus import (
     PINNED_SHA,
     Commit,
@@ -59,8 +59,15 @@ def test_both_readings(commits, head, first_parent, by_date):
     assert date_reading(commits) == by_date
 
 
-def test_first_parent_walk_stops_on_a_commit_missing_from_the_history():
+def test_first_parent_walk_aborts_on_a_commit_missing_from_the_history():
     commits = history(h=("2026-06-02T00:00:00Z", ["gone"]))
+    with pytest.raises(Aborted) as info:
+        first_parent_reading(commits, "h")
+    assert info.value.reason == Reason.CORPUS_HISTORY_INCOMPLETE
+
+
+def test_first_parent_walk_refuses_when_the_root_is_after_the_cutoff():
+    commits = history(r=("2026-06-01T00:00:00Z", []), h=("2026-06-02T00:00:00Z", ["r"]))
     with pytest.raises(Refused) as info:
         first_parent_reading(commits, "h")
     assert info.value.reason == Reason.CORPUS_COMMIT_NOT_FOUND
