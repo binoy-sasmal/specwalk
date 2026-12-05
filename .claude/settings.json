@@ -23,7 +23,9 @@
       "Bash(gh secret:*)",
       "Bash(gh workflow run:*)",
       "Bash(gh release:*)",
-      "Edit(./docs/pre-registration.md)"
+      "Edit(./docs/pre-registration.md)",
+      "WebSearch",
+      "WebFetch"
     ]
   }
 }

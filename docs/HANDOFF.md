@@ -1,6 +1,6 @@
 # Handoff: from planning to development
 
-*Written 2026-12-05, at the end of the planning phase. Read with `docs/plan.md` (v3.7) and `docs/pre-registration.md` (v3).*
+*Written 2026-12-05, at the end of the planning phase. Read with `docs/plan.md` (v3.8) and `docs/pre-registration.md` (v3).*
 
 ## What Specwalk is
 
@@ -36,7 +36,8 @@ A multi-agent discovery system for the phase before an AI system is built: it in
 ## Current state
 
 - Plan v3.7 and pre-registration v3 complete; author inputs filled (attestation and owner decision dated 2026-12-05).
-- Local repository initialised. Nothing committed yet.
+- Steps 1–3 below are done: the repo is public, issue #1 exists, and the stage A commit (`a0198ed`) is timestamped there.
+- Step 4 is done: `GLOSSARY.md` and ADRs 0001–0010 (in `docs/adr/`). A pre-registration clarification (deviation log, 2026-12-05) must be merged before any development collection.
 
 ## Next steps (in order)
 

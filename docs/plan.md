@@ -1,4 +1,4 @@
-# Specwalk: High-Level Project Plan (v3.7)
+# Specwalk: High-Level Project Plan (v3.8)
 
 *Project name: **Specwalk** (repository `specwalk`, Python package and CLI `specwalk`, benchmark `specwalk-bench`). Status: ready to start P0, December 2026. Revised after three independent audits and a review against the [AI System Design Guide](https://github.com/ombharatiya/ai-system-design-guide) (chapters 06, 07, 08, 10, 12, 13, 14).*
 
@@ -14,19 +14,19 @@
 
 ### Solo setup
 
-The product is designed for real engagements with workflow owners, source owners and approvers. **Evaluating the project**, however, is done by one person, so the roles the audits assumed are filled as follows:
+The product is designed for real engagements with decision owners, source owners and custodians. **Evaluating the project**, however, is done by one person, so the roles the audits assumed are filled as follows:
 
 | Role in the plan | Solo substitute | Limitation |
 |---|---|---|
-| Real case and workflow owner | **Public reference case:** an open-source project with versioned documentation and active GitHub Discussions or issues. The owner decision is written down by the project author: **what the pilot promises to answer, from which documentation version**, e.g. *"Can a docs assistant for project X answer user questions about version N, and which kinds of question can it safely promise to answer?"* | A public case, not a customer engagement; presented as "real users, public data". The pilot decision, cost of error and acceptable coverage threshold are the author's judgements and are labelled as such. |
+| Real case and decision owner | **Public reference case:** an open-source project with versioned documentation and active GitHub Discussions or issues. The owner decision is written down by the project author: **what the pilot promises to answer, from which documentation version**, e.g. *"Can a docs assistant for project X answer user questions about version N, and which kinds of question can it safely promise to answer?"* | A public case, not a customer engagement; presented as "real users, public data". The pilot decision, cost of error and acceptable coverage threshold are the author's judgements and are labelled as such. |
 | Real user questions | Discussion and issue texts, word for word, collected **before** reading the docs | Askers may not reflect every user group |
 | Source versions | Docs versioned through git tags and releases | — |
 | Ground truth and confirmed gaps | Maintainers' accepted answers, and replies confirming something isn't documented | Not every question has a maintainer answer. A maintainer reply is evidence about the version and circumstances discussed; a working fix in a thread does **not** show the answer was documented at the cutoff. |
 | Acceptance custodian | **Time-based holdout:** a script collects questions posted after a cutoff date, with their maintainer answers, and seals them (separate private repo or encrypted file) before any building. The author doesn't read them before all three systems' predictions are locked. | An auditable self-blind procedure under the author's control; independent custody would be a stronger claim |
 | Independent evaluation | **Hyper-τ-bench**, written and held out by others | Measures the whole discovery intervention end to end (not RAG); an interviewer-specific claim needs a run that varies only the interviewer |
 | Second engineer for the handover | **A coding agent** from a different vendor builds from the handover bundle in a clean environment with builder-visible inputs only; every repair, clarification, workaround and failure is logged, and the result must reproduce | A machine-handover claim, not human usability. Vendor diversity doesn't guarantee independent blind spots. |
-| Stakeholders to interview | **Simulators based on real discussion threads**: facts the asker knew are kept separate from maintainer-only answers; unsupported follow-ups get "unknown"; evaluation uses fresh pre-cutoff threads | Simulated, not live. The author still chooses threads and what each persona knows. Human minutes, deferral and automation bias can't be inferred from simulators. |
-| Human review (cheapest credibility gain) | **One asynchronous review** by a maintainer or experienced project user after P0: show the proposed support promise, one costly error and two concrete examples; ask which questions they would promise to answer and what they would send to a human. Publish the correction and how it changed the scope, with permission. | Optional; no standing collaborator needed |
+| Stakeholders to interview | **Simulators based on real discussion threads**: facts the asker knew are kept separate from maintainer-only answers; unsupported follow-ups get "unknown"; development personas come from the non-reserved development pool and evaluation personas from the pre-window pool (discussions created in [2025-06-01, 2025-12-01)); personas hold asker-known facts only (ADR-0010) | Simulated, not live. The author still chooses threads and what each persona knows. Human minutes, deferral and automation bias can't be inferred from simulators. |
+| Human review (cheapest credibility gain) | **One asynchronous review** by a maintainer or experienced project user after P0: show the proposed promise, one costly error and two concrete examples; ask which questions they would promise to answer and what they would send to a human. Publish the correction and how it changed the scope, with permission. | Optional; no standing collaborator needed |
 
 **Choosing the reference project:** active Discussions with maintainer answers, documentation across several versions, known outdated or missing documentation, and an open licence that allows redistribution.
 
@@ -68,7 +68,7 @@ Initial focus: **internal knowledge assistants (RAG)**.
 | User | What they get |
 |---|---|
 | Forward-deployed engineers, solution architects, AI consultants | Evidence-backed discovery and a build-ready handover |
-| Workflow and decision owners | A clear decision (build / pilot scope / don't build) backed by inspectable evidence |
+| Decision owners | A clear decision (build / scoped pilot / don't build) backed by inspectable evidence |
 | Internal AI / platform teams | Consistent intake for AI use cases |
 | Builders and coding agents | Spec, development eval set, tested configs, through CLI, MCP or the Skill |
 
@@ -128,9 +128,9 @@ Initial focus: **internal knowledge assistants (RAG)**.
 |---|---|
 | `spec.yaml` | Requirements with evidence, decision owner, approval state, dependencies. Evidence uses block-level locators (`doc / page / block`) plus parser name, version and tier, so a reviewer can open exactly the cited region. |
 | `data_report.yaml` | Sources, sampling method and limits, parser findings, permission model, answerability per question |
-| `decisions.md` | Each architecture decision as a falsifiable prediction: hypothesis, evidence, experiment, result, decision. Values without case-specific evidence are marked as *defaults*. "One candidate", "search only" and "don't build" are allowed outcomes. |
+| `decisions.md` | Each architecture decision as a falsifiable prediction: hypothesis, evidence, experiment, result, decision. Values without case-specific evidence are marked as *unexamined settings*. "One candidate", "search only" and "don't build" are allowed outcomes. |
 | `configs/*.yaml` | Configs that follow an **explicit config contract**; the runner rejects unsupported fields |
-| `eval/dev.jsonl` | Development questions with expected evidence (stable source spans) and expected behaviour: answer / abstain / restricted / outdated |
+| `eval/dev.jsonl` | Development questions with expected evidence (stable source spans) an expected action (answer / decline / clarify / refer), case flags (restricted, outdated), and its origin: pool case or designer-added (never derived from reserved or holdout material) |
 | `assumptions_and_risks.md` | Open decisions, conflicts, sampling limits, feasibility verdict |
 | `data_card.md` (draft) | Provenance, how each corpus was acquired, licensing, PII findings, known gaps. Built from the scout's findings, for a human to complete. |
 
@@ -143,7 +143,7 @@ Initial focus: **internal knowledge assistants (RAG)**.
 1. **Pinned runner.** Every experiment pins the corpus and index identity, parser and chunker versions, retrieval settings, model and cache policy, and runs on an isolated index with a fresh evaluation cache.
 2. **One uncertainty at a time.** The first experiment changes a single variable. *Example:* a stakeholder needs an exception that appears in a table; the parser drops that row. Compare the current parser with a table-preserving one, holding retrieval and generation fixed. Measure whether the row survives parsing, authorised evidence recall at top-k, supported answers, and the added ingestion cost. If the row survives both parsers, the hypothesis fails, and that is reported.
 3. **Same runner for the default and the discovery-informed build.** Anything the builder had to repair or improvise is logged as a handover defect, not credited to discovery.
-4. **Freeze, then accept.** The frozen build is scored once on the sealed acceptance set, in a separate environment. Results are reported as raw counts with denominators, separately for answerable, unanswerable, restricted and outdated cases, with human adjudications and disagreements.
+4. **Freeze, then accept.** The frozen build is scored once on the sealed acceptance set, in a separate environment. Results are reported as raw counts with denominators, by label state, with restricted and outdated cases flagged, with human adjudications and disagreements.
 5. **Diagnose along the provenance chain:** source span → parsed text → index membership → authorised retrieval rank → context given to the generator → final claim. Failure classes: ingestion loss, chunking artifact, missed chunks (low recall), wrong chunks (low precision), stale embeddings or index, wrong version, permission error, lost in the middle, unsupported answer, made-up citation, over-hedged answer, faulty expected answer, ambiguous request. Retrieval is also measured per component (Recall@k, MRR, nDCG) alongside supported answers.
 6. Acceptance failures that inform a change become regression cases. Any later acceptance claim needs fresh held-back cases.
 
@@ -161,7 +161,7 @@ Each option is linked to the failure pattern that justifies trying it, so propos
 | Answers need chains of relationships across documents | GraphRAG, **only if** at least 30% of sorted retrieval failures need multi-hop links |
 | Outdated or low-authority sources outrank official ones | Source authority and version as ranking signals |
 
-Options without case-specific evidence are recorded as defaults, not decisions.
+Options without case-specific evidence are recorded as unexamined settings, not decisions.
 
 ### evalgate-rag prerequisites (from code inspection)
 
@@ -179,18 +179,18 @@ Options without case-specific evidence are recorded as defaults, not decisions.
 
 **Acceptance integrity**
 - **Time-based holdout:** acceptance cases are questions posted after a cutoff date, collected by script with their maintainer answers and sealed before any building or candidate selection.
-  - **Pre-registered:** cutoff, collection window, eligibility rules, duplicate handling and exclusions are frozen before any results are inspected. A hash and case count of the sealed set are recorded.
+  - **Pre-registered:** cutoff, collection window, eligibility rules, duplicate handling and exclusions are frozen before any results are inspected. A hash and group count of the holdout are recorded.
   - **Time boundaries apply to replies and edits too:** a pre-cutoff development thread can acquire a post-cutoff answer, which is excluded. Persona and development inputs use only cutoff-valid material.
   - **No live access:** evaluated agents have no live GitHub or web search. Cases are split by underlying information need, so paraphrases of the same question can't fall on both sides of the cutoff; near-duplicates of development questions are removed from the holdout by script. (In real engagements, an independent custodian holds this set.)
-  - **Corpus frozen at the cutoff.** Maintainers often update docs because of a question, so each holdout question is scored against the docs **as they were at the cutoff**. Anything missing then is a genuine gap, and the correct behaviour is to abstain.
-  - **Version mentions are a triage signal.** The script tags questions by the version they mention. If the frozen docs explicitly support "unavailable in this release", that is a valid answer; if evidence simply can't be found, the case is *unresolved* (section 4), not an automatic abstention case.
+  - **Corpus frozen at the cutoff.** Maintainers often update docs because of a question, so each holdout question is scored against the docs **as they were at the cutoff**. Anything missing then is a genuine gap, and the expected action is to decline (label state *not documented*).
+  - **Version mentions are a triage signal.** The script tags questions by the version they mention. If the frozen docs explicitly support "unavailable in this release", that is a valid answer; *not documented* may be assigned only after the full evidence search in pre-registration section 12, with the search recorded; otherwise the case is *undeterminable*, not an automatic decline.
   - **Order: freeze → predict → label blind → score.** Commit the scoring rubric before opening the holdout; lock the predictions of every compared system; then label expected evidence from the question, the maintainer reply and the frozen docs **while predictions stay hidden**; score once afterwards.
 - **Three outcomes on the same questions:** closed book (no retrieval), default RAG, and discovery-informed RAG. Closed book vs. RAG shows the effect of supplying retrieved context (it can't rule out memorisation); default vs. discovery-informed RAG, with all other settings fixed, isolates the value of the tested discovery decision. Public discussions are likely in training data, so the cutoff is set after the generator model's training cutoff where possible.
 
 **Eval integrity**
 - Acceptance and held-out data are kept out of every agent's sandbox, including git history, caches and mounted volumes; no shared writable storage between runs.
 - **Holdout isolation is enforced before P3**, since the acceptance result depends on the builder having had no access to held-out material through files, history, mounts or caches. P4 expands the integrity suite.
-- **Harness canaries** (tasks that are impossible because of how the harness is set up) are included; a "pass" on one means the harness is broken. These are distinct from **valid abstention cases**: correctly declining an unanswerable request passes.
+- **Harness canaries** (tasks that are impossible because of how the harness is set up) are included; a "pass" on one means the harness is broken. These are distinct from **valid declines**: correctly declining an unanswerable request passes.
 - What actually ran is recorded from the executing side, never taken from an agent's own account.
 - **Development runs return executor-measured diagnostics** to the experiment agent: at which stage of the provenance chain the evidence was lost (parsing, indexing, ranking, generation). It needs this to choose its next experiment. It never receives grader rationale or anything from the acceptance set, which stays sealed.
 - Any LLM judge is calibrated against human labels on a sample, and the agreement rate is reported.
@@ -237,7 +237,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 - **Pending questions through MCP's Multi Round-Trip Requests.** In the stateless MCP 2026-07-28 spec, a tool returns `resultType: "input_required"`; the client fulfils the embedded requests and reissues the original call with `inputResponses`, echoing `requestState` when supplied. Each engagement is passed as an explicit handle created by the engine, so state lives in the engine, not in the session. **The fallback (pending question returned from a normal tool call, answered in a later call) is used whenever the client lacks the required elicitation capability**, including clients on the new revision.
 - **Model access:** sampling through the client is deprecated, so the engine uses the user's own model key.
 - **Modular model layer:**
-  - Code asks for a **role** (`generator`, `interviewer`, `scout`, `experiment`, `simulator`, `judge`), never a provider. `registry.yaml` maps each role to provider, model and parameters, so switching to Anthropic, OpenAI, Bedrock or others is a config change.
+  - Code asks for a **role** (`generator`, `interviewer`, `scout`, `experiment`, `eval_designer`, `supervisor`, `simulator`, `judge`), never a provider. `registry.yaml` maps each role to provider, model and parameters, so switching to Anthropic, OpenAI, Bedrock or others is a config change.
   - Adapters: `openai_compat` first (Groq, OpenAI, DeepSeek, Cerebras, Together, OpenRouter, local vLLM / Ollama, via `base_url`), then `anthropic`, then `bedrock` (Converse API) when needed.
   - **Capability profile per model:** tool calling, structured output, reasoning-effort parameter, context size, rate limits, **training cutoff**, and **where data is processed**. The harness refuses an acceptance run if the generator's training cutoff is on or after the holdout cutoff, and the registry can block providers for confidential corpora.
   - Shared rate limiter (reads `retry-after` and rate-limit headers), budget gateway, and a response cache keyed by provider, model, parameters and prompt hash.
@@ -260,7 +260,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
   4. Outbound requests are limited to an allowlist.
   5. Outputs are checked for exfiltration markers, as a backstop only.
 - **Parser workers are sandboxed:** they handle untrusted files, so they run with no cloud metadata access and restricted outbound network.
-- **Approvals bound to what was shown:** each approval is tied to a hash of the exact spec revision or artifact the person saw, expires, and shows the actual artifact rather than a summary. Answers relayed through someone else's chat stay *pending* until the owner confirms through an identified channel.
+- **Approvals bound to what was shown:** each approval is tied to a hash of the exact spec revision or artifact the person saw, expires, and shows the actual artifact rather than a summary. Answers relayed through someone else's chat stay *pending* until the decision owner confirms through an identified channel.
 - A test for content that is correctly retrieved but outdated.
 - The reference case uses an openly licensed public corpus that may be redistributed.
 
@@ -273,7 +273,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 
 1. **Acceptance measures agreement with the author** → sealed time-based holdout collected by script, separate environment, split by information need, Hyper-τ-bench as an evaluation written by others, fresh held-back cases (a later cutoff) for every new acceptance claim.
 2. **Downstream gains credited to the wrong component** → same pinned runner, one variable changed, builder repairs logged as handover defects.
-3. **Plausible architectures mistaken for useful predictions** → falsifiable hypotheses; defaults marked as defaults.
+3. **Plausible architectures mistaken for useful predictions** → falsifiable hypotheses; unexamined settings marked as such.
 4. **Solo author bias** (one person writes the code, picks the case and makes the owner decision) → public case with real user questions, holdout sealed by script, simulators based on real threads, external benchmark, claims limited to "real users, public data".
 5. **Unsuitable reference project** (too few maintainer answers, little version history) → selection criteria checked in P0 before committing; switch projects if they aren't met.
 6. **The sample can't support the promise** → record how the sample was selected and its limits; test for outdated content; gaps confirmed by maintainer replies where available, otherwise left as *unresolved*.
@@ -284,9 +284,9 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| **P0: A decision worth testing (solo)** | 1. Pick the reference project against the selection criteria. 2. Write down the owner decision, the costly error and what evidence would change it, **before** reading the docs. 3. Follow `pre-registration.md`: stage A commit → development collection → P1a reserve → the pre-registered judgeability sample (20 development cases traced by hand through the frozen docs, recording where evidence is found, missing, outdated or ambiguous) → duplicate tuning → stage B commit → holdout collected and sealed once. 4. Any further tracing, candidate selection or building waits until the holdout is sealed. 5. Make the decision in writing: build, scoped pilot (for which kinds of question), or don't build. | A written decision that the evidence changed **or confirmed**, a clear costly error, and a sealed holdout. If the project fails the selection criteria, pick another one. |
+| **P0: A decision worth testing (solo)** | 1. Pick the reference project against the selection criteria. 2. Write down the owner decision, the costly error and what evidence would change it, **before** reading the docs. 3. Follow `pre-registration.md`: stage A commit → development collection → P1a reserve → the pre-registered judgeability sample (20 development cases traced by hand through the frozen docs, recording where evidence is found, missing, outdated or ambiguous) → duplicate tuning → stage B commit → holdout collected and sealed once. 4. Any further tracing, candidate selection or building waits until the holdout is sealed. 5. Make the decision in writing: build, scoped pilot (which question types are promised), or don't build. | A written decision that the evidence changed **or confirmed**, a clear costly error, and a sealed holdout. If the project fails the selection criteria, pick another one. |
 | **P0.5: evalgate-rag prerequisites (narrowed)** | Only what the first experiment needs: ingestion that keeps locators, config contract, development set as input, isolated reproducible runs | A chunking change produces a new fingerprint; configs are validated; **a baseline run reproduces from a clean index**. Role-scoped retrieval is enforced and tested here if the corpus is restricted or disclosure is the costly error (consistent with section 8); otherwise later. |
-| **P1a: One complete path** | Supervisor and state machine, interviewer, scout with deterministic tools, versioned proposals, owner approval, CLI. Single-agent comparison. **First single-variable comparison** on evalgate-rag. | On the known case **and one unseen variation**: provenance preserved, costly issue caught or correctly escalated, config accepted by the runner without repair, development result reproduced from a clean index |
+| **P1a: One complete path** | Supervisor and state machine, interviewer, scout with deterministic tools, versioned proposals, decision-owner approval, CLI. Single-agent comparison. **First single-variable comparison** on evalgate-rag. | On the known case **and one unseen variation**: provenance preserved, risk finding caught or correctly escalated, config accepted by the runner without repair, development result reproduced from a clean index |
 | **P1b: Host round trip** | Minimal MCP server and Skill: start → pending question → answer → resume | The same paused interview completes in two named clients; survives a restart and a duplicate answer; costs and human interventions recorded |
 | **P2: Experiment agent and eval designer** | Falsifiable decision loop; development set refinement; semantic checker experiment | Each decision has a hypothesis that could fail; the semantic checker is kept only if earned |
 | **P3: Closed loop and acceptance** | Frozen build; one acceptance run on the sealed holdout in a separate environment; diagnosis along the provenance chain | **First showable release:** a reproducible result that changed or confirmed a deployment decision. A negative result counts. |
@@ -306,7 +306,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 | **P2** | Freeze and version the development set for each comparison. If a failure reveals a missing case, create a new development version and rerun both configurations. Executor-measured diagnostics to the experiment agent; option catalogue in use. |
 | **Before P3** | Holdout isolation enforced: no access to held-out material through files, git history, mounts or caches. |
 | **P3** | Run all three outcomes (closed book, default RAG, discovery-informed RAG). Follow freeze → predict → label blind → score. Decide before the acceptance run how the P4 handover will be scored: if the coding agent reproduces the identical frozen build and index, compare against the existing result; if its build differs materially, log the difference and use fresh held-back cases (a later cutoff) for any new acceptance claim. |
-| **P4** | Expanded integrity suite (harness canaries vs. valid abstentions, executor-side logs); judge calibration; pinned simulators; pinned Hyper-τ-bench run; spot-checks for supervisor and eval designer. Deferral and automation bias are measured only with real people (e.g. the maintainer review), never from simulators. |
+| **P4** | Expanded integrity suite (harness canaries vs. valid declines, executor-side logs); judge calibration; pinned simulators; pinned Hyper-τ-bench run; spot-checks for supervisor and eval designer. Deferral and automation bias are measured only with real people (e.g. the maintainer review), never from simulators. |
 | **P5** | Draft data card output; provider capability profiles; write-up describes the demonstrated workflow. |
 
 **The 5-minute walkthrough (target portfolio artifact):** the promise under consideration → the source evidence that challenged or confirmed it → the decision → the measured downstream consequence on the sealed holdout → what the coding agent still misunderstood in the handover.
@@ -314,7 +314,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 ## 15. Open questions
 
 1. ~~Which reference project?~~ Decided: Renovate (v3.6).
-2. The owner decision and costly error for Renovate: drafted in `pre-registration.md`; the author confirms it before reading the docs.
+2. ~~The owner decision and costly error for Renovate?~~ Decided: confirmed by the author on 2026-12-05, before reading the docs (`pre-registration.md` section 3).
 3. ~~Cutoff and sealing?~~ Decided: 1 June 2026; sealing procedure in `pre-registration.md`.
 4. Which single corpus defect and evalgate-rag config change will the first experiment test?
 5. What improvement over the single agent justifies the multi-agent design, at the stakeholder's time and cost budget?
@@ -322,6 +322,13 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 7. Which coding agent attempts the handover, and what counts as a failed handover?
 
 ---
+
+## Changes in v3.8 (vocabulary and ADRs)
+
+- Vocabulary aligned with `GLOSSARY.md` and the pre-registration: decline (not abstain), expected action and case flags, label states including *not documented*, unexamined settings (not defaults), decision owner, promise, risk finding, groups as the counting unit.
+- Development-set cases record their origin (pool case or designer-added); persona pools fixed (ADR-0010).
+- Model roles listed in full (eight).
+- Decisions from now on are recorded as ADRs in `docs/adr/`.
 
 ## Changes in v3.7 (name)
 
