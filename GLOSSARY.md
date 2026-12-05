@@ -153,6 +153,17 @@ _Avoid_: Default (reserved for the default RAG arm)
 The named job a model call fills: generator, interviewer, scout, experiment, eval designer, supervisor, simulator or judge. Five roles are agents; generator, simulator and judge are not.
 _Avoid_: Provider, model (when the job is meant)
 
+## The corpus
+
+**Authoritative corpus commit**:
+The commit the reference case's corpus is built from: the last commit on the default branch with a committer date before the cutoff (pre-registration section 4), pinned as `6f9411c7d48238544861baca9b6b484d73899b39`. Stage A setup recomputes it under both readings and stops unless both give the pinned SHA.
+
+**First-parent reading**:
+The authoritative corpus commit found by following each commit's first parent from the default branch head to the first commit with a committer date before the cutoff.
+
+**Date reading**:
+The authoritative corpus commit found as the commit with the latest committer date before the cutoff among all commits in the default branch's history. A tie refuses.
+
 ## Running commands
 
 **Attempt log**:
