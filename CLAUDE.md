@@ -57,3 +57,17 @@ The project owner (Binoy) makes the decisions. Your job is to propose, ask and i
 - Be concise. Lead with what you did or what you need.
 - When something is skipped or unverified, say so explicitly.
 - Ask one clear question when blocked rather than guessing.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for binoy-sasmal/specwalk, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` at the repo root plus `docs/adr/`. See `docs/agents/domain.md`.
