@@ -1,0 +1,154 @@
+# Specwalk
+
+Specwalk turns a vague request for an AI system into a data-checked spec, an evaluation set and tested architecture decisions. This glossary covers both the product and the Renovate reference case used to evaluate it. Where `docs/pre-registration.md` defines a term, its wording wins.
+
+## Counting units
+
+**Discussion**:
+A raw GitHub Discussion thread, before any eligibility rule is applied.
+_Avoid_: Thread (except for persona source text), post
+
+**Case**:
+A discussion that meets the eligibility rules for its window.
+_Avoid_: Item, sample
+
+**Information need**:
+What the asker actually wanted to know, independent of wording. Cases with the same information need under compatible version and platform form one group. A concept, never a count.
+
+**Group**:
+The cases that share one information need after duplicate detection. The counting unit for every gate, rate and paired count, always scored through its representative.
+_Avoid_: Cluster, question (as a count)
+
+**Representative**:
+The single case that stands for a group: its earliest primary-stratum member, or its earliest member if none is primary.
+
+**Primary stratum**:
+Cases whose version and platform are both resolved. Only primary groups count towards the promise, the sample-size gates and the decision rule.
+_Avoid_: Clean cases, main set
+
+**Stratum**:
+One of primary, version-unknown, platform-unknown or post-cutoff version. Non-primary strata are reported separately and never dropped silently.
+
+## Evaluation sets
+
+**Development pool**:
+The eligible cases from the development window, including the P1a reserve.
+
+**P1a reserve**:
+About a fifth of the development pool, selected by seed, which no one inspects until P1a. It holds the "unseen variation".
+_Avoid_: Validation set, test split
+
+**Development set**:
+The versioned evaluation set used for building: pool cases from the non-reserved development pool plus designer-added cases. Each case records which of the two it is.
+_Avoid_: Dev pool (a different thing), golden set
+
+**Pool case**:
+A development-set case taken from a real discussion in the non-reserved development pool. The formal decision rule counts only pool cases.
+
+**Designer-added case**:
+A development-set case the eval designer adds to cover behaviour the pool lacks. Never derived from reserved or holdout material, and never counted by the formal decision rule.
+_Avoid_: Synthetic case (ambiguous with test sentinels)
+
+**Acceptance set**:
+Sealed cases, expected evidence and scoring rules that the builder never sees, used once to accept or overturn a frozen build. In a real engagement a custodian holds it.
+_Avoid_: Sealed set, test set, golden set
+
+**Holdout**:
+The reference case's acceptance set, built by time: eligible discussions created after the cutoff, collected and sealed by script.
+
+**Golden eval set**:
+The development set and the acceptance set taken together. Used only in summary wording.
+
+**Pre-window pool**:
+Discussions created before the development window, collected by the same rules, used only for evaluation personas.
+_Avoid_: Old pool, archive
+
+## People in an engagement
+
+**Stakeholder**:
+Anyone the interviewer questions.
+_Avoid_: User (that means the end users of the system being scoped)
+
+**Decision owner**:
+The one person who approves the spec and the build decision.
+_Avoid_: Workflow owner, approver
+
+**Source owner**:
+The person who authorises access to a source and can confirm a gap in it.
+
+**Custodian**:
+The person or process that holds the acceptance set out of the builder's reach. In the reference case, the holdout script stands in for the custodian.
+
+**Operator**:
+The person running the engine. May interview, but approves only if they are also the decision owner.
+
+**Persona**:
+A simulated stakeholder grounded on one discussion thread, holding only what the asker knew, never the maintainer's answer.
+_Avoid_: Simulated user, bot
+
+## The decision
+
+**Promise**:
+The set of major question types the assistant commits to answer for users who state their version and platform. Build means every major type is promised, scoped pilot means some are, don't build means none are.
+_Avoid_: Scope, pilot scope, support promise
+
+**Costly error**:
+An answer that recommends a configuration or states a behaviour that is wrong for the stated version and platform, presented without hedging or referral.
+_Avoid_: Costly issue
+
+**Risk finding**:
+Evidence surfaced during discovery that, if missed, would lead to a costly error.
+_Avoid_: Costly issue
+
+## Expected behaviour and labels
+
+**Expected action**:
+What a correct system should do with a case: answer, decline (not in the docs), clarify, or refer.
+_Avoid_: Abstain, expected behaviour
+
+**Label state**:
+The evaluator's verdict on a case after the freeze, from the frozen docs and the maintainer's answer: documented answer, documented limitation, not documented, expected clarification or referral, or undeterminable.
+
+**Not documented**:
+A label state where the truth is established but the frozen docs don't cover it, so the expected action is decline. Assigned only after a full, recorded evidence search.
+_Avoid_: Unanswerable
+
+**Undeterminable**:
+A label state where the labeller can't establish the truth from the frozen docs and the maintainer's answer, or where the full evidence search for *not documented* wasn't completed. Excluded from rates; declining such a case earns no credit.
+_Avoid_: Unresolved (the engine's term)
+
+**Answerability**:
+The engine's verdict on a question during discovery, scoped to a user role, source version and sample: evidence found, unresolved in the authorised sample, or gap confirmed by the source owner. Not a label state.
+
+**Unresolved**:
+An answerability verdict meaning the engine found no evidence in the authorised sample. It is neither a confirmed gap nor a reason to decline automatically.
+_Avoid_: Undeterminable (the evaluator's term), unanswerable
+
+**Restricted**:
+A case flag: the answer exists but the asker's role may not see it. Not an expected action.
+
+**Outdated**:
+A case flag: the retrievable evidence is superseded for the stated version, as of the frozen corpus. Not an expected action.
+
+## Systems compared
+
+**Arm**:
+One system scored on the same cases in a comparison. In the acceptance run the arms are closed book, default RAG and discovery-informed RAG.
+_Avoid_: Variant, condition
+
+**Default RAG**:
+The RAG arm built without discovery. Differs from discovery-informed RAG in exactly one frozen configuration setting.
+_Avoid_: Baseline RAG
+
+**Discovery-informed RAG**:
+The RAG arm whose one configuration difference comes from a tested discovery decision.
+
+**Unexamined setting**:
+A configuration value chosen without case-specific evidence, recorded as such in `decisions.md` rather than as a decision.
+_Avoid_: Default (reserved for the default RAG arm)
+
+## Agents and model roles
+
+**Model role**:
+The named job a model call fills: generator, interviewer, scout, experiment, eval designer, supervisor, simulator or judge. Five roles are agents; generator, simulator and judge are not.
+_Avoid_: Provider, model (when the job is meant)
