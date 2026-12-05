@@ -247,7 +247,7 @@ PR #43679 (section 2) is excluded from prompts, examples, retrieval, test select
 
 | Date | Change or incident | Reason | Stage (before A / before B / after sealing / after reveal) |
 |---|---|---|---|
-| — | — | — | — |
+| 2026-12-05 | **Clarification, no rule change, made before any data collection.** (1) *Unit.* Sections 3, 11, 12 and 13 say "cases" where section 8 says "groups". The unit is the group throughout. The success rate, costly-error rate, undeterminable count, paired counts, labels and question types are computed or assigned per group, through its representative (section 7.7), and rates count primary groups only. The prediction runner produces exactly one terminal result per arm for each group representative, and non-representative members are not predicted. `questions.enc` holds representatives only; full group membership stays in `references.enc`. Representatives of non-primary strata are also predicted, and their results are reported separately (section 6). (2) *Disclosed development-only data source.* Discussions created before 2025-12-01, collected by the same date-safe method and rules, used only for evaluation personas; never touches the holdout. | (1) The same quantity was described in two units; found while writing the glossary. (2) The plan's fresh pre-cutoff threads for evaluation personas needed a source outside the development pool and the P1a reserve. Approved by the author on 2026-12-05. | before B |
 
 ## 17. Checklists
 
