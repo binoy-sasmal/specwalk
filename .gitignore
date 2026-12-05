@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+*.key
+*.age
+*.pem
+
+# Holdout and sealed material: never in this workspace
+sealed/
+holdout/
+
+# Local data, caches, models
+data/raw/
+data/cache/
+.cache/
+models/
+
+# Third-party docs fetched at build time (AGPL-3.0): never vendored
+corpus/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/settings.local.json

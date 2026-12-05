@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./sealed/**)",
+      "Read(./holdout/**)",
+      "Read(./**/*.key)",
+      "Read(./**/*.age)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Edit(./sealed/**)",
+      "Edit(./holdout/**)"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(gh api:*)",
+      "Bash(gh secret:*)",
+      "Bash(gh workflow run:*)",
+      "Bash(gh release:*)",
+      "Edit(./docs/pre-registration.md)"
+    ]
+  }
+}

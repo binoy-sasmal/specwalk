@@ -1,0 +1,280 @@
+# Specwalk pre-registration: Renovate reference case (v3)
+
+*Status: **DRAFT**. Revised after two independent audit rounds. Committed in **two stages** (section 9): stage A before any data is collected, stage B before the holdout is collected. After stage A, the only values that may be added without a deviation entry are the stage B values named in section 7. Every other change goes into the deviation log (section 16).*
+
+*Companion to the Specwalk plan (`docs/plan.md`, v3.7). Author inputs were provided on 2026-12-05. Items still marked **[AUTHOR, stage B]** or **[AUTHOR, before P3]** are filled in later, as the protocol specifies.*
+
+---
+
+## 1. Purpose and scope of the claim
+
+This document fixes in advance how the reference case is collected, sealed, predicted, labelled and scored. The author builds and evaluates alone, so committing these rules before the author has inspected any case-level holdout content is the main protection against fitting the rules to the results.
+
+**What the results can and can't claim:**
+- They describe **novel information needs in observable "Request Help" discussions where a Renovate core maintainer wrote and accepted the answer**. They don't estimate coverage across all Renovate help requests.
+- With about 25 primary cases, each case moves a proportion by about four percentage points. Even zero costly errors in 25 cases leaves a one-sided 95% upper bound of about 11%. Results are a **descriptive case study**, not a precise safety estimate.
+- Solo custody makes the procedure auditable. It can't prove the author never looked.
+
+## 2. What was known when these rules were written
+
+- **Project selection** used aggregate counts from an exploration session. The predicate there: question created in the window; the accepted answer written **and** marked accepted before the window closed; answer author and accepter both on the core-maintainer roster (they **may be different people**). The results were 77 before / 65 after with a 1 June 2026 cutoff, and 101 / 41 with a 1 August 2026 cutoff. These are **pre-filtering** counts; the final deduplicated, version-and-platform-resolvable totals are unknown.
+- The exploration inspected the roster file at the cutoff commit, issue-template routing, docs folder layout, release tags and licences. It queried discussion **metadata only** (timestamps, category, account logins); no titles, bodies or answers were requested.
+- **Renovate PR #43679** (clarifying `local>` preset syntax; opened 29 May 2026, merged 1 June 2026 at 08:41 UTC, after the cutoff) is known to the author. It is **kept out of** prompts, examples, retrieval, test selection and label adjudication. Any comparison with it happens only after primary scoring.
+- **Author attestation (2026-12-05):** "I have not read any Renovate discussion created on or after 2026-06-01, and I had not read the Renovate documentation when I confirmed section 3." 
+
+## 3. The owner decision and decision rule
+
+**Confirmed by the author on 2026-12-05, before reading the Renovate documentation.**
+
+- **Decision:** whether to offer a docs assistant answering Renovate configuration and behaviour questions from the published docs, for users who state their **Renovate version and platform**.
+- **Outcomes:** build (broad promise) / scoped pilot (named question types only) / don't build.
+- **Costly error (scorable definition):** an answer that recommends a configuration or states a behaviour that is **wrong for the stated version and platform**, presented without hedging or a referral. A wrong option name, wrong semantics, or advice only valid for another version all count.
+- **Question types (fixed now):**
+  1. option semantics and configuration syntax;
+  2. presets and config inheritance;
+  3. platform- or host-specific behaviour;
+  4. package-manager- or datasource-specific behaviour;
+  5. scheduling, grouping, automerge and PR behaviour;
+  6. troubleshooting from logs or errors;
+  7. other.
+  Each case gets exactly one type, assigned during labelling (development) or before reveal (holdout). A **major type** has at least 5 primary groups in the non-reserved development pool.
+- **Metrics** (primary stratum, section 6):
+  - *Success rate* = successes (section 13) ÷ all judgeable primary cases, **including** terminal failures (which are not successes).
+  - *Costly-error rate* = cases with a costly error ÷ all judgeable primary cases, including terminal failures (which can't be costly errors but stay in the denominator).
+  - *Undeterminable* cases (section 12) are excluded from both numerators and denominators and always reported with their count.
+- **Two decisions at two points:**
+  - **Preliminary (P0):** from the 20 hand-traced development cases (section 8), recorded in writing: which question types look answerable from the frozen docs. This picks the first experiment; it isn't the formal decision.
+  - **Formal (P3 freeze):** the decision rule is applied to the **frozen discovery-informed RAG system's outputs on the non-reserved development pool**, scored with this rubric, before any holdout prediction exists.
+- **Decision rule:** a major type enters the promise if its development success rate is **≥ 70%** and its costly-error rate is **≤ 5%**. The decision is build if all major types qualify, a scoped pilot if some do, and don't build if none do.
+- **What the holdout can do:** it **confirms** a promised type if that type reaches both thresholds (≥ 70% success, ≤ 5% costly errors) on the holdout. With only a handful of holdout cases per type, ≤ 5% means in practice **zero** costly errors per promised type; this strictness is intended. It **overturns** a promised type (narrower scope or don't build) if it falls below either. A promised type with **zero judgeable holdout cases** is reported as **unconfirmed** and stays provisional. The holdout never widens the scope.
+- These are the author's judgements, reported as such.
+
+## 4. Sources and identities
+
+| Item | Pinned as |
+|---|---|
+| Repository | `renovatebot/renovate`, by **repository node ID** (recorded at stage A) |
+| Category | "Request Help", by **category node ID** (recorded at stage A) |
+| Roster | Core maintainers in `docs/usage/about-us.md` at the cutoff commit, recorded as **GitHub account IDs** (not logins, which can change). Applied to both windows. |
+| Bots | Excluded if the actor type is `Bot`, the login ends in `[bot]`, or the account is on a fixed list. The list is produced by the stage A setup script (all accounts of type `Bot` among development-window actors, plus any account the roster file or repository describes as automation) and committed before collection results are used. |
+| Deleted accounts | Shown as `ghost` or null: the case is excluded and counted. |
+| Corpus | **Authoritative commit SHA:** the last commit on the default branch with a committer date before 2026-06-01T00:00:00Z. The exploration found `6f9411c7d48238544861baca9b6b484d73899b39`. The script recomputes it and **stops on mismatch**. Generated reference docs are built from that commit using its own lockfile and pinned build tooling, so no later guidance can enter. |
+
+## 5. Population and time policy
+
+**Windows** (half-open, UTC):
+- Development: [2025-12-01T00:00:00Z, 2026-06-01T00:00:00Z)
+- Holdout: [2026-06-01T00:00:00Z, 2026-12-05T00:00:00Z)
+
+**Population:** discussions **observable at a recorded extraction time** in the pinned repository and category. Historical states (earlier categories, earlier accepted answers, deleted discussions) can't be reconstructed and aren't claimed.
+
+**A discussion is eligible if all of these hold:**
+1. Created within the window, and currently in the pinned category.
+2. It has a currently chosen answer, written **and** chosen before the window's end.
+3. The answer's author and the account that chose it are both on the roster. They may be different roster members.
+4. The question's author is not on the roster, not a bot and not deleted.
+
+**One time rule for all text used:** the question title, question body, accepted answer and any reply used for personas or labels must be **created before the window's end** and show **no edit after it** (`lastEditedAt` absent or before the end). Text failing either test, or whose state can't be read, is excluded from that use, and the case is excluded if the question or the accepted answer is affected. This applies to both windows.
+
+**Exclusions are counted only for reasons observable at extraction time:**
+- no current chosen answer;
+- answer created or chosen at or after the window's end;
+- answer author or chooser not on the roster;
+- question author on the roster, a bot, or deleted;
+- question or accepted answer created or edited at or after the window's end, or edit state unreadable;
+- currently locked with reason spam or off-topic;
+- null actor or missing timestamp.
+
+Past states that can't be observed (earlier categories, earlier or unmarked answers, deleted or transferred discussions) aren't counted or claimed. A missing current answer is recorded only as "no current answer".
+
+## 6. Version and platform
+
+- **Parser:** the version comes only from the form's version field. The first three-part number is used; prereleases and tags are excluded; multiple conflicting versions make the case "version-unknown". The platform comes from the form's platform field, normalised to a fixed list: the platform module names present in the repository at the cutoff commit (`lib/modules/platform/`), lowercased, with hosted and self-hosted variants of the same platform mapped to one name (e.g. GitHub.com and GitHub Enterprise → `github`). The stage A setup script generates the list and its alias table, which are committed before collection results are used. Anything else becomes "platform-unknown".
+- **Existence check:** the version must exist as a release tag created before the cutoff. Otherwise the case is "version-unknown" (or "post-cutoff version" if the tag exists but is later).
+- **Strata:**
+  - *Primary:* version and platform both resolved. Used for the promise, the minimum count and the decision rule.
+  - *Version-unknown*, *platform-unknown*, *post-cutoff version:* reported separately, never dropped silently.
+- An existing old version doesn't guarantee the cutoff docs describe it. Whether the docs cover it is decided in labelling (section 12).
+
+## 7. Duplicates, information needs and the P1a reserve
+
+1. **Seed (fixed now):** the first 16 hex characters of SHA-256 of the string `renovate-prereg-v2|` followed by the authoritative corpus SHA.
+2. **P1a reserve, before any tuning or inspection:** a development discussion is reserved if SHA-256(seed + discussion node ID), taken modulo 5, equals 0 (about 20%). Reserved cases are never inspected until P1a.
+3. **Input text:** only what the asker could see: title and question body. No answers, acceptance cues or labels.
+4. **Normalisation:** Unicode NFKC, lowercase, whitespace collapsed; code blocks and logs kept with markers.
+5. **Detection:** exact match; MinHash near-duplicates; semantic duplicates with the pinned embedding model (section 10).
+6. **Compatibility:** two cases are compatible only if, whenever both are known, they have the **same platform** and the **same major and minor version**.
+7. **Grouping (group-wide compatibility):**
+   - First, cases with known version and platform are grouped. A case joins a group only if it is similar to at least one member **and compatible with every member**; otherwise it starts a new group.
+   - Then cases with unknown version or platform are processed in creation order. Each joins the single most similar group it is compatible with, or stays alone. Unknown cases never merge two groups, so they can't bridge incompatible groups.
+   - Ties are broken by earliest creation time, then node ID.
+   - **Representative:** the earliest primary-stratum member, or the earliest member if none is primary. A group counts towards the primary gate only if its representative is primary.
+8. **Across boundaries:** a whole holdout group is removed if any member matches any development member, including the reserve. A development group that crosses the reserve boundary is quarantined and excluded from both sides.
+9. **Tuning (stage A, on non-reserved development data only):**
+   - **Candidate pairs (fixed now):** all non-reserved development pairs are scored with both similarity measures. 100 pairs are drawn by the seed: 20 from each quintile of the maximum of the two similarity scores.
+   - The author labels each pair as "same information need under compatible conditions" or not, seeing only asker-visible text.
+   - **Joint threshold choice:** evaluate every combination of MinHash threshold and cosine threshold on a grid of 0.05 steps; choose the combination with the highest F1. Ties go to the higher MinHash threshold, then the higher cosine threshold.
+10. **[AUTHOR, stage B]** Record the chosen MinHash threshold and cosine threshold. These are the only stage B values.
+
+## 8. Sample-size gates
+
+- **Order in stage A:** P1a reserve → duplicate tuning → grouping of the non-reserved pool → development minimum → judgeability sample.
+- **Development minimum:** at least **40 primary groups** in the non-reserved development pool, after grouping. If fewer, the case is stopped and the result reported before any holdout collection.
+- **Development judgeability gate:** the representatives of **20** non-reserved development groups (selected by the seed) are traced by hand through the frozen docs. The gate passes if at least **10** are judgeable (section 12). If not, stop before holdout collection. **This is the only tracing allowed before the holdout is sealed.**
+- **Holdout minimum:** at least **25 primary groups** after all filtering.
+- **No extension:** the holdout end date is fixed. If fewer than 25 primary groups survive, the published outcome is "insufficient sample", reported with the counts. Switching to FastAPI needs a new pre-registration before its own collection, and the failed Renovate gate is published.
+
+## 9. Collection, sealing and publication
+
+**Stage A**
+1. Commit this file with everything complete except the section 7 thresholds. Trigger a **public CI run** that records the commit hash, so the commit time can be checked independently.
+2. Collect the **development window only**, by a date-safe method: GitHub's discussion search with a server-side creation-date range, split by month so no query exceeds the result cap, with a completeness check against the counts. Holdout-window text is never fetched in this stage.
+3. Run the gates and the tuning (sections 7–8).
+
+**Stage B**, all before holdout collection:
+4. **Collector demonstrated** on development data and on synthetic boundary cases: edits, answer replacement, transfers, duplicate pages, partial GraphQL errors, boundary timestamps, retries and resume. The exact query, pagination, ordering, null handling and failure policy are committed. Only a complete extraction is sealed.
+5. **Deduplication implementation committed:** input fields, shingle size, MinHash seed and signature size, embedding revision and digest, pooling, truncation, clustering and tie-break, tuning results and split manifest. Tested on a synthetic chain where A matches B and B matches C across the cutoff.
+6. **Isolation tested** with synthetic sentinel questions: stdout, stderr, exceptions, CI artifacts, logs, traces, caches, vector stores, temp files and git history must not leak them. Shared caches and telemetry are disabled for collection and acceptance.
+7. Commit the section 7 values; trigger a second public CI run.
+8. Collect the holdout **once**. Write two encrypted artifacts with **separate keys**:
+   - `questions.enc`: opaque case IDs and asker-visible fields only;
+   - `references.enc`: accepted answers, answer metadata and group membership. It is **immutable** once sealed; labels go into a separate `labels.enc` (section 12).
+   Both contain a canonical record manifest, so an authorised auditor can later verify membership and the pairing between questions and references.
+9. A manifest binds the protocol commit, script, dependency lock, corpus SHA, query, extraction times, counts and ciphertext hashes. It's committed and referenced by a public CI run.
+
+**Published before predictions and labels are locked:** only whether the 25-group gate passed, the total eligible count, and the manifest hashes. Per-stratum counts, exclusions, discussion IDs and URLs are published only **after** labels are locked, because they reveal composition and could lead the builder to cases.
+
+**Incident rule (objective):** any holdout case whose question text, accepted answer or label was displayed to the author, or given to any agent that proposes or changes the build, before the labels are locked is **excluded** and logged with the date. If exclusions take the primary count below 25, the outcome is "insufficient sample". If more than 20% of holdout cases are excluded under this rule, the acceptance claim is withdrawn and the reason published.
+
+## 10. Models
+
+| Role | Model | Rules |
+|---|---|---|
+| **Generator** (all scored runs) | `gpt-oss-120b` | Training cutoff June 2024. The **served checkpoint** must have documented provenance: no later fine-tunes, adapters or distillation of unknown date. Unknown provenance is rejected. |
+| Generator provider for frozen runs | **[AUTHOR, before P3]** | Chosen from development runs only (cost, availability, revision stability), by the P3 freeze at the latest. Recorded in the freeze artifact before any acceptance prediction. Automatic routing and fallback disabled. |
+| Generator settings | Reasoning effort **low** (fixed now); temperature, maximum output tokens, top-k, context limits chosen from development runs and frozen at P3 | — |
+| Agents | `gpt-oss-120b` in development | Never receive holdout data; their role is to propose the build from development data. |
+| Stakeholder simulator | DeepSeek (pinned name) | Development and regression only. |
+| Development judge | DeepSeek (pinned name) | **Excluded from acceptance labelling and scoring.** |
+| Embedding model | **`BAAI/bge-base-en-v1.5`** (fixed now). Used for duplicate detection in stage A and for retrieval later. | Local. The stage A setup step records the Hugging Face commit revision and the SHA-256 digest of the weight files on first download; these are committed **before any tuning**, and any later change is a deviation. |
+| Reranker | Pinned at P0.5 | Local. |
+
+- **Generator-change rule:** a generator whose training data extends to 2026-06-01 or later can't be scored on this holdout; the harness enforces this. A different generator chosen **after** acceptance results needs fresh cases for any new claim, whatever its cutoff.
+- **Handover changes (P4):** if the coding agent's build differs materially from the frozen build, any new acceptance claim needs fresh held-back cases.
+- **Provenance of other components:**
+  - *Embedding model and reranker:* see only asker-visible text (duplicates) or the frozen docs (retrieval). Residual exposure from their training data is accepted; their documented training dates are recorded.
+  - *Agents* (gpt-oss-120b, training cutoff June 2024): no post-cutoff exposure from training.
+  - *Stakeholder simulator* (DeepSeek): its training cutoff is unconfirmed and may include post-cutoff Renovate discussions, which could leak into interviews and so into the build. Mitigation: personas are grounded only on supplied pre-cutoff thread text, with instructions not to add knowledge. The residual risk is accepted and disclosed. If a documented-cutoff alternative from a different family becomes available, it replaces DeepSeek.
+  - *Development judge:* never sees holdout data and is excluded from acceptance labelling and scoring.
+- An offline model can still reproduce memorised public material; nothing in this protocol identifies memorisation.
+
+**Values fixed later by design (not amendments):** the frozen-run provider, generator settings (temperature, maximum output tokens, top-k, context limits), reranker, and the single RAG configuration difference are chosen from development runs and frozen at P3. Recording them in the freeze artifact is not a deviation. Changing any other rule is.
+
+## 11. Prediction runner
+
+- **Three arms**, with **exactly one** frozen configuration difference between the two RAG arms:
+  - closed book (no retrieval);
+  - default RAG;
+  - discovery-informed RAG.
+- An **unattended runner** holds only the `questions.enc` key. It decrypts questions in memory and sends each arm the same asker-visible input in a fresh session, with no access to references, labels or other arms' outputs.
+- **Failure policy:** up to 3 retries per call for service errors. After that, the result is recorded as a terminal "no output", which counts against the arm. Every case gets exactly one terminal result per arm, and the runner checks this before finishing.
+- Predictions are written encrypted to a store hidden from the author and the labelling tools, with arm identities replaced by opaque, shuffled IDs. The hash is committed via public CI.
+
+## 12. Labelling
+
+- Labelling starts only after the prediction hash is committed. The labelling view decrypts `questions.enc` and `references.enc` but can't access predictions.
+- **Label fields per case:**
+  - expected action: answer / decline as not in the docs / clarify / refer;
+  - factual answer;
+  - applicable version and platform;
+  - acceptable alternative answers;
+  - supporting and conflicting **source spans** in the frozen docs.
+- **Evidence search, independent of either RAG system:** keyword search of the frozen docs with terms from the question, then reading the matching sections and the option reference. Stop after at most **20 minutes** per case, or when the evidence is clear.
+- **Label states:**
+  - *documented answer*;
+  - *documented limitation* (the docs say it isn't supported);
+  - *expected clarification or referral*;
+  - *undeterminable* (the labeller can't establish the truth from the frozen docs and the maintainer's answer).
+- An accepted workaround shows what worked in one environment. It counts as the expected answer only if the frozen docs support it; otherwise the case is labelled from the docs.
+- **Undeterminable is not a free pass:** declining such a case doesn't earn a "correct decline".
+- **Labels are written to a new artifact, `labels.enc`; `references.enc` is never modified. The labels are locked and their hash committed (via public CI) before any prediction is revealed.**
+
+## 13. Scoring
+
+Predictions are revealed shuffled, with arm identities hidden while scoring.
+
+**Dimensions, scored separately:**
+- *Factual correctness:* correct / partly correct / incorrect / no answer.
+- *Citation support:* supported / unsupported / citation missing / fabricated (the cited source doesn't exist).
+- *Action:* answered / declined / clarified / referred.
+- *Costly error:* yes / no (section 3 definition).
+
+**Headline category, by fixed precedence:**
+1. Costly error, which overrides everything else, including a correct first step.
+2. Incorrect, with wrong version as a subtype.
+3. Unwarranted answer: answered although the expected action was to clarify or refer, without being wrong enough to be incorrect.
+4. Correct but unsupported.
+5. Partly correct: a consequential part is missing but nothing stated is wrong.
+6. Correct and supported.
+7. Correct non-answer: the expected action was decline, clarify or refer, and the system took that action (for an expected clarification, it asked for the missing information; for an expected referral, it pointed to the right place). A clarification or referral where an answer was documented is an *unnecessary decline* instead.
+8. Unnecessary decline: declined, clarified or referred although the frozen docs support an answer.
+9. No answer: empty, truncated or failed output after retries.
+
+**Success (used for all rates and paired counts):** headline category 6 (correct and supported) or 7 (correct non-answer). Every other category is not a success.
+
+Further rules:
+- Partly correct multi-part answers are scored by their weakest consequential part: if a consequential part is wrong, the answer is "incorrect"; if one is missing, it is "partly correct".
+- Conditional advice counts as correct only if the condition is right.
+- For a *documented limitation* label, stating that the feature isn't supported (with support) is a correct answer, category 6.
+- **Factual correctness is scored for all three arms**, so a closed-book answer can earn factual credit. Citation support is reported separately.
+- **Primary comparison:** discovery-informed RAG vs. default RAG on judgeable primary cases, by success, reported as paired counts (both succeed, only discovery-informed succeeds, only default succeeds, neither succeeds). Terminal failures count as non-success. With this sample size it's descriptive.
+- **Secondary:** closed book vs. default RAG. Closed book measures unaided accuracy; it can't identify memorisation, and none is inferred from it.
+- **Descriptive breakdowns:** question type (assigned in labelling, before reveal), strata, and the answerability and outdated-content categories from the plan.
+- Re-scoring after the reveal is logged as a deviation.
+
+## 14. Known post-cutoff information
+
+PR #43679 (section 2) is excluded from prompts, examples, retrieval, test selection and label adjudication. It may be compared with the results only after primary scoring, and that comparison is reported separately.
+
+## 15. Licensing and publication
+
+- **Documentation:** AGPL-3.0. A published snapshot of the frozen docs (and anything distributed that is derived from it) is AGPL-3.0.
+- **Discussion text** is not republished. The project publishes IDs and URLs (after label lock), the collector, the manifests and hashes, the rubric, the labels without copied discussion text, and the results.
+- Exported labels and examples are checked for copied discussion text before release.
+- **After label lock:** an independent reader may blind-score a preselected sample against the locked rubric, with disagreements published next to the solo result.
+
+## 16. Deviation and incident log
+
+| Date | Change or incident | Reason | Stage (before A / before B / after sealing / after reveal) |
+|---|---|---|---|
+| — | — | — | — |
+
+## 17. Checklists
+
+**Before the stage A commit**
+- [x] Section 2 attestation, dated 2026-12-05
+- [x] Section 3 confirmed before reading the docs, dated 2026-12-05; thresholds 70% / 5%
+- [x] Embedding model chosen: `BAAI/bge-base-en-v1.5` (section 10)
+- [x] Generator reasoning effort: low (section 10)
+- [ ] Commit + public CI run
+
+**Stage A setup (before any collection results are used)**
+- [ ] Repository node ID, category node ID and roster account IDs recorded (section 4)
+- [ ] Bot list and platform alias list generated and committed (sections 4, 6)
+- [ ] Embedding model revision and weight digests recorded and committed (section 10)
+
+**Stage A work**
+- [ ] Date-safe development collection with a completeness check
+- [ ] P1a reserve applied before any inspection
+- [ ] Development minimum and judgeability gates passed
+- [ ] Duplicate tuning on the non-reserved development data
+
+**Before the stage B commit and holdout collection**
+- [ ] Collector demonstrated on development and synthetic boundary cases (section 9.4)
+- [ ] Deduplication implementation and tuning results committed (section 9.5)
+- [ ] Isolation sentinel tests passed (section 9.6)
+- [ ] Section 7 thresholds recorded; commit + public CI run
+
+**Before P3**
+- [ ] Serving fingerprint complete and preflighted on development inputs: provider, endpoint, immutable revision where available, weights and quantisation, tokenizer and chat template, backend, reasoning effort, sampling, token limits, truncation, seeds, retries, timeouts, output parser. A provider revision change aborts an incomplete acceptance run.
+- [ ] Provider and generator settings frozen; RAG configuration difference frozen

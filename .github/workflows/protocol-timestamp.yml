@@ -1,0 +1,47 @@
+# Records an independent, server-side timestamp for every protocol change.
+# GitHub sets the comment time on issue #1, which the author can't backdate.
+# Action logs expire, so the durable record is the issue comment.
+name: protocol-timestamp
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/pre-registration.md"
+      - "docs/plan.md"
+      - "manifests/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute hashes
+        id: hashes
+        run: |
+          {
+            echo "body<<EOF"
+            echo "**Protocol timestamp**"
+            echo ""
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- Run started (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo ""
+            echo '```'
+            sha256sum docs/pre-registration.md docs/plan.md
+            if [ -d manifests ]; then find manifests -type f -print0 | sort -z | xargs -0 -r sha256sum; fi
+            echo '```'
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Comment on issue #1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BODY: ${{ steps.hashes.outputs.body }}
+        run: gh issue comment 1 --repo "$GITHUB_REPOSITORY" --body "$BODY"
