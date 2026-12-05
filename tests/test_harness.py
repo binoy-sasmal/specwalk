@@ -9,8 +9,7 @@ import pytest
 from specwalk.cli import main
 from specwalk.github import GhTransport
 from specwalk.hub import HubDownloader
-
-REPO = Path(__file__).resolve().parents[1]
+from specwalk.paths import MANIFESTS_DIR, MODELS_DIR, RAW_DIR, REPO_ROOT
 
 
 def test_real_gh_transport_is_blocked(tmp_path):
@@ -30,17 +29,14 @@ def test_hugging_face_offline_mode_is_set():
     assert constants.is_offline_mode()
 
 
-@pytest.mark.parametrize("path", ["data/raw/probe.json", "models/probe.bin"])
-def test_raw_data_and_models_folders_are_gitignored(path):
-    result = subprocess.run(["git", "-C", str(REPO), "check-ignore", "-q", path], check=False)
-    assert result.returncode == 0
-
-
-def test_manifests_folder_is_not_gitignored():
-    result = subprocess.run(
-        ["git", "-C", str(REPO), "check-ignore", "-q", "manifests/attempts.jsonl"], check=False
-    )
-    assert result.returncode == 1
+@pytest.mark.parametrize(
+    ("folder", "ignored"), [(RAW_DIR, True), (MODELS_DIR, True), (MANIFESTS_DIR, False)]
+)
+def test_data_folders_are_repo_rooted_and_gitignored_except_manifests(folder, ignored):
+    assert REPO_ROOT == Path(__file__).resolve().parents[1]  # independent of the working dir
+    probe = (folder / "probe.bin").relative_to(REPO_ROOT).as_posix()
+    result = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", probe], check=False)
+    assert result.returncode == (0 if ignored else 1)
 
 
 def test_cli_help_exits_cleanly(capsys):

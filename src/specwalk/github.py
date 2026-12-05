@@ -13,14 +13,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from specwalk.paths import RAW_DIR
+
 Runner = Callable[[list[str], bytes | None], subprocess.CompletedProcess]
 
 
 class TransportError(Exception):
     """A failed GitHub call. Carries only the exit status and a fixed message."""
 
-    def __init__(self, returncode: int, message: str = "gh call failed"):
-        super().__init__(f"{message} (exit status {returncode})")
+    def __init__(self, returncode: int):
+        super().__init__(f"gh call failed (exit status {returncode})")
         self.returncode = returncode
 
 
@@ -36,7 +38,7 @@ def _parse_version(text: str) -> str:
 
 
 class GhTransport:
-    def __init__(self, raw_dir: Path = Path("data/raw"), runner: Runner | None = None):
+    def __init__(self, raw_dir: Path = RAW_DIR, runner: Runner | None = None):
         self._raw_dir = Path(raw_dir)
         self._runner = runner
 
