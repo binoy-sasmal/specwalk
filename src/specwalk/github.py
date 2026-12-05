@@ -11,11 +11,19 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from specwalk.paths import RAW_DIR
 
 Runner = Callable[[list[str], bytes | None], subprocess.CompletedProcess]
+
+
+class GitHub(Protocol):
+    """What commands need from a transport: GhTransport for real, FakeGitHub in tests."""
+
+    def graphql(self, query: str, variables: dict[str, Any]) -> Any: ...
+    def rest_get(self, path: str) -> Any: ...
+    def version(self) -> str: ...
 
 
 GH_TIMEOUT_SECONDS = 120

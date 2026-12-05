@@ -1,0 +1,141 @@
+from datetime import datetime
+
+import pytest
+
+from specwalk.attempts import Reason, Refused
+from specwalk.corpus import (
+    PINNED_SHA,
+    Commit,
+    date_reading,
+    first_parent_reading,
+    read_at_pinned,
+)
+from specwalk.github import FakeGitHub
+
+
+def history(**commits: tuple[str, list[str]]) -> dict[str, Commit]:
+    return {
+        sha: Commit(datetime.fromisoformat(date), tuple(parents))
+        for sha, (date, parents) in commits.items()
+    }
+
+
+AGREE = history(
+    a=("2026-05-30T12:00:00Z", []),
+    b=("2026-05-31T23:59:59Z", ["a"]),
+    c=("2026-06-01T00:00:00Z", ["b"]),
+)
+AGREE_OFFSETS = history(
+    a=("2026-05-30T12:00:00Z", []),
+    b=("2026-06-01T00:59:59+01:00", ["a"]),  # 23:59:59Z: before the cutoff
+    c=("2026-06-01T01:00:00+01:00", ["b"]),  # exactly the cutoff: not before it
+)
+SIDE_BRANCH = history(
+    a=("2026-05-01T00:00:00Z", []),
+    b=("2026-05-20T00:00:00Z", ["a"]),
+    s=("2026-05-31T00:00:00Z", ["a"]),
+    m=("2026-06-02T00:00:00Z", ["b", "s"]),
+)
+NON_MONOTONIC = history(
+    z=("2026-05-01T00:00:00Z", []),
+    y=("2026-05-25T00:00:00Z", ["z"]),
+    x=("2026-05-10T00:00:00Z", ["y"]),  # committed "before" its own parent
+    h=("2026-06-02T00:00:00Z", ["x"]),
+)
+
+
+@pytest.mark.parametrize(
+    ("commits", "head", "first_parent", "by_date"),
+    [
+        (AGREE, "c", "b", "b"),
+        (AGREE_OFFSETS, "c", "b", "b"),
+        (SIDE_BRANCH, "m", "b", "s"),
+        (NON_MONOTONIC, "h", "x", "y"),
+    ],
+    ids=["agree", "agree-offsets", "later-dated-side-branch", "non-monotonic"],
+)
+def test_both_readings(commits, head, first_parent, by_date):
+    assert first_parent_reading(commits, head) == first_parent
+    assert date_reading(commits) == by_date
+
+
+def test_first_parent_walk_stops_on_a_commit_missing_from_the_history():
+    commits = history(h=("2026-06-02T00:00:00Z", ["gone"]))
+    with pytest.raises(Refused) as info:
+        first_parent_reading(commits, "h")
+    assert info.value.reason == Reason.CORPUS_COMMIT_NOT_FOUND
+
+
+def test_date_reading_refuses_when_no_commit_is_before_the_cutoff():
+    with pytest.raises(Refused) as info:
+        date_reading(history(h=("2026-06-01T00:00:00Z", [])))
+    assert info.value.reason == Reason.CORPUS_COMMIT_NOT_FOUND
+
+
+def test_date_reading_refuses_a_tie_for_the_latest_date():
+    commits = history(
+        a=("2026-05-31T10:00:00Z", []),
+        b=("2026-05-31T11:00:00+01:00", ["a"]),  # the same instant as a
+    )
+    with pytest.raises(Refused) as info:
+        date_reading(commits)
+    assert info.value.reason == Reason.CORPUS_DATE_TIE
+
+
+TREE = {
+    f"{PINNED_SHA}:docs/usage/about-us.md": {
+        "__typename": "Blob",
+        "text": "# About us\n",
+        "isBinary": False,
+        "isTruncated": False,
+    },
+    f"{PINNED_SHA}:lib/modules/platform": {
+        "__typename": "Tree",
+        "entries": [{"name": "github", "type": "tree"}, {"name": "index.ts", "type": "blob"}],
+    },
+    f"{PINNED_SHA}:logo.png": {
+        "__typename": "Blob",
+        "text": None,
+        "isBinary": True,
+        "isTruncated": False,
+    },
+    f"{PINNED_SHA}:big.md": {
+        "__typename": "Blob",
+        "text": "partial",
+        "isBinary": False,
+        "isTruncated": True,
+    },
+}
+
+
+def tree_fake() -> FakeGitHub:
+    def respond(request):
+        expression = request.variables["expression"]
+        return {"data": {"repository": {"object": TREE.get(expression)}}}
+
+    return FakeGitHub(respond)
+
+
+def test_read_at_pinned_returns_file_text_and_directory_listing():
+    gh = tree_fake()
+
+    assert read_at_pinned(gh, "docs/usage/about-us.md") == "# About us\n"
+    assert read_at_pinned(gh, "lib/modules/platform") == {"github": "tree", "index.ts": "blob"}
+    assert [r.variables for r in gh.requests] == [
+        {
+            "owner": "renovatebot",
+            "name": "renovate",
+            "expression": f"{PINNED_SHA}:docs/usage/about-us.md",
+        },
+        {
+            "owner": "renovatebot",
+            "name": "renovate",
+            "expression": f"{PINNED_SHA}:lib/modules/platform",
+        },
+    ]
+
+
+@pytest.mark.parametrize("path", ["missing.md", "logo.png", "big.md"])
+def test_read_at_pinned_rejects_missing_binary_or_truncated(path):
+    with pytest.raises(ValueError):
+        read_at_pinned(tree_fake(), path)

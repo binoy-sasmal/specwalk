@@ -20,6 +20,10 @@ _CODE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 
 class Reason(StrEnum):
     WINDOW_GUARD = "window_guard"
+    CORPUS_READINGS_DISAGREE = "corpus_readings_disagree"
+    CORPUS_NOT_PINNED = "corpus_not_pinned"
+    CORPUS_COMMIT_NOT_FOUND = "corpus_commit_not_found"
+    CORPUS_DATE_TIE = "corpus_date_tie"
     TRANSPORT_ERROR = "transport_error"
     TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"
