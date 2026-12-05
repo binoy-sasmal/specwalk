@@ -111,10 +111,10 @@ The evaluator's verdict on a case after the freeze, from the frozen docs and the
 
 **Not documented**:
 A label state where the truth is established but the frozen docs don't cover it, so the expected action is decline. Assigned only after a full, recorded evidence search.
-_Avoid_: Gap, unanswerable
+_Avoid_: Unanswerable
 
 **Undeterminable**:
-A label state where the labeller can't establish the truth from the frozen docs and the maintainer's answer. Excluded from rates; declining such a case earns no credit.
+A label state where the labeller can't establish the truth from the frozen docs and the maintainer's answer, or where the full evidence search for *not documented* wasn't completed. Excluded from rates; declining such a case earns no credit.
 _Avoid_: Unresolved (the engine's term)
 
 **Answerability**:
