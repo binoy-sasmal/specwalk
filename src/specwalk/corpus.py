@@ -70,13 +70,16 @@ def _committer_date(text: str) -> datetime:
     return date
 
 
-def fetch_history(gh: GitHub) -> tuple[str, dict[str, Commit]]:
-    """The default branch head and its full history, by SHA."""
-    repo = {"owner": OWNER, "name": NAME}
-    data = gh.graphql(_HEAD_QUERY, repo)["data"]
-    head = data["repository"]["defaultBranchRef"]["target"]["oid"]
+def fetch_head(gh: GitHub) -> str:
+    """The default branch head's SHA, read once so paging can't mix two heads."""
+    data = gh.graphql(_HEAD_QUERY, {"owner": OWNER, "name": NAME})["data"]
+    return data["repository"]["defaultBranchRef"]["target"]["oid"]
+
+
+def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
+    """The full history of `head`, by SHA."""
     commits: dict[str, Commit] = {}
-    variables = {**repo, "oid": head, "after": None}
+    variables = {"owner": OWNER, "name": NAME, "oid": head, "after": None}
     while True:
         data = gh.graphql(_HISTORY_QUERY, variables)["data"]
         history = data["repository"]["object"]["history"]
@@ -84,15 +87,16 @@ def fetch_history(gh: GitHub) -> tuple[str, dict[str, Commit]]:
             parents = tuple(p["oid"] for p in node["parents"]["nodes"])
             commits[node["oid"]] = Commit(_committer_date(node["committedDate"]), parents)
         if not history["pageInfo"]["hasNextPage"]:
-            return head, commits
+            return commits
         variables["after"] = history["pageInfo"]["endCursor"]
 
 
 def check_corpus_commit(gh: GitHub) -> str:
     """Recompute both readings; refuse unless both equal the pinned SHA. Prints SHAs only."""
-    head, commits = fetch_history(gh)
     print(f"pinned:               {PINNED_SHA}")
+    head = fetch_head(gh)
     print(f"default branch head:  {head}")
+    commits = fetch_history(gh, head)
     first_parent = first_parent_reading(commits, head)
     print(f"first-parent reading: {first_parent}")
     by_date = date_reading(commits)

@@ -4,13 +4,14 @@ from datetime import UTC, datetime
 import pytest
 
 from specwalk import cli
-from specwalk.attempts import Reason, Refused
+from specwalk.attempts import Aborted, Reason, Refused
 from specwalk.corpus import PINNED_SHA
-from specwalk.github import FakeGitHub
+from specwalk.github import FakeGitHub, TransportError, TransportTimeout
 from specwalk.stage_a import setup
 
 OTHER = "0" * 40
 HEAD = "f" * 40
+SENTINEL = "SENTINEL-stage-a-5d0e"
 
 
 def clock():
@@ -154,6 +155,60 @@ def test_setup_aborts_on_a_committer_date_without_an_offset(tmp_path):
         "aborted",
         "unexpected_error",
     )
+
+
+def test_setup_shows_the_head_before_paging_the_history(tmp_path, capsys):
+    def respond(request):
+        if "defaultBranchRef" in request.target:
+            return {"data": {"repository": {"defaultBranchRef": {"target": {"oid": HEAD}}}}}
+        raise TransportError(1)
+
+    with pytest.raises(TransportError):
+        setup(FakeGitHub(respond), clock, tmp_path)
+
+    assert HEAD in capsys.readouterr().out
+
+
+def test_setup_aborts_when_the_walk_leaves_the_fetched_history(tmp_path):
+    gh = history_fake(HEAD, {HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA])})
+
+    with pytest.raises(Aborted):
+        setup(gh, clock, tmp_path)
+
+    assert (entries(tmp_path)[-1]["outcome"], entries(tmp_path)[-1]["reason"]) == (
+        "aborted",
+        "corpus_history_incomplete",
+    )
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (Aborted(Reason.CORPUS_HISTORY_INCOMPLETE), "corpus_history_incomplete"),
+        (TransportTimeout(), "transport_timeout"),
+        (TransportError(1), "transport_error"),
+        (ValueError(SENTINEL), "unexpected_error"),
+        (KeyboardInterrupt(), "interrupted"),
+    ],
+)
+def test_cli_reports_an_aborted_run_by_its_code_and_keeps_the_traceback_out_of_the_console(
+    monkeypatch, capsys, tmp_path, error, code
+):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(cli, "setup", fail)
+    monkeypatch.setattr(cli, "ERRORS_DIR", tmp_path)
+
+    assert cli.main(["stage-a", "setup"]) == 1
+
+    captured = capsys.readouterr()
+    console = captured.out + captured.err
+    (record,) = tmp_path.iterdir()
+    assert console.strip() == f"aborted: {code} (error record: {record.name})"
+    assert "Traceback" in record.read_text(encoding="utf-8")
+    assert SENTINEL not in console
 
 
 def test_cli_reports_a_refusal_by_its_code(monkeypatch, capsys):

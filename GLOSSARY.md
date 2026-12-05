@@ -177,5 +177,5 @@ The outcome of a run that finished its work.
 The outcome of a run that a rule stopped on purpose before it did the forbidden work, for example a window that reaches the cutoff. Recorded with a fixed reason code.
 
 **Aborted**:
-The outcome of a run stopped by a failure: a transport error, a timeout, an unexpected error or an interruption. Recorded with a fixed reason code.
+The outcome of a run stopped by a failure: a transport error, a timeout, a failure a check detected (for example an incomplete commit history), an unexpected error or an interruption. Recorded with a fixed reason code; the console shows only that code, and the traceback goes to the gitignored raw-data folder.
 _Avoid_: Failed (as an outcome name)

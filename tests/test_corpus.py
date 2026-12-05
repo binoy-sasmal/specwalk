@@ -30,6 +30,12 @@ AGREE_OFFSETS = history(
     b=("2026-06-01T00:59:59+01:00", ["a"]),  # 23:59:59Z: before the cutoff
     c=("2026-06-01T01:00:00+01:00", ["b"]),  # exactly the cutoff: not before it
 )
+AGREE_NEGATIVE_OFFSETS = history(
+    a=("2026-05-30T12:00:00Z", []),
+    b=("2026-05-31T18:59:59-05:00", ["a"]),  # 23:59:59Z: before the cutoff
+    c=("2026-05-31T19:00:00-05:00", ["b"]),  # reads 31 May but is the cutoff instant
+    d=("2026-05-31T20:00:00-05:00", ["c"]),  # reads 31 May but is after the cutoff
+)
 SIDE_BRANCH = history(
     a=("2026-05-01T00:00:00Z", []),
     b=("2026-05-20T00:00:00Z", ["a"]),
@@ -49,10 +55,17 @@ NON_MONOTONIC = history(
     [
         (AGREE, "c", "b", "b"),
         (AGREE_OFFSETS, "c", "b", "b"),
+        (AGREE_NEGATIVE_OFFSETS, "d", "b", "b"),
         (SIDE_BRANCH, "m", "b", "s"),
         (NON_MONOTONIC, "h", "x", "y"),
     ],
-    ids=["agree", "agree-offsets", "later-dated-side-branch", "non-monotonic"],
+    ids=[
+        "agree",
+        "agree-offsets",
+        "agree-negative-offsets",
+        "later-dated-side-branch",
+        "non-monotonic",
+    ],
 )
 def test_both_readings(commits, head, first_parent, by_date):
     assert first_parent_reading(commits, head) == first_parent
@@ -93,7 +106,6 @@ TREE = {
     f"{PINNED_SHA}:docs/usage/about-us.md": {
         "__typename": "Blob",
         "text": "# About us\n",
-        "isBinary": False,
         "isTruncated": False,
     },
     f"{PINNED_SHA}:lib/modules/platform": {
@@ -103,13 +115,11 @@ TREE = {
     f"{PINNED_SHA}:logo.png": {
         "__typename": "Blob",
         "text": None,
-        "isBinary": True,
         "isTruncated": False,
     },
     f"{PINNED_SHA}:big.md": {
         "__typename": "Blob",
         "text": "partial",
-        "isBinary": False,
         "isTruncated": True,
     },
 }

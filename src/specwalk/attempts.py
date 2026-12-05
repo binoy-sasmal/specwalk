@@ -58,6 +58,19 @@ def _check_code(value: str | None) -> None:
         raise ValueError("attempt log values must be fixed codes")
 
 
+def reason_for(error: BaseException) -> Reason:
+    """The fixed code an aborted run records for an error."""
+    if isinstance(error, Aborted):
+        return error.reason
+    if isinstance(error, TransportTimeout):
+        return Reason.TRANSPORT_TIMEOUT
+    if isinstance(error, TransportError):
+        return Reason.TRANSPORT_ERROR
+    if isinstance(error, KeyboardInterrupt):
+        return Reason.INTERRUPTED
+    return Reason.UNEXPECTED_ERROR
+
+
 def _append(log: Path, entry: dict) -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n"
@@ -99,17 +112,8 @@ def attempt(
     except Refused as refusal:
         outcome, reason = "refused", refusal.reason
         raise
-    except Aborted as failure:
-        reason = failure.reason
-        raise
-    except TransportTimeout:
-        reason = Reason.TRANSPORT_TIMEOUT
-        raise
-    except TransportError:
-        reason = Reason.TRANSPORT_ERROR
-        raise
-    except KeyboardInterrupt:
-        reason = Reason.INTERRUPTED
+    except BaseException as error:
+        reason = reason_for(error)
         raise
     finally:
         _append(
