@@ -1,0 +1,110 @@
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from specwalk.attempts import Reason, Refused, attempt
+from specwalk.github import TransportError
+
+T0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+SENTINEL = "SENTINEL-attempt-7f3a"
+
+
+def clock():
+    return T0
+
+
+def read_entries(path):
+    return [json.loads(line) for line in path.read_bytes().decode("utf-8").splitlines()]
+
+
+def test_completed_run_adds_start_and_outcome(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with attempt(log, clock, "collect", phase="1", window="development") as run:
+        run.counts["slices"] = 6
+
+    start, outcome = read_entries(log)
+    assert start == {
+        "event": "start",
+        "attempt": start["attempt"],
+        "at": "2026-01-02T03:04:05Z",
+        "command": "collect",
+        "phase": "1",
+        "window": "development",
+    }
+    assert outcome == {
+        "event": "outcome",
+        "attempt": start["attempt"],
+        "at": "2026-01-02T03:04:05Z",
+        "outcome": "completed",
+        "reason": None,
+        "counts": {"slices": 6},
+    }
+
+
+def test_start_entry_is_written_before_the_body_runs(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with attempt(log, clock, "setup"):
+        assert [e["event"] for e in read_entries(log)] == ["start"]
+
+
+def test_refused_run_records_fixed_reason_and_reraises(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(Refused):
+        with attempt(log, clock, "collect", phase="2", window="development"):
+            raise Refused(Reason.WINDOW_GUARD)
+
+    outcome = read_entries(log)[-1]
+    assert (outcome["outcome"], outcome["reason"]) == ("refused", "window_guard")
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (TransportError(1), "transport_error"),
+        (ValueError(SENTINEL), "unexpected_error"),
+        (KeyboardInterrupt(), "interrupted"),
+    ],
+)
+def test_aborted_run_records_fixed_reason_without_error_text(tmp_path, error, reason):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(type(error)):
+        with attempt(log, clock, "setup"):
+            raise error
+
+    entries = read_entries(log)
+    assert [e["event"] for e in entries] == ["start", "outcome"]
+    assert (entries[1]["outcome"], entries[1]["reason"]) == ("aborted", reason)
+    assert SENTINEL not in log.read_text(encoding="utf-8")
+
+
+def test_earlier_entries_stay_byte_identical(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with attempt(log, clock, "setup"):
+        pass
+    with pytest.raises(Refused):
+        with attempt(log, clock, "setup"):
+            raise Refused(Reason.WINDOW_GUARD)
+    before = log.read_bytes()
+
+    with pytest.raises(ValueError):
+        with attempt(log, clock, "collect", phase="1", window="pre-window"):
+            raise ValueError(SENTINEL)
+
+    after = log.read_bytes()
+    assert after.startswith(before)
+    assert len(read_entries(log)) == 6
+    assert b"\r\n" not in after
+
+
+def test_entries_accept_only_codes_and_counts(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(ValueError):
+        with attempt(log, clock, f"setup {SENTINEL} free text"):
+            pass
+    assert not log.exists()
+
+    with pytest.raises(ValueError):
+        with attempt(log, clock, "setup") as run:
+            run.counts["n"] = "many"  # pyright: ignore[reportArgumentType]
+    assert read_entries(log)[-1]["reason"] == "unexpected_error"

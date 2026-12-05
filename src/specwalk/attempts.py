@@ -1,0 +1,105 @@
+"""Append-only attempt log: one start and one outcome entry per command run.
+
+Entries hold only fixed codes, IDs and counts, never response or exception text.
+"""
+
+import json
+import re
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+
+from specwalk.clock import Clock, iso_z
+from specwalk.github import TransportError
+
+_CODE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
+
+
+class Reason(StrEnum):
+    WINDOW_GUARD = "window_guard"
+    TRANSPORT_ERROR = "transport_error"
+    UNEXPECTED_ERROR = "unexpected_error"
+    INTERRUPTED = "interrupted"
+
+
+class Refused(Exception):
+    """A deliberate refusal; the reason is a fixed code."""
+
+    def __init__(self, reason: Reason):
+        self.reason = Reason(reason)
+        super().__init__(self.reason.value)
+
+
+@dataclass
+class Run:
+    id: str
+    counts: dict[str, int] = field(default_factory=dict)
+
+
+def _check_code(value: str | None) -> None:
+    if value is not None and not _CODE.fullmatch(value):
+        raise ValueError("attempt log values must be fixed codes")
+
+
+def _append(log: Path, entry: dict) -> None:
+    log.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n"
+    with log.open("ab") as f:  # binary append: never rewrites, no CRLF translation
+        f.write(line.encode("utf-8"))
+
+
+@contextmanager
+def attempt(
+    log: Path,
+    clock: Clock,
+    command: str,
+    *,
+    phase: str | None = None,
+    window: str | None = None,
+) -> Iterator[Run]:
+    for value in (command, phase, window):
+        _check_code(value)
+    run = Run(id=uuid.uuid4().hex)
+    _append(
+        log,
+        {
+            "event": "start",
+            "attempt": run.id,
+            "at": iso_z(clock()),
+            "command": command,
+            "phase": phase,
+            "window": window,
+        },
+    )
+    outcome, reason = "aborted", Reason.UNEXPECTED_ERROR
+    try:
+        yield run
+        for key, count in run.counts.items():
+            _check_code(key)
+            if type(count) is not int:
+                raise ValueError("attempt log counts must be integers")
+        outcome, reason = "completed", None
+    except Refused as refusal:
+        outcome, reason = "refused", refusal.reason
+        raise
+    except TransportError:
+        reason = Reason.TRANSPORT_ERROR
+        raise
+    except KeyboardInterrupt:
+        reason = Reason.INTERRUPTED
+        raise
+    finally:
+        _append(
+            log,
+            {
+                "event": "outcome",
+                "attempt": run.id,
+                "at": iso_z(clock()),
+                "outcome": outcome,
+                "reason": reason,
+                "counts": run.counts if outcome == "completed" else {},
+            },
+        )
