@@ -1,6 +1,6 @@
 # 0008. evalgate-rag stays a separate repository
 
-**Status:** Proposed (2026-12-05, Binoy)
+**Status:** Accepted (2026-12-05, Binoy)
 
 ## Context
 

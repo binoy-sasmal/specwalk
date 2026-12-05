@@ -128,7 +128,7 @@ _Avoid_: Undeterminable (the evaluator's term), unanswerable
 A case flag: the answer exists but the asker's role may not see it. Not an expected action.
 
 **Outdated**:
-A case flag: the retrievable evidence is superseded for the stated version. Not an expected action.
+A case flag: the retrievable evidence is superseded for the stated version, as of the frozen corpus. Not an expected action.
 
 ## Systems compared
 

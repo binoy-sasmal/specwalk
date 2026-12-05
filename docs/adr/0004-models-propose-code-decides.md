@@ -1,6 +1,6 @@
 # 0004. Models propose, code decides; checkpointing instead of a durable-execution engine
 
-**Status:** Proposed (2026-12-05, Binoy; chosen during planning, plan v3 and v3.1)
+**Status:** Accepted (2026-12-05, Binoy; chosen during planning, plan v3 and v3.1)
 
 ## Context
 

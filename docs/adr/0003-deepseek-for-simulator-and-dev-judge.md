@@ -1,6 +1,6 @@
 # 0003. DeepSeek for the stakeholder simulator and the development judge
 
-**Status:** Proposed (2026-12-05, Binoy; chosen during planning, plan v3.6)
+**Status:** Accepted (2026-12-05, Binoy; chosen during planning, plan v3.6)
 
 ## Context
 

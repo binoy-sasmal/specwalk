@@ -1,6 +1,6 @@
 # 0007. Local Docker Compose infrastructure, no AWS emulator
 
-**Status:** Proposed (2026-12-05, Binoy; chosen during planning, plan v3.6)
+**Status:** Accepted (2026-12-05, Binoy; chosen during planning, plan v3.6)
 
 ## Context
 

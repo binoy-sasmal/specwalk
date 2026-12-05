@@ -1,6 +1,6 @@
 # 0010. Persona pools: development pool for development, pre-window pool for evaluation
 
-**Status:** Proposed (2026-12-05, Binoy)
+**Status:** Accepted (2026-12-05, Binoy)
 
 ## Context
 

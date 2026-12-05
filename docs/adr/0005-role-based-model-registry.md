@@ -1,6 +1,6 @@
 # 0005. Role-based model registry
 
-**Status:** Proposed (2026-12-05, Binoy; chosen during planning, plan v3.6)
+**Status:** Accepted (2026-12-05, Binoy; chosen during planning, plan v3.6)
 
 ## Context
 

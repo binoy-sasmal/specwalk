@@ -1,6 +1,6 @@
 # 0002. Pinned generator and the contamination rule
 
-**Status:** Proposed (2026-12-05, Binoy; chosen during planning, plan v3.6)
+**Status:** Accepted (2026-12-05, Binoy; chosen during planning, plan v3.6)
 
 ## Context
 

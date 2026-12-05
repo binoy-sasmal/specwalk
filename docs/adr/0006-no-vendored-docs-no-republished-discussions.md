@@ -1,6 +1,6 @@
 # 0006. Renovate docs are never vendored; discussion text is never republished
 
-**Status:** Proposed (2026-12-05, Binoy; chosen during planning)
+**Status:** Accepted (2026-12-05, Binoy; chosen during planning)
 
 ## Context
 
@@ -21,5 +21,5 @@ Specwalk's code is Apache-2.0. The Renovate docs are AGPL-3.0, so copying them i
 ## Consequences
 
 - A published snapshot of the frozen docs, and anything distributed that is derived from it, is AGPL-3.0.
-- Tests use synthetic text, never docs or discussion excerpts.
+- Committed test fixtures use synthetic text only. Integration tests and parser trials may run on the corpus fetched at build time from the pinned commit, but never commit it or any excerpt of it.
 - Exported labels and examples are checked for copied discussion text before release (pre-registration section 15).

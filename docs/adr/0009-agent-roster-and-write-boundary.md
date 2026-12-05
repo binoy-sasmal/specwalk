@@ -1,6 +1,6 @@
 # 0009. Agent roster, the interviewer–scout interaction and the write boundary
 
-**Status:** Proposed (2026-12-05, Binoy; chosen during planning, plan v3 to v3.2)
+**Status:** Accepted (2026-12-05, Binoy; chosen during planning, plan v3 to v3.2)
 
 ## Context
 
