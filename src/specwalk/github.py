@@ -18,16 +18,33 @@ from specwalk.paths import RAW_DIR
 Runner = Callable[[list[str], bytes | None], subprocess.CompletedProcess]
 
 
+GH_TIMEOUT_SECONDS = 120
+
+
 class TransportError(Exception):
     """A failed GitHub call. Carries only the exit status and a fixed message."""
 
-    def __init__(self, returncode: int):
-        super().__init__(f"gh call failed (exit status {returncode})")
+    def __init__(self, returncode: int | None, message: str = "gh call failed"):
+        super().__init__(f"{message} (exit status {returncode})")
         self.returncode = returncode
 
 
+class TransportTimeout(TransportError):
+    def __init__(self):
+        super().__init__(None, f"gh call timed out after {GH_TIMEOUT_SECONDS}s")
+
+
 def _run_gh(args: list[str], stdin: bytes | None) -> subprocess.CompletedProcess:
-    return subprocess.run(args, input=stdin, capture_output=True, check=False)
+    return subprocess.run(
+        args, input=stdin, capture_output=True, check=False, timeout=GH_TIMEOUT_SECONDS
+    )
+
+
+def _parse_graphql(text: str) -> Any:
+    data = json.loads(text)
+    if not isinstance(data, dict) or "errors" in data:  # GraphQL errors or a partial result
+        raise ValueError("GraphQL response reported errors")
+    return data
 
 
 def _parse_version(text: str) -> str:
@@ -45,7 +62,9 @@ class GhTransport:
     def graphql(self, query: str, variables: dict[str, Any]) -> Any:
         # The body goes on stdin as UTF-8 JSON: no argument quoting or code-page issues.
         body = json.dumps({"query": query, "variables": variables}, ensure_ascii=False)
-        return self._call(["gh", "api", "graphql", "--input", "-"], body.encode("utf-8"))
+        return self._call(
+            ["gh", "api", "graphql", "--input", "-"], body.encode("utf-8"), _parse_graphql
+        )
 
     def rest_get(self, path: str) -> Any:
         return self._call(["gh", "api", "--method", "GET", path])
@@ -56,8 +75,11 @@ class GhTransport:
     def _call(
         self, args: list[str], stdin: bytes | None = None, parse: Callable[[str], Any] = json.loads
     ) -> Any:
-        # _run_gh is looked up at call time so the test guard can replace it.
-        result = (self._runner or _run_gh)(args, stdin)
+        # Every failure is raised outside an except block, so no exception holding
+        # gh output is chained onto the TransportError.
+        result = self._run(args, stdin)
+        if isinstance(result, TransportError):
+            raise result
         value, ok = None, False
         if result.returncode == 0:
             try:
@@ -66,17 +88,28 @@ class GhTransport:
             except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
                 pass
         if not ok:
-            self._save_raw(result)
-            # Raised outside the except block so no exception holding output is chained.
+            self._save_raw(result.stdout, result.stderr)
             raise TransportError(result.returncode)
         return value
 
-    def _save_raw(self, result: subprocess.CompletedProcess) -> None:
+    def _run(
+        self, args: list[str], stdin: bytes | None
+    ) -> subprocess.CompletedProcess | TransportError:
+        try:
+            # _run_gh is looked up at call time so the test guard can replace it.
+            return (self._runner or _run_gh)(args, stdin)
+        except subprocess.TimeoutExpired as timeout:
+            self._save_raw(timeout.output, timeout.stderr)
+            return TransportTimeout()
+        except OSError:  # gh missing or not executable
+            return TransportError(None, "gh could not be run")
+
+    def _save_raw(self, stdout: bytes | None, stderr: bytes | None) -> None:
         folder = self._raw_dir / "gh-errors"
         folder.mkdir(parents=True, exist_ok=True)
         name = uuid.uuid4().hex
-        (folder / f"{name}.stdout").write_bytes(result.stdout or b"")
-        (folder / f"{name}.stderr").write_bytes(result.stderr or b"")
+        (folder / f"{name}.stdout").write_bytes(stdout or b"")
+        (folder / f"{name}.stderr").write_bytes(stderr or b"")
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from specwalk.clock import Clock, iso_z
-from specwalk.github import TransportError
+from specwalk.github import TransportError, TransportTimeout
 
 _CODE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 
@@ -21,6 +21,7 @@ _CODE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 class Reason(StrEnum):
     WINDOW_GUARD = "window_guard"
     TRANSPORT_ERROR = "transport_error"
+    TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"
     INTERRUPTED = "interrupted"
 
@@ -84,6 +85,9 @@ def attempt(
         outcome, reason = "completed", None
     except Refused as refusal:
         outcome, reason = "refused", refusal.reason
+        raise
+    except TransportTimeout:
+        reason = Reason.TRANSPORT_TIMEOUT
         raise
     except TransportError:
         reason = Reason.TRANSPORT_ERROR

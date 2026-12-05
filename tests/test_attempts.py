@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import pytest
 
 from specwalk.attempts import Reason, Refused, attempt
-from specwalk.github import TransportError
+from specwalk.github import TransportError, TransportTimeout
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 SENTINEL = "SENTINEL-attempt-7f3a"
@@ -62,6 +62,7 @@ def test_refused_run_records_fixed_reason_and_reraises(tmp_path):
     ("error", "reason"),
     [
         (TransportError(1), "transport_error"),
+        (TransportTimeout(), "transport_timeout"),
         (ValueError(SENTINEL), "unexpected_error"),
         (KeyboardInterrupt(), "interrupted"),
     ],
