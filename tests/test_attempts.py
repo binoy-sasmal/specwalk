@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from specwalk.attempts import Reason, Refused, attempt
+from specwalk.attempts import Aborted, Reason, Refused, attempt
 from specwalk.github import TransportError, TransportTimeout
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -65,6 +65,7 @@ def test_refused_run_records_fixed_reason_and_reraises(tmp_path):
         (TransportTimeout(), "transport_timeout"),
         (ValueError(SENTINEL), "unexpected_error"),
         (KeyboardInterrupt(), "interrupted"),
+        (Aborted(Reason.CORPUS_HISTORY_INCOMPLETE), "corpus_history_incomplete"),
     ],
 )
 def test_aborted_run_records_fixed_reason_without_error_text(tmp_path, error, reason):

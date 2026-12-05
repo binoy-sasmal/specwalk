@@ -1,0 +1,132 @@
+"""The authoritative corpus commit (pre-registration section 4), checked under both readings."""
+
+from datetime import UTC, datetime
+from typing import NamedTuple
+
+from specwalk.attempts import Aborted, Reason, Refused
+from specwalk.github import GitHub
+
+OWNER, NAME = "renovatebot", "renovate"
+CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)
+PINNED_SHA = "6f9411c7d48238544861baca9b6b484d73899b39"
+
+# Full history with no date filter (ADR-0012), and only IDs, dates and parents: commit
+# messages after the cutoff may quote holdout discussions.
+_HEAD_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { defaultBranchRef { target { oid } } }
+}
+"""
+_HISTORY_QUERY = """
+query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        history(first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes { oid committedDate parents(first: 100) { nodes { oid } } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+class Commit(NamedTuple):
+    committed: datetime  # committer date, tz-aware
+    parents: tuple[str, ...]  # assumed git order, parents[0] first (ADR-0012)
+
+
+def first_parent_reading(commits: dict[str, Commit], head: str) -> str:
+    """Walk parent 0 from the head to the first commit committed before the cutoff."""
+    sha = head
+    while sha in commits:
+        commit = commits[sha]
+        if commit.committed < CUTOFF:
+            return sha
+        if not commit.parents:
+            raise Refused(Reason.CORPUS_COMMIT_NOT_FOUND)
+        sha = commit.parents[0]
+    raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+
+
+def date_reading(commits: dict[str, Commit]) -> str:
+    """The commit with the latest committer date before the cutoff; a tie refuses."""
+    before = [(c.committed, sha) for sha, c in commits.items() if c.committed < CUTOFF]
+    if not before:
+        raise Refused(Reason.CORPUS_COMMIT_NOT_FOUND)
+    latest = max(date for date, _ in before)
+    shas = [sha for date, sha in before if date == latest]
+    if len(shas) > 1:
+        raise Refused(Reason.CORPUS_DATE_TIE)
+    return shas[0]
+
+
+def _committer_date(text: str) -> datetime:
+    date = datetime.fromisoformat(text)
+    if date.tzinfo is None:
+        raise ValueError("committer date without an offset")
+    return date
+
+
+def fetch_head(gh: GitHub) -> str:
+    """The default branch head's SHA, read once so paging can't mix two heads."""
+    data = gh.graphql(_HEAD_QUERY, {"owner": OWNER, "name": NAME})["data"]
+    return data["repository"]["defaultBranchRef"]["target"]["oid"]
+
+
+def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
+    """The full history of `head`, by SHA."""
+    commits: dict[str, Commit] = {}
+    variables = {"owner": OWNER, "name": NAME, "oid": head, "after": None}
+    while True:
+        data = gh.graphql(_HISTORY_QUERY, variables)["data"]
+        history = data["repository"]["object"]["history"]
+        for node in history["nodes"]:
+            parents = tuple(p["oid"] for p in node["parents"]["nodes"])
+            commits[node["oid"]] = Commit(_committer_date(node["committedDate"]), parents)
+        if not history["pageInfo"]["hasNextPage"]:
+            return commits
+        variables["after"] = history["pageInfo"]["endCursor"]
+
+
+def check_corpus_commit(gh: GitHub) -> str:
+    """Recompute both readings; refuse unless both equal the pinned SHA. Prints SHAs only."""
+    print(f"pinned:               {PINNED_SHA}")
+    head = fetch_head(gh)
+    print(f"default branch head:  {head}")
+    commits = fetch_history(gh, head)
+    first_parent = first_parent_reading(commits, head)
+    print(f"first-parent reading: {first_parent}")
+    by_date = date_reading(commits)
+    print(f"date reading:         {by_date}")
+    if first_parent != by_date:
+        raise Refused(Reason.CORPUS_READINGS_DISAGREE)
+    if first_parent != PINNED_SHA:
+        raise Refused(Reason.CORPUS_NOT_PINNED)
+    return first_parent
+
+
+_OBJECT_QUERY = """
+query($owner: String!, $name: String!, $expression: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $expression) {
+      __typename
+      ... on Blob { text isTruncated }
+      ... on Tree { entries { name type } }
+    }
+  }
+}
+"""
+
+
+def read_at_pinned(gh: GitHub, path: str) -> str | dict[str, str]:
+    """A text file's content, or a directory's entry names and types, at the pinned commit only."""
+    variables = {"owner": OWNER, "name": NAME, "expression": f"{PINNED_SHA}:{path}"}
+    obj = gh.graphql(_OBJECT_QUERY, variables)["data"]["repository"]["object"]
+    if obj is not None and obj["__typename"] == "Tree":
+        return {entry["name"]: entry["type"] for entry in obj["entries"]}
+    if obj is None or obj["__typename"] != "Blob" or obj["isTruncated"] or obj["text"] is None:
+        raise ValueError("no complete text file or directory at the pinned commit")
+    return obj["text"]

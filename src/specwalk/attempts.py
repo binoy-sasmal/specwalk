@@ -20,6 +20,11 @@ _CODE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 
 class Reason(StrEnum):
     WINDOW_GUARD = "window_guard"
+    CORPUS_READINGS_DISAGREE = "corpus_readings_disagree"
+    CORPUS_NOT_PINNED = "corpus_not_pinned"
+    CORPUS_COMMIT_NOT_FOUND = "corpus_commit_not_found"
+    CORPUS_DATE_TIE = "corpus_date_tie"
+    CORPUS_HISTORY_INCOMPLETE = "corpus_history_incomplete"
     TRANSPORT_ERROR = "transport_error"
     TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"
@@ -28,6 +33,14 @@ class Reason(StrEnum):
 
 class Refused(Exception):
     """A deliberate refusal; the reason is a fixed code."""
+
+    def __init__(self, reason: Reason):
+        self.reason = Reason(reason)
+        super().__init__(self.reason.value)
+
+
+class Aborted(Exception):
+    """A failure a check detected (not a rule firing); the reason is a fixed code."""
 
     def __init__(self, reason: Reason):
         self.reason = Reason(reason)
@@ -43,6 +56,19 @@ class Run:
 def _check_code(value: str | None) -> None:
     if value is not None and not _CODE.fullmatch(value):
         raise ValueError("attempt log values must be fixed codes")
+
+
+def reason_for(error: BaseException) -> Reason:
+    """The fixed code an aborted run records for an error."""
+    if isinstance(error, Aborted):
+        return error.reason
+    if isinstance(error, TransportTimeout):
+        return Reason.TRANSPORT_TIMEOUT
+    if isinstance(error, TransportError):
+        return Reason.TRANSPORT_ERROR
+    if isinstance(error, KeyboardInterrupt):
+        return Reason.INTERRUPTED
+    return Reason.UNEXPECTED_ERROR
 
 
 def _append(log: Path, entry: dict) -> None:
@@ -86,14 +112,8 @@ def attempt(
     except Refused as refusal:
         outcome, reason = "refused", refusal.reason
         raise
-    except TransportTimeout:
-        reason = Reason.TRANSPORT_TIMEOUT
-        raise
-    except TransportError:
-        reason = Reason.TRANSPORT_ERROR
-        raise
-    except KeyboardInterrupt:
-        reason = Reason.INTERRUPTED
+    except BaseException as error:
+        reason = reason_for(error)
         raise
     finally:
         _append(
