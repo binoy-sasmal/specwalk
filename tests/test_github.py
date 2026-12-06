@@ -56,11 +56,44 @@ def test_graphql_posts_query_and_variables_as_utf8_json_on_stdin(tmp_path):
     assert gh.graphql("query($n: String!) { x }", {"n": "ü"}) == {"data": {"x": "é ✓"}}
 
     args, stdin = runner.calls[0]
-    assert args == ["gh", "api", "graphql", "--input", "-"]
+    assert args == ["gh", "api", "graphql", "-H", "X-Github-Next-Global-ID: 1", "--input", "-"]
     assert json.loads(stdin.decode("utf-8")) == {
         "query": "query($n: String!) { x }",
         "variables": {"n": "ü"},
     }
+
+
+def test_graphql_warnings_go_to_stderr_as_type_and_ids_only(tmp_path, capsys):
+    response = {
+        "data": {"repository": {"id": "MDEwOlJlcG9zaXRvcnkx"}},
+        "extensions": {
+            "warnings": [
+                {
+                    "type": "DEPRECATION",
+                    "message": f"legacy ID used {SENTINEL}",
+                    "data": {
+                        "legacy_global_id": "MDE4OkRpc2N1c3Npb25DYXRlZ29yeTE=",
+                        "next_global_id": "DIC_kwDOBJLedM4B6RkB",
+                        "note": f"free text {SENTINEL}",
+                    },
+                    "link": "https://example.invalid/changelog",
+                },
+                "not a warning object",
+            ]
+        },
+    }
+    gh = GhTransport(raw_dir=tmp_path, runner=StubRunner(stdout=json.dumps(response).encode()))
+
+    assert gh.graphql("{ x }", {}) == response  # a warning is not fatal
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        "graphql warning: DEPRECATION legacy_global_id=MDE4OkRpc2N1c3Npb25DYXRlZ29yeTE="
+        " next_global_id=DIC_kwDOBJLedM4B6RkB",
+        "graphql warning: unreadable",
+    ]
+    assert SENTINEL not in captured.err
 
 
 def test_rest_get_decodes_utf8(tmp_path):
