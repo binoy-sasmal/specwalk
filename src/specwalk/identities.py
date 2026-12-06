@@ -35,6 +35,9 @@ def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
         variables["after"] = categories["pageInfo"]["endCursor"]
     if len(matches) != 1:
         raise Refused(Reason.CATEGORY_NOT_UNIQUE)
+    # Next-format IDs carry their type prefix; legacy IDs are base64, which has no "_" (ADR 0015).
+    if not (repository["id"].startswith("R_") and matches[0].startswith("DIC_")):
+        raise Refused(Reason.LEGACY_NODE_ID)
     return repository["id"], matches[0]
 
 

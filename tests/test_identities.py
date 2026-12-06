@@ -34,18 +34,42 @@ def test_roster_refuses_and_names_every_login_that_is_not_one_user(capsys):
     assert "gone-user" in out and "an-org" in out and "alpha-one" not in out
 
 
-def categories_fake(*pages: list[str]) -> FakeGitHub:
+def categories_fake(
+    *pages: list[str], repository_id="R_repo", category_prefix="DIC_"
+) -> FakeGitHub:
     """Serves the repository ID and the given category names, one list per page."""
 
     def respond(request):
         assert request.variables["owner"] == "renovatebot"
         index = int(request.variables["after"] or 0)
-        nodes = [{"id": f"DIC_{index}_{n}", "name": name} for n, name in enumerate(pages[index])]
+        nodes = [
+            {"id": f"{category_prefix}{index}_{n}", "name": name}
+            for n, name in enumerate(pages[index])
+        ]
         info = {"hasNextPage": index + 1 < len(pages), "endCursor": str(index + 1)}
         categories = {"pageInfo": info, "nodes": nodes}
-        return {"data": {"repository": {"id": "R_repo", "discussionCategories": categories}}}
+        return {"data": {"repository": {"id": repository_id, "discussionCategories": categories}}}
 
     return FakeGitHub(respond)
+
+
+@pytest.mark.parametrize(
+    ("repository_id", "category_prefix"),
+    [
+        ("MDEwOlJlcG9zaXRvcnkx", "DIC_"),  # legacy repository ID
+        ("R_repo", "MDE4OkRpc2N1c3Npb25DYXRlZ29yeT"),  # legacy category ID
+        ("DIC_wrongtype", "DIC_"),  # next format, but not a repository
+        ("R_repo", "R_"),  # next format, but not a discussion category
+    ],
+    ids=["legacy-repository", "legacy-category", "repository-wrong-type", "category-wrong-type"],
+)
+def test_refuses_a_node_id_that_is_not_next_format(repository_id, category_prefix):
+    gh = categories_fake(
+        ["Request Help"], repository_id=repository_id, category_prefix=category_prefix
+    )
+    with pytest.raises(Refused) as info:
+        fetch_repository_and_category(gh)
+    assert info.value.reason == Reason.LEGACY_NODE_ID
 
 
 def test_category_is_found_across_pages():

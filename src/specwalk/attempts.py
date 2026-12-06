@@ -27,6 +27,7 @@ class Reason(StrEnum):
     CORPUS_HISTORY_INCOMPLETE = "corpus_history_incomplete"
     WORKTREE_DIRTY = "worktree_dirty"
     CATEGORY_NOT_UNIQUE = "category_not_unique"
+    LEGACY_NODE_ID = "legacy_node_id"
     ROSTER_NOT_FOUND = "roster_not_found"
     ROSTER_UNPARSEABLE = "roster_unparseable"
     ROSTER_UNRESOLVED = "roster_unresolved"

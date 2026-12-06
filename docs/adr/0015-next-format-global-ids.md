@@ -9,6 +9,7 @@ The first real stage A setup run got legacy global node IDs (`MDE…`) for the r
 ## Decision
 
 - Every GraphQL call sends the header `X-Github-Next-Global-ID: 1`, set once in the gh transport, so every node ID Specwalk records is in the next format.
+- Setup refuses with `legacy_node_id`, before any write, unless the repository node ID starts with `R_` and the category node ID with `DIC_`. Those are the next-format type prefixes; legacy IDs are base64 and never contain `_`. So the header can't silently stop working.
 - GraphQL warnings are shown on stderr and are not fatal. Each warning prints as one line: its type, plus the `data` fields whose key and value look like identifiers. Free text, such as the message or link, is never printed, in keeping with the rule that output holds only IDs, counts and fixed messages. A warning that can't be read prints as `graphql warning: unreadable`.
 
 ## Consequences
