@@ -100,6 +100,10 @@ _Avoid_: Costly issue
 Evidence surfaced during discovery that, if missed, would lead to a costly error.
 _Avoid_: Costly issue
 
+**Decision brief**:
+A one-to-two-page document the decision owner approves, with the approval bound to its hash. It is generated from `spec.yaml`, `decisions.md`, the data report and the eval results, and every claim links to its evidence. It summarises and asks, and never duplicates the spec (ADR 0013).
+_Avoid_: PRD, executive summary
+
 ## Expected behaviour and labels
 
 **Expected action**:

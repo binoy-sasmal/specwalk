@@ -1,4 +1,4 @@
-# Specwalk: High-Level Project Plan (v3.8)
+# Specwalk: High-Level Project Plan (v3.9)
 
 *Project name: **Specwalk** (repository `specwalk`, Python package and CLI `specwalk`, benchmark `specwalk-bench`). Status: ready to start P0, December 2026. Revised after three independent audits and a review against the [AI System Design Guide](https://github.com/ombharatiya/ai-system-design-guide) (chapters 06, 07, 08, 10, 12, 13, 14).*
 
@@ -132,6 +132,7 @@ Initial focus: **internal knowledge assistants (RAG)**.
 | `configs/*.yaml` | Configs that follow an **explicit config contract**; the runner rejects unsupported fields |
 | `eval/dev.jsonl` | Development questions with expected evidence (stable source spans) an expected action (answer / decline / clarify / refer), case flags (restricted, outdated), and its origin: pool case or designer-added (never derived from reserved or holdout material) |
 | `assumptions_and_risks.md` | Open decisions, conflicts, sampling limits, feasibility verdict |
+| `decision_brief.md` | One to two pages for the decision owner, generated (never hand-written) from `spec.yaml`, `decisions.md`, `data_report.yaml` and the eval results, with every claim linked to its evidence. Contains the request in the stakeholder's words, the proposed promise (question types in and out), risk findings and gaps, evidence, success thresholds, cost and latency estimates, and the open decisions with approve and decline fields. It is what the decision owner approves, with the approval bound to its hash. It summarises and asks; it is not a PRD (ADR 0013). |
 | `data_card.md` (draft) | Provenance, how each corpus was acquired, licensing, PII findings, known gaps. Built from the scout's findings, for a human to complete. |
 
 **Sealed (held by a custodian in real engagements; a time-based holdout in the reference case), never in the builder's workspace, tools or traces:** acceptance questions, expected evidence, source snapshot, allowed roles, scoring rules, ambiguity policy.
@@ -303,9 +304,9 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 | **P1a** | Gateway budget caps and stop conditions; per-agent tool permissions; trust labels and capability gating. **Document processing limited to the defect observed in P0:** keep source-version locators and parser identity; for a parser comparison, anchor expected evidence to the **original page region or table row**, since each parser may assign different block IDs. Generic parser escalation, OCR routing and MinHash/semantic deduplication are deferred unless the P0 sample calls for them. Define the main comparison's controls exactly before running it. |
 | **P1b** | MRTR-based pending questions with an engagement handle; fallback for clients without the elicitation capability; approval binding; test one attempted approval by an operator who may interview but not approve. |
 | **Before P2** | Typed experiment interface between the experiment agent and the authorised runner (the write boundary). |
-| **P2** | Freeze and version the development set for each comparison. If a failure reveals a missing case, create a new development version and rerun both configurations. Executor-measured diagnostics to the experiment agent; option catalogue in use. |
+| **P2** | Freeze and version the development set for each comparison. If a failure reveals a missing case, create a new development version and rerun both configurations. Executor-measured diagnostics to the experiment agent; option catalogue in use. First generated decision brief, from the spec, decisions, data report and development results (ADR 0013). |
 | **Before P3** | Holdout isolation enforced: no access to held-out material through files, git history, mounts or caches. |
-| **P3** | Run all three outcomes (closed book, default RAG, discovery-informed RAG). Follow freeze → predict → label blind → score. Decide before the acceptance run how the P4 handover will be scored: if the coding agent reproduces the identical frozen build and index, compare against the existing result; if its build differs materially, log the difference and use fresh held-back cases (a later cutoff) for any new acceptance claim. |
+| **P3** | Run all three outcomes (closed book, default RAG, discovery-informed RAG). Follow freeze → predict → label blind → score. Decide before the acceptance run how the P4 handover will be scored: if the coding agent reproduces the identical frozen build and index, compare against the existing result; if its build differs materially, log the difference and use fresh held-back cases (a later cutoff) for any new acceptance claim. Regenerate the decision brief with the acceptance results; its links point to scores and run records, never to sealed material. The decision owner approves the build decision against the brief's hash (ADR 0013). |
 | **P4** | Expanded integrity suite (harness canaries vs. valid declines, executor-side logs); judge calibration; pinned simulators; pinned Hyper-τ-bench run; spot-checks for supervisor and eval designer. Deferral and automation bias are measured only with real people (e.g. the maintainer review), never from simulators. |
 | **P5** | Draft data card output; provider capability profiles; write-up describes the demonstrated workflow. |
 
@@ -322,6 +323,10 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 7. Which coding agent attempts the handover, and what counts as a failed handover?
 
 ---
+
+## Changes in v3.9 (decision brief)
+
+- New output: the decision brief, a generated one-to-two-page document for the decision owner, approved against its hash (ADR 0013). Added to section 7 and to the P2 and P3 build notes. The pre-registration is unchanged.
 
 ## Changes in v3.8 (vocabulary and ADRs)
 
