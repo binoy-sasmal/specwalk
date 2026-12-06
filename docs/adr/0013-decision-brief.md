@@ -12,7 +12,11 @@ Specwalk produces a **decision brief**: a one-to-two-page document for the decis
 
 - **Generated, never hand-written.** It is built from `spec.yaml`, `decisions.md`, `data_report.yaml` and the eval results.
 - **Every claim links to its evidence**: a requirement, a data-report finding, a decision or an eval result.
-- **It is the artifact the decision owner approves.** The approval is bound to its hash, so a changed brief needs a new approval.
+- **Two levels of approval.**
+  - *Item approvals* stay in `spec.yaml`. Each records who confirmed which requirement or fact, and when. The decision owner confirms requirements, and the source owner confirms data facts.
+  - *The decision approval* is on the brief: the decision owner approves the build decision and the promise, bound to the brief's hash. A changed brief needs a new approval.
+- **The brief pins its spec revision.** It records the hash of the exact `spec.yaml` revision it was generated from, so approving the brief's hash also fixes that spec revision.
+- **Generation refuses** if any consequential spec item that is unapproved or conflicting is missing from the brief's open decisions.
 - **Contents:**
   - the request, in the stakeholder's words;
   - the proposed promise: which question types are in and which are out;
@@ -28,4 +32,6 @@ Specwalk produces a **decision brief**: a one-to-two-page document for the decis
 
 - Any change to the brief's sources after approval produces a new brief with a new hash, which needs a new approval.
 - The brief is generated in the builder's workspace. In P3 its links for acceptance results point to scores and run records, never to sealed cases, expected evidence or holdout text.
-- The glossary says the decision owner approves "the spec and the build decision", and `spec.yaml` keeps an approval state. How those relate to approving the brief's hash is still open. It is for the owner to settle before P1b's approval binding is built.
+- A decision approval can't hide an unsettled spec item. Each one is either already approved in `spec.yaml` or appears in the brief as an open decision.
+- P1b's approval binding covers both levels. Item approvals bind to the spec revision they confirm, and the decision approval binds to the brief's hash.
+- Which spec items count as consequential has to be defined in code before generation can enforce the refusal. Without that definition the refusal can't be enforced.

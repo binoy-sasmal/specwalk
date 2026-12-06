@@ -302,7 +302,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 | **P0** | Write down what the pilot promises to answer, from which docs version, before reading any docs. Run the selection gate. The only tracing before the holdout is sealed is the pre-registered judgeability sample; everything else waits for the seal. Persona construction waits until after the manual P0 decision. Optional: the asynchronous maintainer review once the decision exists. |
 | **P0.5** | Narrowed scope (above): reproduce a baseline, not a result. |
 | **P1a** | Gateway budget caps and stop conditions; per-agent tool permissions; trust labels and capability gating. **Document processing limited to the defect observed in P0:** keep source-version locators and parser identity; for a parser comparison, anchor expected evidence to the **original page region or table row**, since each parser may assign different block IDs. Generic parser escalation, OCR routing and MinHash/semantic deduplication are deferred unless the P0 sample calls for them. Define the main comparison's controls exactly before running it. |
-| **P1b** | MRTR-based pending questions with an engagement handle; fallback for clients without the elicitation capability; approval binding; test one attempted approval by an operator who may interview but not approve. |
+| **P1b** | MRTR-based pending questions with an engagement handle; fallback for clients without the elicitation capability; approval binding at two levels (ADR 0013): item approvals in `spec.yaml` bound to the spec revision they confirm (the decision owner for requirements, the source owner for data facts), and the decision approval bound to the decision brief's hash, which also fixes the spec revision it was generated from; test one attempted approval by an operator who may interview but not approve. |
 | **Before P2** | Typed experiment interface between the experiment agent and the authorised runner (the write boundary). |
 | **P2** | Freeze and version the development set for each comparison. If a failure reveals a missing case, create a new development version and rerun both configurations. Executor-measured diagnostics to the experiment agent; option catalogue in use. First generated decision brief, from the spec, decisions, data report and development results (ADR 0013). |
 | **Before P3** | Holdout isolation enforced: no access to held-out material through files, git history, mounts or caches. |
@@ -326,7 +326,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 
 ## Changes in v3.9 (decision brief)
 
-- New output: the decision brief, a generated one-to-two-page document for the decision owner, approved against its hash (ADR 0013). Added to section 7 and to the P2 and P3 build notes. The pre-registration is unchanged.
+- New output: the decision brief, a generated one-to-two-page document for the decision owner, approved against its hash (ADR 0013). Added to section 7 and to the P2 and P3 build notes. Approval has two levels: item approvals in `spec.yaml` and the decision approval on the brief (P1b note). The pre-registration is unchanged.
 
 ## Changes in v3.8 (vocabulary and ADRs)
 

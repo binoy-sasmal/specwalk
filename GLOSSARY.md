@@ -70,7 +70,7 @@ Anyone the interviewer questions.
 _Avoid_: User (that means the end users of the system being scoped)
 
 **Decision owner**:
-The one person who approves the spec and the build decision.
+The one person who approves the build decision and the promise, on the decision brief, and who confirms requirements as item approvals in `spec.yaml`. Data facts are confirmed by the source owner instead (ADR 0013).
 _Avoid_: Workflow owner, approver
 
 **Source owner**:
