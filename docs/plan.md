@@ -261,7 +261,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
   4. Outbound requests are limited to an allowlist.
   5. Outputs are checked for exfiltration markers, as a backstop only.
 - **Parser workers are sandboxed:** they handle untrusted files, so they run with no cloud metadata access and restricted outbound network.
-- **Approvals bound to what was shown:** each approval is tied to a hash of the exact spec revision or artifact the person saw, expires, and shows the actual artifact rather than a summary. Answers relayed through someone else's chat stay *pending* until the decision owner confirms through an identified channel.
+- **Approvals bound to what was shown:** each approval is tied to a hash of the exact spec revision or artifact the person saw, and expires. An approval shows the exact artifact being approved: the brief for the build decision, the spec items for item approvals. A summary of a different artifact is never shown in its place; the brief links to the full spec revision it was generated from. Answers relayed through someone else's chat stay *pending* until the decision owner confirms through an identified channel.
 - A test for content that is correctly retrieved but outdated.
 - The reference case uses an openly licensed public corpus that may be redistributed.
 
@@ -326,7 +326,7 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 
 ## Changes in v3.9 (decision brief)
 
-- New output: the decision brief, a generated one-to-two-page document for the decision owner, approved against its hash (ADR 0013). Added to section 7 and to the P2 and P3 build notes. Approval has two levels: item approvals in `spec.yaml` and the decision approval on the brief (P1b note). The pre-registration is unchanged.
+- New output: the decision brief, a generated one-to-two-page document for the decision owner, approved against its hash (ADR 0013). Added to section 7 and to the P2 and P3 build notes. Approval has two levels: item approvals in `spec.yaml` and the decision approval on the brief (P1b note). Section 11 clarified: an approval shows the exact artifact being approved. The pre-registration is unchanged.
 
 ## Changes in v3.8 (vocabulary and ADRs)
 

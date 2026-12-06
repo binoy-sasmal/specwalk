@@ -17,6 +17,7 @@ Specwalk produces a **decision brief**: a one-to-two-page document for the decis
   - *The decision approval* is on the brief: the decision owner approves the build decision and the promise, bound to the brief's hash. A changed brief needs a new approval.
 - **The brief pins its spec revision.** It records the hash of the exact `spec.yaml` revision it was generated from, so approving the brief's hash also fixes that spec revision.
 - **Generation refuses** if any consequential spec item that is unapproved or conflicting is missing from the brief's open decisions.
+- **A consequential spec item** is any spec item that has at least one downstream dependent in the dependency chain: a decision in `decisions.md`, a config value, a promised question type or an eval item. Any item about data access, permissions or the costly error is also consequential, even with no dependents. This definition is fixed now; the code that applies it comes later.
 - **Contents:**
   - the request, in the stakeholder's words;
   - the proposed promise: which question types are in and which are out;
@@ -34,4 +35,5 @@ Specwalk produces a **decision brief**: a one-to-two-page document for the decis
 - The brief is generated in the builder's workspace. In P3 its links for acceptance results point to scores and run records, never to sealed cases, expected evidence or holdout text.
 - A decision approval can't hide an unsettled spec item. Each one is either already approved in `spec.yaml` or appears in the brief as an open decision.
 - P1b's approval binding covers both levels. Item approvals bind to the spec revision they confirm, and the decision approval binds to the brief's hash.
-- Which spec items count as consequential has to be defined in code before generation can enforce the refusal. Without that definition the refusal can't be enforced.
+- Generation can enforce the refusal only once the code applies the definition of a consequential spec item. It needs the dependency chain, and a way to mark items about data access, permissions or the costly error.
+- An approval shows the exact artifact being approved: the brief for the build decision, and the spec items for item approvals. The brief links to the full spec revision it was generated from (plan section 11).
