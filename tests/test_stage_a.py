@@ -7,37 +7,114 @@ from specwalk import cli
 from specwalk.attempts import Aborted, Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub, TransportError, TransportTimeout
+from specwalk.protocol_timestamps import STAGE_A_COMMIT
 from specwalk.stage_a import setup
 
 OTHER = "0" * 40
 HEAD = "f" * 40
 SENTINEL = "SENTINEL-stage-a-5d0e"
+SPECWALK_COMMIT = "5" * 40
+CLARIFICATION_COMMIT = "0821afb4d950c999c19ff1a038842fce218cf1ac"
+PREREG_A, PREREG_B = "a" * 64, "b" * 64
+RUNS = "https://github.com/binoy-sasmal/specwalk/actions/runs/"
+GOOD_HISTORY = {
+    HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA]),
+    PINNED_SHA: ("2026-05-31T00:00:00Z", []),
+}
+# Synthetic roster file (ADR-0006): same layout as the real one, invented logins.
+ABOUT_US = """# About us
+
+### Maintainers
+
+- [@maint-a](https://github.com/maint-a)
+- [@maint-b](https://github.com/maint-b)
+
+### Maintainers for features
+
+- [@feature-c](https://github.com/feature-c)
+"""
+OWNERS = {"maint-a": 11, "maint-b": 22}
 
 
 def clock():
     return datetime(2026, 12, 5, tzinfo=UTC)
 
 
-def history_fake(head: str, commits: dict[str, tuple[str, list[str]]], page_size=2) -> FakeGitHub:
-    """Serves the default branch head, then the head's history in pages."""
+def clean():
+    return SPECWALK_COMMIT
+
+
+def timestamp_comment(commit, prereg, created, run_id):
+    body = (
+        "**Protocol timestamp**\n\n"
+        f"- Commit: `{commit}`\n"
+        f"- Workflow run: {RUNS}{run_id}\n"
+        f"- Run started (UTC): {created}\n\n"
+        f"```\n{prereg}  docs/pre-registration.md\n{'c' * 64}  docs/plan.md\n```"
+    )
+    return {"author": {"login": "github-actions"}, "createdAt": created, "body": body}
+
+
+GOOD_COMMENTS = [
+    timestamp_comment(STAGE_A_COMMIT, PREREG_A, "2026-12-05T16:59:54Z", 111),
+    timestamp_comment(CLARIFICATION_COMMIT, PREREG_B, "2026-12-05T18:44:21Z", 222),
+    timestamp_comment(OTHER, PREREG_B, "2026-12-05T18:44:47Z", 333),
+]
+
+
+def setup_fake(
+    head: str = HEAD,
+    commits: dict[str, tuple[str, list[str]]] = GOOD_HISTORY,
+    page_size=2,
+    categories=("Ideas", "Request Help"),
+    owners=OWNERS,
+    comments=GOOD_COMMENTS,
+) -> FakeGitHub:
+    """Serves every query setup makes, healthy unless an argument says otherwise."""
     nodes = [
         {"oid": sha, "committedDate": date, "parents": {"nodes": [{"oid": p} for p in parents]}}
         for sha, (date, parents) in commits.items()
     ]
 
     def respond(request):
-        if "defaultBranchRef" in request.target:
+        query = request.target
+        if "defaultBranchRef" in query:
             return {"data": {"repository": {"defaultBranchRef": {"target": {"oid": head}}}}}
-        assert request.variables["oid"] == head
-        start = int(request.variables["after"] or 0)
-        end = start + page_size
-        page = {
-            "pageInfo": {"hasNextPage": end < len(nodes), "endCursor": str(end)},
-            "nodes": nodes[start:end],
-        }
-        return {"data": {"repository": {"object": {"history": page}}}}
+        if "history(" in query:
+            assert request.variables["oid"] == head
+            start = int(request.variables["after"] or 0)
+            end = start + page_size
+            page = {
+                "pageInfo": {"hasNextPage": end < len(nodes), "endCursor": str(end)},
+                "nodes": nodes[start:end],
+            }
+            return {"data": {"repository": {"object": {"history": page}}}}
+        if "discussionCategories" in query:
+            found = [{"id": f"DIC_{i}", "name": name} for i, name in enumerate(categories)]
+            page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": found}
+            return {"data": {"repository": {"id": "R_repo", "discussionCategories": page}}}
+        if "expression" in query:
+            assert request.variables["expression"] == f"{PINNED_SHA}:docs/usage/about-us.md"
+            blob = {"__typename": "Blob", "text": ABOUT_US, "isTruncated": False}
+            return {"data": {"repository": {"object": blob}}}
+        if "repositoryOwner" in query:
+            account = owners.get(request.variables["login"])
+            owner = account and {"__typename": "User", "databaseId": account}
+            return {"data": {"repositoryOwner": owner}}
+        if "issue(" in query:
+            page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": comments}
+            return {"data": {"repository": {"issue": {"comments": page}}}}
+        raise AssertionError("unexpected query")
 
-    return FakeGitHub(respond)
+    return FakeGitHub(respond, version="2.99.0")
+
+
+def history_fake(head: str, commits: dict[str, tuple[str, list[str]]]) -> FakeGitHub:
+    return setup_fake(head, commits)
+
+
+def run_setup(gh, manifests):
+    return setup(gh, clock, manifests, code_state=clean)
 
 
 def entries(manifests):
@@ -56,17 +133,100 @@ def test_setup_proceeds_when_both_readings_give_the_pinned_sha(tmp_path, capsys)
         },
     )
 
-    assert setup(gh, clock, tmp_path) == 0
+    assert run_setup(gh, tmp_path) == 0
 
     out = capsys.readouterr().out
     assert HEAD in out and PINNED_SHA in out
-    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "attempts.jsonl",
+        "identities.json",
+        "stage-a.md",
+    ]
     assert entries(tmp_path)[-1]["outcome"] == "completed"
-    history_requests = [r for r in gh.requests if "history" in r.target]
-    assert len(history_requests) == 2  # paged
-    for request in gh.requests:  # metadata only, full history: no messages, no date filter
+    commit_requests = [r for r in gh.requests if "history" in r.target]
+    assert len(commit_requests) == 2  # paged
+    commit_requests.append(gh.requests[0])  # the default branch head
+    for request in commit_requests:  # metadata only, full history: no messages, no date filter
         for word in ("message", "author", "since", "until"):
             assert word not in request.target
+
+
+SHARED = {
+    "extracted_at": "2026-12-05T00:00:00Z",
+    "gh_version": "2.99.0",
+    "specwalk_commit": SPECWALK_COMMIT,
+    "corpus_sha": PINNED_SHA,
+}
+
+
+def test_setup_records_the_identities(tmp_path):
+    assert run_setup(setup_fake(), tmp_path) == 0
+
+    identities = json.loads((tmp_path / "identities.json").read_text(encoding="utf-8"))
+    assert identities == SHARED | {
+        "repository_node_id": "R_repo",
+        "category_node_id": "DIC_1",
+        "roster": {"maint-a": 11, "maint-b": 22},
+    }
+
+
+def test_setup_writes_the_stage_a_summary_from_issue_1(tmp_path):
+    assert run_setup(setup_fake(), tmp_path) == 0
+
+    lines = (tmp_path / "stage-a.md").read_text(encoding="utf-8").splitlines()
+    rows = [line for line in lines if line.startswith("| `")]
+    assert len(rows) == 2  # the third comment repeats the second's pre-registration hash
+    expected = [
+        (STAGE_A_COMMIT, f"{RUNS}111", "2026-12-05T16:59:54Z", PREREG_A, "stage A"),
+        (CLARIFICATION_COMMIT, f"{RUNS}222", "2026-12-05T18:44:21Z", PREREG_B, ""),
+    ]
+    for row, values in zip(rows, expected, strict=True):
+        for value in values:
+            assert value in row
+    assert "stage A" not in rows[1]
+
+
+def test_every_manifest_carries_the_shared_fields(tmp_path):
+    assert run_setup(setup_fake(), tmp_path) == 0
+
+    for name in ("identities.json", "stage-a.md"):
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        for value in SHARED.values():
+            assert value in text, (name, value)
+
+
+def test_setup_refuses_a_dirty_worktree_before_any_call(tmp_path):
+    def dirty():
+        raise Refused(Reason.WORKTREE_DIRTY)
+
+    gh = setup_fake()
+    with pytest.raises(Refused):
+        setup(gh, clock, tmp_path, code_state=dirty)
+
+    assert gh.requests == []
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    assert entries(tmp_path)[-1]["reason"] == "worktree_dirty"
+
+
+@pytest.mark.parametrize(
+    ("fake", "code"),
+    [
+        (lambda: setup_fake(categories=("Ideas",)), "category_not_unique"),
+        (lambda: setup_fake(categories=("Request Help", "Request Help")), "category_not_unique"),
+        (lambda: setup_fake(owners={"maint-a": 11}), "roster_unresolved"),
+        (lambda: setup_fake(comments=GOOD_COMMENTS[1:]), "timestamp_missing"),
+    ],
+    ids=["no-category", "two-categories", "unresolved-login", "no-stage-a-timestamp"],
+)
+def test_setup_stops_with_nothing_written(tmp_path, fake, code):
+    with pytest.raises(Refused):
+        run_setup(fake(), tmp_path)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    assert (entries(tmp_path)[-1]["outcome"], entries(tmp_path)[-1]["reason"]) == (
+        "refused",
+        code,
+    )
 
 
 @pytest.mark.parametrize(
@@ -98,7 +258,7 @@ def test_setup_stops_and_shows_both_shas_when_readings_disagree(
     tmp_path, capsys, commits, first_parent, by_date
 ):
     with pytest.raises(Refused) as info:
-        setup(history_fake(HEAD, commits), clock, tmp_path)
+        run_setup(history_fake(HEAD, commits), tmp_path)
 
     assert info.value.reason == Reason.CORPUS_READINGS_DISAGREE
     out = capsys.readouterr().out
@@ -117,7 +277,7 @@ def test_setup_stops_when_both_readings_agree_on_another_sha(tmp_path, capsys):
     )
 
     with pytest.raises(Refused) as info:
-        setup(gh, clock, tmp_path)
+        run_setup(gh, tmp_path)
 
     assert info.value.reason == Reason.CORPUS_NOT_PINNED
     assert OTHER in capsys.readouterr().out
@@ -135,7 +295,7 @@ def test_setup_shows_the_first_parent_sha_when_the_date_reading_ties(tmp_path, c
     )
 
     with pytest.raises(Refused) as info:
-        setup(gh, clock, tmp_path)
+        run_setup(gh, tmp_path)
 
     assert info.value.reason == Reason.CORPUS_DATE_TIE
     assert PINNED_SHA in capsys.readouterr().out
@@ -149,7 +309,7 @@ def test_setup_aborts_on_a_committer_date_without_an_offset(tmp_path):
     )
 
     with pytest.raises(ValueError):
-        setup(gh, clock, tmp_path)
+        run_setup(gh, tmp_path)
 
     assert (entries(tmp_path)[-1]["outcome"], entries(tmp_path)[-1]["reason"]) == (
         "aborted",
@@ -164,7 +324,7 @@ def test_setup_shows_the_head_before_paging_the_history(tmp_path, capsys):
         raise TransportError(1)
 
     with pytest.raises(TransportError):
-        setup(FakeGitHub(respond), clock, tmp_path)
+        run_setup(FakeGitHub(respond), tmp_path)
 
     assert HEAD in capsys.readouterr().out
 
@@ -173,7 +333,7 @@ def test_setup_aborts_when_the_walk_leaves_the_fetched_history(tmp_path):
     gh = history_fake(HEAD, {HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA])})
 
     with pytest.raises(Aborted):
-        setup(gh, clock, tmp_path)
+        run_setup(gh, tmp_path)
 
     assert (entries(tmp_path)[-1]["outcome"], entries(tmp_path)[-1]["reason"]) == (
         "aborted",

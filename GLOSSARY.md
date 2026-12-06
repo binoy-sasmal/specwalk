@@ -171,6 +171,10 @@ The authoritative corpus commit found by following each commit's first parent fr
 **Date reading**:
 The authoritative corpus commit found as the commit with the latest committer date before the cutoff among all commits in the default branch's history. A tie refuses.
 
+**Roster**:
+The Renovate core maintainers: the accounts listed under the `### Maintainers` heading of `docs/usage/about-us.md` at the authoritative corpus commit, recorded as GitHub account IDs (pre-registration section 4, ADR 0014). An eligible case's answer must be written and accepted by roster members. Applied to both windows.
+_Avoid_: Core team, maintainers (for anyone listed under another heading)
+
 ## Running commands
 
 **Attempt log**:

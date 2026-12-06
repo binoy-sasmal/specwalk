@@ -1,0 +1,85 @@
+"""Identities that pin the reference case (pre-registration section 4, ADR-0014)."""
+
+import re
+
+from specwalk.attempts import Reason, Refused
+from specwalk.corpus import NAME, OWNER
+from specwalk.github import GitHub
+
+CATEGORY = "Request Help"
+ROSTER_HEADING = "### Maintainers"
+
+_CATEGORIES_QUERY = """
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    id
+    discussionCategories(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id name }
+    }
+  }
+}
+"""
+
+
+def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
+    """The repository node ID and the node ID of the one category named exactly `CATEGORY`."""
+    matches: list[str] = []
+    variables = {"owner": OWNER, "name": NAME, "after": None}
+    while True:
+        repository = gh.graphql(_CATEGORIES_QUERY, variables)["data"]["repository"]
+        categories = repository["discussionCategories"]
+        matches += [node["id"] for node in categories["nodes"] if node["name"] == CATEGORY]
+        if not categories["pageInfo"]["hasNextPage"]:
+            break
+        variables["after"] = categories["pageInfo"]["endCursor"]
+    if len(matches) != 1:
+        raise Refused(Reason.CATEGORY_NOT_UNIQUE)
+    return repository["id"], matches[0]
+
+
+_HEADING = re.compile(r"#{1,3} ")
+_MEMBER = re.compile(r"- \[@?[^\]]+\]\(https://github\.com/([A-Za-z0-9-]+)\)")
+
+
+_OWNER_QUERY = """
+query($login: String!) {
+  repositoryOwner(login: $login) { __typename ... on User { databaseId } }
+}
+"""
+
+
+def resolve_roster(gh: GitHub, logins: list[str]) -> dict[str, int]:
+    """Each login's GitHub account ID; refuses, naming them, if any is not exactly one user."""
+    # repositoryOwner returns null for an unknown login instead of a GraphQL error.
+    roster: dict[str, int] = {}
+    unresolved: list[str] = []
+    for login in logins:
+        owner = gh.graphql(_OWNER_QUERY, {"login": login})["data"]["repositoryOwner"]
+        if owner and owner["__typename"] == "User" and type(owner.get("databaseId")) is int:
+            roster[login] = owner["databaseId"]
+        else:
+            unresolved.append(login)
+    for login in unresolved:
+        print(f"unresolved roster login: {login}")
+    if unresolved:
+        raise Refused(Reason.ROSTER_UNRESOLVED)
+    return roster
+
+
+def parse_roster(markdown: str) -> list[str]:
+    """Logins listed under the one `### Maintainers` heading, in order, without repeats."""
+    lines = markdown.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.rstrip() == ROSTER_HEADING]
+    if len(starts) != 1:
+        raise Refused(Reason.ROSTER_NOT_FOUND)
+    logins: list[str] = []
+    for line in lines[starts[0] + 1 :]:
+        if _HEADING.match(line):
+            break
+        member = _MEMBER.match(line)
+        if member and member[1] not in logins:
+            logins.append(member[1])
+    if not logins:
+        raise Refused(Reason.ROSTER_NOT_FOUND)
+    return logins
