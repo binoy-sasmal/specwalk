@@ -89,8 +89,20 @@ def test_ignores_comments_not_written_by_the_actions_bot():
             ],
             Reason.TIMESTAMP_NOT_FIRST,
         ),
+        (
+            [
+                comment(C1, HASH_A, "2026-12-05T09:00:00Z"),
+                comment(STAGE_A_COMMIT, HASH_A, "2026-12-05T10:00:00Z"),
+            ],
+            Reason.TIMESTAMP_NOT_FIRST,
+        ),
     ],
-    ids=["stage-a-absent", "no-comments", "earlier-hash-before-stage-a"],
+    ids=[
+        "stage-a-absent",
+        "no-comments",
+        "earlier-hash-before-stage-a",
+        "same-hash-before-stage-a",
+    ],
 )
 def test_refuses_unless_the_stage_a_commit_comes_first(comments, reason):
     with pytest.raises(Refused) as info:

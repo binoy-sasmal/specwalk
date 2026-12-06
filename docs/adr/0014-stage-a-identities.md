@@ -22,6 +22,8 @@ Building it raised questions the protocol text does not answer:
   - It takes the list items of the form `- [@x](https://github.com/<login>)` up to the next heading of level 1 to 3.
   - The login comes from the URL. Repeats are dropped.
   - Links in prose are ignored.
+  - Repeats that differ only in case are dropped.
+  - Any list item in the section that doesn't have that exact form refuses with `roster_unparseable`, so a format change can't shorten the roster silently.
   - A missing, repeated or empty section refuses with `roster_not_found`.
 - **Login resolution.**
   - Each login is looked up with GraphQL `repositoryOwner(login:)`, which returns null for an unknown login instead of a GraphQL error.
@@ -34,7 +36,9 @@ Building it raised questions the protocol text does not answer:
   - Only comments on issue #1 by `github-actions` that start with `**Protocol timestamp**` count. Comments by anyone else are ignored.
   - They are ordered by creation time.
   - A comment is kept when its `docs/pre-registration.md` SHA-256 differs from the previous kept comment's, so a revert (A, B, A) shows as three changes.
-  - The first kept comment must be the stage A commit `a0198ed1919666e8b23adf21aefa257bc351a166`. If that comment is absent, setup refuses with `timestamp_missing`; if it isn't first, with `timestamp_not_first`.
+  - The first kept comment must be the stage A commit `a0198ed1919666e8b23adf21aefa257bc351a166`.
+    - If no counted comment is for that commit, setup refuses with `timestamp_missing`.
+    - If any earlier comment exists, even one with the same hash, it refuses with `timestamp_not_first`.
   - A counted comment missing a field aborts the run.
   - `manifests/stage-a.md` lists every kept comment.
 - **Clean worktree.**
@@ -44,7 +48,8 @@ Building it raised questions the protocol text does not answer:
   - Untracked files are not checked.
 - **Writing.**
   - Every check runs before the first write.
-  - Each manifest is written to a temporary file in `manifests/` and renamed into place.
+  - Each manifest is written to a temporary file in `manifests/` and renamed into place. Temporary files are gitignored.
+  - The two files are replaced one after the other, not together. If the second write fails, the run is logged as aborted, and the author reruns setup before committing.
   - Every manifest carries the extraction time, the gh version, the Specwalk commit and the corpus SHA.
 
 ## Consequences

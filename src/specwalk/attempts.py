@@ -28,6 +28,7 @@ class Reason(StrEnum):
     WORKTREE_DIRTY = "worktree_dirty"
     CATEGORY_NOT_UNIQUE = "category_not_unique"
     ROSTER_NOT_FOUND = "roster_not_found"
+    ROSTER_UNPARSEABLE = "roster_unparseable"
     ROSTER_UNRESOLVED = "roster_unresolved"
     TIMESTAMP_MISSING = "timestamp_missing"
     TIMESTAMP_NOT_FIRST = "timestamp_not_first"

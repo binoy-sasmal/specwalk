@@ -99,6 +99,29 @@ def test_roster_is_the_maintainers_list_only():
     assert parse_roster(ROSTER) == ["alpha-one", "Beta2"]
 
 
+def test_roster_drops_a_repeat_that_differs_only_in_case():
+    text = "### Maintainers\n\n- [@Alpha](https://github.com/Alpha)\n- [@alpha](https://github.com/alpha)\n"
+    assert parse_roster(text) == ["Alpha"]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "* [@b](https://github.com/b)",
+        "  - [@b](https://github.com/b)",
+        "- [@b](http://github.com/b)",
+        "- [@b](https://github.com/b/)",
+        "- b",
+    ],
+    ids=["star-bullet", "indented", "http", "trailing-slash", "no-link"],
+)
+def test_roster_refuses_a_list_item_it_cannot_read(item):
+    text = f"### Maintainers\n\n- [@a](https://github.com/a)\n{item}\n"
+    with pytest.raises(Refused) as info:
+        parse_roster(text)
+    assert info.value.reason == Reason.ROSTER_UNPARSEABLE
+
+
 def test_roster_section_ends_at_a_higher_level_heading():
     text = "### Maintainers\n\n- [@a](https://github.com/a)\n\n## Next\n\n- [@b](https://github.com/b)\n"
     assert parse_roster(text) == ["a"]

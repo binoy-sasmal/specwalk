@@ -17,6 +17,8 @@ def clean_head(root: Path = REPO_ROOT) -> str:
 
     `manifests/` is excluded because every run appends to the attempt log there (ADR-0014).
     """
+    # shortcut: untracked files are not checked, so a new uncommitted module goes unnoticed;
+    # upgrade if setup ever runs unattended.
     status = _git(
         root, "status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude)manifests"
     )

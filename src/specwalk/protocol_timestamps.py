@@ -78,13 +78,13 @@ def protocol_timestamps(comments: list[dict[str, Any]]) -> list[Timestamp]:
         if (c.get("author") or {}).get("login") == BOT and c["body"].startswith(HEADER)
     ]
     ours.sort(key=lambda c: datetime.fromisoformat(c["createdAt"]))
+    parsed = [_parse(c["body"]) for c in ours]
+    if not any(t.commit == STAGE_A_COMMIT for t in parsed):
+        raise Refused(Reason.TIMESTAMP_MISSING)
     kept: list[Timestamp] = []
-    for c in ours:
-        timestamp = _parse(c["body"])
+    for timestamp in parsed:
         if not kept or timestamp.prereg_sha256 != kept[-1].prereg_sha256:
             kept.append(timestamp)
-    if not any(t.commit == STAGE_A_COMMIT for t in kept):
-        raise Refused(Reason.TIMESTAMP_MISSING)
     if kept[0].commit != STAGE_A_COMMIT:
         raise Refused(Reason.TIMESTAMP_NOT_FIRST)
     return kept

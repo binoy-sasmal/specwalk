@@ -39,6 +39,7 @@ def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
 
 
 _HEADING = re.compile(r"#{1,3} ")
+_LIST_ITEM = re.compile(r"\s*([-*+]|\d+[.)])\s")
 _MEMBER = re.compile(r"- \[@?[^\]]+\]\(https://github\.com/([A-Za-z0-9-]+)\)")
 
 
@@ -77,8 +78,12 @@ def parse_roster(markdown: str) -> list[str]:
     for line in lines[starts[0] + 1 :]:
         if _HEADING.match(line):
             break
+        if not _LIST_ITEM.match(line):
+            continue
         member = _MEMBER.match(line)
-        if member and member[1] not in logins:
+        if member is None:  # a list item we can't read would silently shorten the roster
+            raise Refused(Reason.ROSTER_UNPARSEABLE)
+        if member[1].lower() not in (login.lower() for login in logins):  # logins ignore case
             logins.append(member[1])
     if not logins:
         raise Refused(Reason.ROSTER_NOT_FOUND)
