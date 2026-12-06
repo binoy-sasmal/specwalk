@@ -70,11 +70,11 @@ Anyone the interviewer questions.
 _Avoid_: User (that means the end users of the system being scoped)
 
 **Decision owner**:
-The one person who approves the spec and the build decision.
+The one person who approves the build decision and the promise, on the decision brief, and who confirms requirements as item approvals in `spec.yaml`. Data facts are confirmed by the source owner instead (ADR 0013).
 _Avoid_: Workflow owner, approver
 
 **Source owner**:
-The person who authorises access to a source and can confirm a gap in it.
+The person who authorises access to a source, confirms gaps in it, and confirms data facts as item approvals in `spec.yaml` (ADR 0013).
 
 **Custodian**:
 The person or process that holds the acceptance set out of the builder's reach. In the reference case, the holdout script stands in for the custodian.
@@ -99,6 +99,13 @@ _Avoid_: Costly issue
 **Risk finding**:
 Evidence surfaced during discovery that, if missed, would lead to a costly error.
 _Avoid_: Costly issue
+
+**Decision brief**:
+A one-to-two-page document the decision owner approves, with the approval bound to its hash. It is generated from `spec.yaml`, `decisions.md`, the data report and the eval results, and every claim links to its evidence. It summarises and asks, and never duplicates the spec (ADR 0013).
+_Avoid_: PRD, executive summary
+
+**Consequential spec item**:
+A spec item that has at least one downstream dependent in the dependency chain (a decision in `decisions.md`, a config value, a promised question type or an eval item), or any item about data access, permissions or the costly error, even with no dependents. The decision brief cannot be generated while one is unapproved or conflicting and missing from its open decisions (ADR 0013).
 
 ## Expected behaviour and labels
 
