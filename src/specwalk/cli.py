@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command")
     stage_a = commands.add_parser("stage-a", help="stage A setup")
     stage_a.add_subparsers(dest="action", required=True).add_parser(
-        "setup", help="check the authoritative corpus commit"
+        "setup", help="check the corpus commit and record the stage A identities"
     )
     args = parser.parse_args(argv)
     if args.command is None:

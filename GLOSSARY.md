@@ -171,6 +171,19 @@ The authoritative corpus commit found by following each commit's first parent fr
 **Date reading**:
 The authoritative corpus commit found as the commit with the latest committer date before the cutoff among all commits in the default branch's history. A tie refuses.
 
+**Roster**:
+The Renovate core maintainers: the accounts listed under the `### Maintainers` heading of `docs/usage/about-us.md` at the authoritative corpus commit, recorded as GitHub account IDs (pre-registration section 4, ADR 0014). An eligible case's answer must be written and accepted by roster members. Applied to both windows.
+_Avoid_: Core team, maintainers (for anyone listed under another heading)
+
+**Protocol timestamp**:
+A comment the protocol-timestamp workflow posts on issue #1 when a protocol file or manifest changes on main. It records the commit, the workflow run, the run's start time and the SHA-256 of each protocol file. GitHub sets the comment time, so the author can't backdate it.
+
+**Stage A summary**:
+`manifests/stage-a.md`: the protocol timestamps at each change of the pre-registration hash, starting with the stage A commit (ADR 0014).
+
+**Specwalk commit**:
+The commit of this repository that produced a manifest. Stage A setup refuses to run if a tracked file outside `manifests/` differs from it (ADR 0014).
+
 ## Running commands
 
 **Attempt log**:

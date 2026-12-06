@@ -30,6 +30,9 @@ data/cache/
 .cache/
 models/
 
+# Temporary files from an interrupted manifest write
+manifests/.*.tmp
+
 # Third-party docs fetched at build time (AGPL-3.0): never vendored
 corpus/
 
