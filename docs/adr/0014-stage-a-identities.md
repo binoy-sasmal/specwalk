@@ -55,6 +55,6 @@ Building it raised questions the protocol text does not answer:
 ## Consequences
 
 - **Logins are resolved at extraction time, not as of the cutoff.** A login renamed since the cutoff refuses. A login renamed and then taken by someone else would resolve to the wrong account, so the owner reviews the committed account IDs before collection.
-- **`@rarkins` is not on the roster** (the file says he maintained Renovate through August 2025). Pre-window cases whose answer he wrote or accepted are not eligible.
+- **`@rarkins` is not on the roster** (the file says he maintained Renovate through August 2025). Cases whose answer he wrote or accepted are not eligible in either window.
 - **The timestamp rule depends on the workflow's comment format.** Changing `protocol-timestamp.yml` can make setup abort until this parser follows.
 - **The worktree check has limits.** It doesn't see untracked files or changes under `manifests/`, so an untracked module that changes behaviour would go unnoticed. That is accepted for a run the author makes deliberately.
