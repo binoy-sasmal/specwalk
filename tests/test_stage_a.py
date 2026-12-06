@@ -67,6 +67,7 @@ def setup_fake(
     commits: dict[str, tuple[str, list[str]]] = GOOD_HISTORY,
     page_size=2,
     categories=("Ideas", "Request Help"),
+    repository_id="R_repo",
     owners=OWNERS,
     comments=GOOD_COMMENTS,
 ) -> FakeGitHub:
@@ -92,7 +93,7 @@ def setup_fake(
         if "discussionCategories" in query:
             found = [{"id": f"DIC_{i}", "name": name} for i, name in enumerate(categories)]
             page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": found}
-            return {"data": {"repository": {"id": "R_repo", "discussionCategories": page}}}
+            return {"data": {"repository": {"id": repository_id, "discussionCategories": page}}}
         if "expression" in query:
             assert request.variables["expression"] == f"{PINNED_SHA}:docs/usage/about-us.md"
             blob = {"__typename": "Blob", "text": ABOUT_US, "isTruncated": False}
@@ -213,10 +214,17 @@ def test_setup_refuses_a_dirty_worktree_before_any_call(tmp_path):
     [
         (lambda: setup_fake(categories=("Ideas",)), "category_not_unique"),
         (lambda: setup_fake(categories=("Request Help", "Request Help")), "category_not_unique"),
+        (lambda: setup_fake(repository_id="MDEwOlJlcG9zaXRvcnkx"), "legacy_node_id"),
         (lambda: setup_fake(owners={"maint-a": 11}), "roster_unresolved"),
         (lambda: setup_fake(comments=GOOD_COMMENTS[1:]), "timestamp_missing"),
     ],
-    ids=["no-category", "two-categories", "unresolved-login", "no-stage-a-timestamp"],
+    ids=[
+        "no-category",
+        "two-categories",
+        "legacy-repository-id",
+        "unresolved-login",
+        "no-stage-a-timestamp",
+    ],
 )
 def test_setup_stops_with_nothing_written(tmp_path, fake, code):
     with pytest.raises(Refused):

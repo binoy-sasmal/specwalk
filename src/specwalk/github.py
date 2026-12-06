@@ -7,6 +7,7 @@ output from a failed call is kept only under the gitignored raw-data folder.
 import json
 import re
 import subprocess
+import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -55,6 +56,31 @@ def _parse_graphql(text: str) -> Any:
     return data
 
 
+_WARNING_TYPE = re.compile(r"[A-Z][A-Z_]{0,63}")
+_WARNING_KEY = re.compile(r"[a-z][a-z_]{0,63}")
+_WARNING_ID = re.compile(r"[A-Za-z0-9_+/=-]{1,200}")
+
+
+def _report_warnings(response: dict) -> None:
+    """Show GraphQL warnings on stderr as type and ID-like fields only: no server free text."""
+    extensions = response.get("extensions")
+    warnings = extensions.get("warnings") if isinstance(extensions, dict) else None
+    for warning in warnings if isinstance(warnings, list) else []:
+        kind = warning.get("type") if isinstance(warning, dict) else None
+        if not isinstance(kind, str) or not _WARNING_TYPE.fullmatch(kind):
+            print("graphql warning: unreadable", file=sys.stderr)
+            continue
+        data = warning.get("data")
+        ids = [
+            f"{key}={value}"
+            for key, value in (data.items() if isinstance(data, dict) else [])
+            if isinstance(value, str)
+            and _WARNING_KEY.fullmatch(key)
+            and _WARNING_ID.fullmatch(value)
+        ]
+        print(" ".join([f"graphql warning: {kind}", *ids]), file=sys.stderr)
+
+
 def _parse_version(text: str) -> str:
     match = re.match(r"gh version (\S+)", text)
     if match is None:
@@ -70,9 +96,11 @@ class GhTransport:
     def graphql(self, query: str, variables: dict[str, Any]) -> Any:
         # The body goes on stdin as UTF-8 JSON: no argument quoting or code-page issues.
         body = json.dumps({"query": query, "variables": variables}, ensure_ascii=False)
-        return self._call(
-            ["gh", "api", "graphql", "--input", "-"], body.encode("utf-8"), _parse_graphql
-        )
+        # Next-format global IDs: legacy IDs (MDE…) are deprecated and must not be recorded.
+        args = ["gh", "api", "graphql", "-H", "X-Github-Next-Global-ID: 1", "--input", "-"]
+        response = self._call(args, body.encode("utf-8"), _parse_graphql)
+        _report_warnings(response)
+        return response
 
     def rest_get(self, path: str) -> Any:
         return self._call(["gh", "api", "--method", "GET", path])
