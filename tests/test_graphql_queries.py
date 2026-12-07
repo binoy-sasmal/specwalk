@@ -3,7 +3,6 @@
 import ast
 import hashlib
 import importlib
-import pkgutil
 from pathlib import Path
 
 import pytest
@@ -23,19 +22,30 @@ from graphql import (
 import specwalk
 
 SCHEMA = Path(__file__).parent / "fixtures" / "github-schema.docs.graphql"
-SCHEMA_SOURCE = "https://docs.github.com/public/fpt/schema.docs.graphql"  # retrieved 2026-12-07
+# Source and licence: tests/fixtures/NOTICE.md
 SCHEMA_SHA256 = "2d1e72e608b866a977e522db4e6f3d2fe7950af9f4a5def843939757718a1277"
 SRC = Path(specwalk.__file__).parent
+
+
+def _module_key(path: Path) -> str:
+    """A source file's key relative to the package: "corpus", "llm.adapters.x", "__init__"."""
+    return ".".join(path.relative_to(SRC).with_suffix("").parts)
+
+
+def _sources() -> list[Path]:
+    """Every source file in the package, subpackages included; __main__ would run on import."""
+    return sorted(p for p in SRC.rglob("*.py") if p.name != "__main__.py")
 
 
 def _queries() -> dict[str, str]:
     """Every module-level `*_QUERY` string in the package, keyed "module._NAME_QUERY"."""
     found = {}
-    for info in pkgutil.iter_modules(specwalk.__path__):
-        module = importlib.import_module(f"specwalk.{info.name}")
-        for name, value in vars(module).items():
+    for path in _sources():
+        parts = path.relative_to(SRC).with_suffix("").parts
+        dotted = ".".join(("specwalk", *(parts[:-1] if parts[-1] == "__init__" else parts)))
+        for name, value in vars(importlib.import_module(dotted)).items():
             if name.endswith("_QUERY") and isinstance(value, str):
-                found[f"{info.name}.{name}"] = value
+                found[f"{_module_key(path)}.{name}"] = value
     return found
 
 
@@ -86,11 +96,17 @@ def _deprecated(schema: GraphQLSchema, query: str) -> list[tuple[str, str]]:
     return [(p, f) for p, f, d in selected if d and d.deprecation_reason is not None]
 
 
-def _inject(query: str, selection: str) -> str:
-    """The query with `selection` added to the history's commit nodes."""
+def _history_with(selection: str) -> str:
+    """The history query with `selection` added to its commit nodes."""
     anchor = "nodes { oid committedDate"
-    assert query.count(anchor) == 1
-    return query.replace(anchor, f"{anchor} {selection}")
+    assert HISTORY.count(anchor) == 1
+    return HISTORY.replace(anchor, f"{anchor} {selection}")
+
+
+def _discussion_with(selection: str) -> str:
+    """A synthetic query selecting `selection` on one discussion."""
+    discussion = f"discussion(number: 1) {{ {selection} }}"
+    return f'query {{ repository(owner: "o", name: "n") {{ {discussion} }} }}'
 
 
 def test_schema_copy_matches_its_pinned_sha256():
@@ -111,13 +127,18 @@ def test_the_collector_finds_every_known_query():
     assert KNOWN <= QUERIES.keys()
 
 
-def test_every_graphql_call_passes_a_query_constant():
-    """An inline query string would escape the collector, so every call names a constant."""
-    for path in SRC.glob("*.py"):
+def test_every_graphql_call_passes_a_collected_query():
+    """An inline or function-local query would escape the collector, so every call names one."""
+    for path in _sources():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "graphql":
-                first = node.args[0]
-                assert isinstance(first, ast.Name) and first.id.endswith("_QUERY"), path.name
+            if not isinstance(node, ast.Call):
+                continue
+            if "graphql" not in (getattr(node.func, "attr", None), getattr(node.func, "id", None)):
+                continue
+            first = node.args[0] if node.args else None
+            where = f"{path.name}:{node.lineno}"
+            assert isinstance(first, ast.Name), where
+            assert f"{_module_key(path)}.{first.id}" in QUERIES, where
 
 
 @pytest.mark.parametrize("name", sorted(QUERIES))
@@ -193,7 +214,7 @@ def test_metadata_only_queries_select_only_allowed_fields(schema, name):
 
 
 def test_an_unlisted_field_fails_the_allow_list(schema):
-    query = 'query { repository(owner: "o", name: "n") { discussion(number: 1) { upvoteCount } } }'
+    query = _discussion_with("upvoteCount")
     assert validate(schema, parse(query)) == []
     assert ("Discussion", "upvoteCount") in _unlisted(schema, query)
 
@@ -203,18 +224,29 @@ def test_metadata_only_queries_select_no_text_field(schema, name):
     assert _text_fields(schema, QUERIES[name]) == []
 
 
-@pytest.mark.parametrize(
-    ("inject", "field"),
-    [
-        ("message", "message"),
-        ("messageHeadline", "messageHeadline"),
-        ("author { name }", "author"),
-        ("m: messageBody", "messageBody"),
-        ("... on Commit { messageBody }", "messageBody"),
-    ],
+BLOB_TEXT = (
+    'query { repository(owner: "o", name: "n") '
+    '{ object(expression: "x") { ... on Blob { text } } } }'
 )
-def test_a_text_field_in_a_metadata_query_is_caught(schema, inject, field):
-    query = _inject(HISTORY, inject)
+
+
+@pytest.mark.parametrize(
+    ("query", "field"),
+    [
+        (_history_with("message"), "message"),
+        (_history_with("messageHeadline"), "messageHeadline"),
+        (_history_with("author { name }"), "author"),
+        (_history_with("committer { date }"), "committer"),
+        (_history_with("m: messageBody"), "messageBody"),
+        (_history_with("... on Commit { messageBody }"), "messageBody"),
+        (_discussion_with("title"), "title"),
+        (_discussion_with("body"), "body"),
+        (_discussion_with("bodyText"), "bodyText"),
+        (BLOB_TEXT, "text"),
+    ],
+    ids=lambda value: value if len(value) < 20 else None,
+)
+def test_a_text_field_in_a_metadata_query_is_caught(schema, query, field):
     assert validate(schema, parse(query)) == []
     assert field in _text_fields(schema, query)
 
@@ -225,6 +257,6 @@ def test_no_query_selects_a_deprecated_field(schema, name):
 
 
 def test_a_deprecated_field_is_caught(schema):
-    query = _inject(HISTORY, "pushedDate")  # Commit.pushedDate is deprecated in the pinned schema
+    query = _history_with("pushedDate")  # Commit.pushedDate is deprecated in the pinned schema
     assert validate(schema, parse(query)) == []
     assert _deprecated(schema, query) == [("Commit", "pushedDate")]

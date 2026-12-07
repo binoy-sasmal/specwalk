@@ -16,7 +16,9 @@ Binoy decided on 2026-12-07 (ticket #18).
   - SHA-256 `2d1e72e608b866a977e522db4e6f3d2fe7950af9f4a5def843939757718a1277`, over the bytes as downloaded. They are LF only, so `.gitattributes` needs no exception.
   - Its licence and attribution are in `tests/fixtures/NOTICE.md`, never inside the schema file.
   - A test checks the SHA-256. Updating the schema means re-downloading it and changing the fixture, the test's `SCHEMA_SHA256` and the NOTICE together, in one pull request.
-- **Every query.** Tests collect every module-level `*_QUERY` string in `src/specwalk`. They check that every `.graphql(...)` call passes such a constant, and that each query validates against the schema, variables included.
+- **Every query.** Tests collect every module-level `*_QUERY` string in `src/specwalk`, subpackages included. They check two things:
+  - every `graphql(...)` call passes, as its first argument, a collected constant of its own module, so an inline or function-local query fails;
+  - each query validates against the schema, variables included.
 - **The schema itself is not validated.** It is built with `assume_valid=True`, because GitHub's schema breaks a newer spec rule: deprecated implementations of non-deprecated interface fields. Query validation runs in full.
 - **Metadata-only queries.** Every collected query is metadata only unless the test's `EXEMPT` dict names it with a reason. Today two queries are exempt:
   - `corpus._OBJECT_QUERY`, which reads file text at the pinned commit;
