@@ -113,7 +113,7 @@ def protocol_timestamps(comments: list[dict[str, Any]]) -> list[Timestamp]:
 
 def check_history(counted: list[Timestamp], history: list[tuple[str, str]]) -> None:
     """Refuses unless every counted timestamp agrees with first-parent history and the changes
-    give exactly one row per protocol state, in order (ADR-0018).
+    give exactly one row per protocol state, in order (ADR-0018, ADR-0022).
 
     `history` is (commit, SHA-256) for each first-parent commit from stage A, oldest first.
     """
@@ -128,7 +128,8 @@ def check_history(counted: list[Timestamp], history: list[tuple[str, str]]) -> N
         _mismatch(Detail.COMMIT_OUTSIDE_RUN)
     if any(t.prereg_sha256 != digests[state_of[t.commit]] for t in counted):
         _mismatch(Detail.DIGEST_MISMATCH)
-    if any(later < earlier for earlier, later in pairwise(position[t.commit] for t in counted)):
+    # Within one protocol state any commit order is allowed: runs can start late (ADR-0022).
+    if any(later < earlier for earlier, later in pairwise(state_of[t.commit] for t in counted)):
         _mismatch(Detail.OUT_OF_ORDER)
     states = [state_of[row.commit] for row in _changes(counted)]
     # A guard only: after the checks above, adjacent rows differ in hash, so never in state.
