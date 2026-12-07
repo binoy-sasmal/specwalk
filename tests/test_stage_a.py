@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from conftest import assert_no_sentinel
 
-from specwalk import attempts, cli, paths
+from specwalk import attempts, cli, paths, stage_a
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub, TransportError, TransportTimeout
@@ -441,6 +441,70 @@ def test_setup_aborts_before_either_reading_when_the_history_is_incomplete(
         detail,
     )
     assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+
+
+WORD = "SENTINEL_33"  # one word that is neither a commit ID nor a valid login
+
+
+def assert_aborted_unseen(tmp_path, capsys, exc, code):
+    """Aborted with `code`, nothing written but the log, and WORD shown nowhere."""
+    assert (exc.reason, entries(tmp_path)[-1]["outcome"]) == (code, "aborted")
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    assert_no_sentinel(WORD, exc=exc, capsys=capsys, folder=tmp_path)
+
+
+def test_setup_aborts_on_a_malformed_head_before_printing_or_paging_it(tmp_path, capsys):
+    gh = setup_fake(head=WORD)
+
+    with pytest.raises(Aborted) as info:
+        run_setup(gh, tmp_path)
+
+    assert len(gh.requests) == 1  # the head query only
+    assert_aborted_unseen(tmp_path, capsys, info.value, "commit_id_malformed")
+
+
+@pytest.mark.parametrize(
+    "head",
+    ["F" * 40, "f" * 39, "f" * 41, "f" * 40 + "\n", "g" * 40, None, 7],
+    ids=["uppercase", "short", "long", "trailing-newline", "not-hex", "null", "number"],
+)
+def test_setup_accepts_only_40_lowercase_hex_as_a_commit_id(tmp_path, head):
+    gh = setup_fake(head=head)
+
+    with pytest.raises(Aborted) as info:
+        run_setup(gh, tmp_path)
+
+    assert (info.value.reason, len(gh.requests)) == ("commit_id_malformed", 1)
+
+
+@pytest.mark.parametrize(
+    "commits",
+    [
+        {HEAD: ("2026-06-02T00:00:00Z", [WORD]), WORD: ("2026-05-31T00:00:00Z", [])},
+        {  # the first-parent reading is well formed; the later-dated side branch is not
+            HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA, WORD]),
+            PINNED_SHA: ("2026-05-20T00:00:00Z", []),
+            WORD: ("2026-05-31T00:00:00Z", []),
+        },
+    ],
+    ids=["first-parent-reading", "date-reading"],
+)
+def test_setup_aborts_on_a_malformed_reading_before_printing_or_comparing_it(
+    tmp_path, capsys, commits
+):
+    with pytest.raises(Aborted) as info:
+        run_setup(history_fake(HEAD, commits), tmp_path)
+
+    assert_aborted_unseen(tmp_path, capsys, info.value, "commit_id_malformed")
+
+
+def test_setup_aborts_on_a_malformed_roster_login_without_showing_it(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(stage_a, "parse_roster", lambda text: ["maint-a", WORD])
+
+    with pytest.raises(Aborted) as info:
+        run_setup(setup_fake(), tmp_path)
+
+    assert_aborted_unseen(tmp_path, capsys, info.value, "roster_login_malformed")
 
 
 @pytest.mark.parametrize(

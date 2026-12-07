@@ -47,6 +47,8 @@ class Reason(StrEnum):
     ROSTER_NOT_FOUND = "roster_not_found"
     ROSTER_UNPARSEABLE = "roster_unparseable"
     ROSTER_UNRESOLVED = "roster_unresolved"
+    ROSTER_LOGIN_MALFORMED = "roster_login_malformed"
+    COMMIT_ID_MALFORMED = "commit_id_malformed"
     TIMESTAMP_MISSING = "timestamp_missing"
     TIMESTAMP_NOT_FIRST = "timestamp_not_first"
     TIMESTAMP_HISTORY_MISMATCH = "timestamp_history_mismatch"

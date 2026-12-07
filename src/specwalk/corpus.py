@@ -1,5 +1,6 @@
 """The authoritative corpus commit (pre-registration section 4), checked under both readings."""
 
+import re
 from datetime import UTC, datetime
 from typing import NamedTuple
 
@@ -121,17 +122,24 @@ def check_complete(commits: dict[str, Commit], head: str) -> None:
         raise Aborted(_INCOMPLETE, Detail.UNREACHABLE_COMMIT)
 
 
+def _show(label: str, sha: object) -> None:
+    """Print a commit ID only if it is one; anything else aborts without showing it (ADR-0020)."""
+    if not (type(sha) is str and re.fullmatch("[0-9a-f]{40}", sha)):
+        raise Aborted(Reason.COMMIT_ID_MALFORMED)
+    print(f"{label:<22}{sha}")
+
+
 def check_corpus_commit(gh: GitHub) -> str:
     """Recompute both readings; refuse unless both equal the pinned SHA. Prints SHAs only."""
-    print(f"pinned:               {PINNED_SHA}")
+    _show("pinned:", PINNED_SHA)
     head = fetch_head(gh)
-    print(f"default branch head:  {head}")
+    _show("default branch head:", head)
     commits = fetch_history(gh, head)
     check_complete(commits, head)
     first_parent = first_parent_reading(commits, head)
-    print(f"first-parent reading: {first_parent}")
+    _show("first-parent reading:", first_parent)
     by_date = date_reading(commits)
-    print(f"date reading:         {by_date}")
+    _show("date reading:", by_date)
     if first_parent != by_date:
         raise Refused(Reason.CORPUS_READINGS_DISAGREE)
     if first_parent != PINNED_SHA:
