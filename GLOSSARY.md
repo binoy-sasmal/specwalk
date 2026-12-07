@@ -184,8 +184,12 @@ A comment the protocol-timestamp workflow posts on issue #1 when a protocol file
 
 GitHub sets the comment creation time, so the author can't backdate it (ADR 0018).
 
+**Protocol state**:
+A maximal stretch of first-parent commits with the same `docs/pre-registration.md` SHA-256. The stage A summary has exactly one row per protocol state (ADR 0018).
+_Avoid_: Run (that word means a workflow run)
+
 **Stage A summary**:
-`manifests/stage-a.md`: the protocol timestamps at each change of the pre-registration hash, starting with the stage A commit (ADR 0014). Setup writes it only if the rows match the local first-parent history of `docs/pre-registration.md`, one row per state of the file (ADR 0018).
+`manifests/stage-a.md`: the protocol timestamps at each change of the pre-registration hash, starting with the stage A commit (ADR 0014). Setup writes it only if the rows match the local first-parent history of `docs/pre-registration.md`, one row per protocol state (ADR 0018).
 
 **Specwalk commit**:
 The commit of this repository that produced a manifest. Stage A setup refuses to run if a tracked file outside `manifests/` differs from it (ADR 0014).

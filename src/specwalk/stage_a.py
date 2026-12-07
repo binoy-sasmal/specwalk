@@ -48,7 +48,7 @@ def _summary(shared: dict, timestamps: list[Timestamp]) -> str:
             "",
             "The protocol-timestamp workflow's comments on issue #1, oldest first, at each change",
             "of the `docs/pre-registration.md` SHA-256. The first row is the stage A commit.",
-            "Each row matches one state of that file on first-parent history (ADR-0018).",
+            "Each row is one protocol state: that file's hash on first-parent history (ADR-0018).",
             "",
             "| Commit | Workflow run | Runner time at hash step (UTC) | Comment created (UTC) "
             "| `docs/pre-registration.md` SHA-256 |",
