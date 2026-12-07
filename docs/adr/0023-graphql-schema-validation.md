@@ -28,7 +28,7 @@ Binoy decided on 2026-12-07 (ticket #18).
   - **Allow-list.** Every selected (parent type, field) pair must be on `ALLOWED`. A new field must be added deliberately.
   - **Deny-list.** No selected field may start with `title`, `body` or `message`, or be `text`, `author` or `committer`. `author` and `committer` follow ADR 0012, which rules out authors as well as messages. Aliases and fragments can't hide a field.
 - **Deprecated fields.** No query, exempt or not, may select a field the pinned schema marks deprecated.
-- Each check has a negative control that shows it fails:
+- The validator and the three field checks each have negative controls that show they fail:
   - a misspelled field;
   - a wrong variable type;
   - each kind of text field;
