@@ -12,9 +12,9 @@ from specwalk.hub import HubDownloader
 from specwalk.paths import MANIFESTS_DIR, MODELS_DIR, RAW_DIR, REPO_ROOT
 
 
-def test_real_gh_transport_is_blocked(tmp_path):
+def test_real_gh_transport_is_blocked():
     with pytest.raises(AssertionError, match="real external service"):
-        GhTransport(raw_dir=tmp_path).rest_get("rate_limit")
+        GhTransport().rest_get("rate_limit")
 
 
 def test_real_model_download_is_blocked(tmp_path):

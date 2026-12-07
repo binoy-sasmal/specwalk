@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from specwalk.attempts import attempt
+from specwalk.attempts import Command, attempt
 from specwalk.clock import Clock, utc_now
 from specwalk.corpus import check_corpus_commit, read_at_pinned
 from specwalk.github import GitHub
@@ -69,7 +69,7 @@ def setup(
     code_state: Callable[[], str] = clean_head,
     history: Callable[[str], list[tuple[str, str]]] = prereg_history,
 ) -> int:
-    with attempt(manifests_dir / "attempts.jsonl", clock, "stage-a-setup"):
+    with attempt(manifests_dir / "attempts.jsonl", clock, Command.STAGE_A_SETUP):
         specwalk_commit = code_state()
         corpus_sha = check_corpus_commit(gh)
         repository_id, category_id = fetch_repository_and_category(gh)

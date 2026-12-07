@@ -4,7 +4,6 @@ Entries hold only fixed codes, IDs and counts, never response or exception text.
 """
 
 import json
-import re
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,7 +14,23 @@ from pathlib import Path
 from specwalk.clock import Clock, iso_z
 from specwalk.github import TransportError, TransportTimeout
 
-_CODE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
+
+class Command(StrEnum):
+    STAGE_A_SETUP = "stage-a-setup"
+
+
+@dataclass(frozen=True)
+class Allowed:
+    """What a command may record: its phases, windows and count keys (ADR-0019)."""
+
+    phases: frozenset[str]
+    windows: frozenset[str]
+    counts: frozenset[str]
+
+
+COMMANDS: dict[Command, Allowed] = {
+    Command.STAGE_A_SETUP: Allowed(frozenset(), frozenset(), frozenset()),
+}
 
 
 class Reason(StrEnum):
@@ -43,40 +58,80 @@ class Reason(StrEnum):
 
 
 class Detail(StrEnum):
-    """Which check failed, when the reason alone doesn't say (ADR-0016, ADR-0017, ADR-0018)."""
+    """Which check failed, when the reason alone doesn't say (ADR-0016 to ADR-0019)."""
 
-    # shortcut: which reason a detail belongs to is only grouped here, not checked, until #27.
-
-    # corpus_history_incomplete
     HEAD_MISSING = "head_missing"
     PARENT_MISSING = "parent_missing"
     PARENTS_TRUNCATED = "parents_truncated"
     DUPLICATE_CONFLICT = "duplicate_conflict"
     UNREACHABLE_COMMIT = "unreachable_commit"
     BAD_PAGER = "bad_pager"
-    # pager_invalid
     BAD_HAS_NEXT_PAGE = "bad_has_next_page"
     BAD_CURSOR = "bad_cursor"
     CONNECTION_CHANGED = "connection_changed"
-    # timestamp_history_mismatch (a refusal)
     MISSING_ROW = "missing_row"
     EXTRA_ROW = "extra_row"
     DIGEST_MISMATCH = "digest_mismatch"
     COMMIT_OUTSIDE_RUN = "commit_outside_run"
     OUT_OF_ORDER = "out_of_order"
-    # local_history_incomplete
     SHALLOW_REPOSITORY = "shallow_repository"
     STAGE_A_NOT_ON_FIRST_PARENT = "stage_a_not_on_first_parent"
     PREREG_MISSING = "prereg_missing"
     PARTIAL_CLONE = "partial_clone"
 
 
+# The details each reason may carry; every other reason carries none (ADR-0019).
+DETAILS: dict[Reason, frozenset[Detail]] = {
+    Reason.CORPUS_HISTORY_INCOMPLETE: frozenset(
+        {
+            Detail.HEAD_MISSING,
+            Detail.PARENT_MISSING,
+            Detail.PARENTS_TRUNCATED,
+            Detail.DUPLICATE_CONFLICT,
+            Detail.UNREACHABLE_COMMIT,
+            Detail.BAD_PAGER,
+        }
+    ),
+    Reason.PAGER_INVALID: frozenset(
+        {Detail.BAD_HAS_NEXT_PAGE, Detail.BAD_CURSOR, Detail.CONNECTION_CHANGED}
+    ),
+    Reason.TIMESTAMP_HISTORY_MISMATCH: frozenset(
+        {
+            Detail.MISSING_ROW,
+            Detail.EXTRA_ROW,
+            Detail.DIGEST_MISMATCH,
+            Detail.COMMIT_OUTSIDE_RUN,
+            Detail.OUT_OF_ORDER,
+        }
+    ),
+    Reason.LOCAL_HISTORY_INCOMPLETE: frozenset(
+        {
+            Detail.SHALLOW_REPOSITORY,
+            Detail.STAGE_A_NOT_ON_FIRST_PARENT,
+            Detail.PREREG_MISSING,
+            Detail.PARTIAL_CLONE,
+        }
+    ),
+}
+
+
+def _checked(reason: Reason, detail: Detail | None) -> tuple[Reason, Detail | None]:
+    # Membership checks with fixed messages: an Enum lookup error would echo the value.
+    if reason not in list(Reason):
+        raise ValueError("unknown reason")
+    reason = Reason(reason)
+    if detail is None:
+        return reason, None
+    if detail not in DETAILS.get(reason, frozenset()):
+        raise ValueError("detail not allowed for this reason")
+    return reason, Detail(detail)
+
+
 class Refused(Exception):
     """A deliberate refusal; the reason is a fixed code."""
 
     def __init__(self, reason: Reason, detail: Detail | None = None):
-        self.reason = Reason(reason)
-        self.detail = None if detail is None else Detail(detail)
+        self.reason, self.detail = _checked(reason, detail)
         super().__init__(self.reason.value)
 
 
@@ -84,8 +139,7 @@ class Aborted(Exception):
     """A failure a check detected (not a rule firing); the reason is a fixed code."""
 
     def __init__(self, reason: Reason, detail: Detail | None = None):
-        self.reason = Reason(reason)
-        self.detail = None if detail is None else Detail(detail)
+        self.reason, self.detail = _checked(reason, detail)
         super().__init__(self.reason.value)
 
 
@@ -93,11 +147,6 @@ class Aborted(Exception):
 class Run:
     id: str
     counts: dict[str, int] = field(default_factory=dict)
-
-
-def _check_code(value: str | None) -> None:
-    if value is not None and not _CODE.fullmatch(value):
-        raise ValueError("attempt log values must be fixed codes")
 
 
 def reason_for(error: BaseException) -> Reason:
@@ -124,13 +173,19 @@ def _append(log: Path, entry: dict) -> None:
 def attempt(
     log: Path,
     clock: Clock,
-    command: str,
+    command: Command,
     *,
     phase: str | None = None,
     window: str | None = None,
 ) -> Iterator[Run]:
-    for value in (command, phase, window):
-        _check_code(value)
+    # Membership checks with fixed messages: an Enum lookup error would echo the value.
+    allowed = COMMANDS.get(command)
+    if allowed is None:
+        raise ValueError("unknown attempt command")
+    if phase is not None and phase not in allowed.phases:
+        raise ValueError("phase not allowed for this command")
+    if window is not None and window not in allowed.windows:
+        raise ValueError("window not allowed for this command")
     run = Run(id=uuid.uuid4().hex)
     _append(
         log,
@@ -147,7 +202,8 @@ def attempt(
     try:
         yield run
         for key, count in run.counts.items():
-            _check_code(key)
+            if key not in allowed.counts:
+                raise ValueError("count key not allowed for this command")
             if type(count) is not int:
                 raise ValueError("attempt log counts must be integers")
         outcome, reason = "completed", None

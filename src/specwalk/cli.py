@@ -6,16 +6,40 @@ import traceback
 import uuid
 
 from specwalk.attempts import Refused, reason_for
-from specwalk.github import GhTransport
+from specwalk.github import GhTransport, TransportError
 from specwalk.paths import ERRORS_DIR
 from specwalk.stage_a import setup
 
 
+def _error_lines(error: BaseException) -> list[str]:
+    """Types, fixed transport values and module:function:line frames; never a message (ADR-0019)."""
+    lines: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        kind = type(current)
+        lines.append(f"exception {kind.__module__}.{kind.__qualname__}")
+        if isinstance(current, TransportError):
+            errors = ",".join(current.graphql_errors)
+            lines.append(f"  category={current.category} graphql_errors={errors}")
+        lines += [
+            f"  frame {frame.f_globals.get('__name__')}:{frame.f_code.co_name}:{line}"
+            for frame, line in traceback.walk_tb(current.__traceback__)
+        ]
+        current = current.__cause__ or current.__context__
+    return lines
+
+
 def _record_error(error: BaseException) -> str:
-    """Write the traceback to the gitignored errors folder; return the file name."""
-    ERRORS_DIR.mkdir(parents=True, exist_ok=True)
-    name = f"{uuid.uuid4().hex}.txt"
-    (ERRORS_DIR / name).write_text("".join(traceback.format_exception(error)), encoding="utf-8")
+    """Write the error record to the gitignored errors folder; return the file name."""
+    try:
+        ERRORS_DIR.mkdir(parents=True, exist_ok=True)
+        name = f"{uuid.uuid4().hex}.txt"
+        text = "".join(f"{line}\n" for line in _error_lines(error))
+        (ERRORS_DIR / name).write_text(text, encoding="utf-8")
+    except Exception:  # its own error could carry the original as context: show nothing of it
+        return "unavailable"
     return name
 
 

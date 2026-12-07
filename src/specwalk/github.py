@@ -1,20 +1,17 @@
 """GitHub transport seam: GraphQL and REST GET through the author's gh login.
 
-The real transport never puts gh output into an exception or log line; raw
-output from a failed call is kept only under the gitignored raw-data folder.
+The real transport never puts gh output into an exception, a log line or a file:
+a failed call keeps only fixed values (ADR-0019).
 """
 
+import base64
 import json
 import re
 import subprocess
 import sys
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Protocol
-
-from specwalk.paths import RAW_DIR
 
 Runner = Callable[[list[str], bytes | None], subprocess.CompletedProcess]
 
@@ -31,16 +28,85 @@ GH_TIMEOUT_SECONDS = 120
 
 
 class TransportError(Exception):
-    """A failed GitHub call. Carries only the exit status and a fixed message."""
+    """A failed GitHub call. Carries only fixed values: exit status, category, error types."""
 
-    def __init__(self, returncode: int | None, message: str = "gh call failed"):
-        super().__init__(f"{message} (exit status {returncode})")
+    def __init__(
+        self,
+        returncode: int | None,
+        message: str = "gh call failed",
+        category: str = "other",
+        graphql_errors: tuple[str, ...] = (),
+    ):
+        super().__init__(f"{message}: {category} (exit status {returncode})")
         self.returncode = returncode
+        self.category = category
+        self.graphql_errors = graphql_errors
 
 
 class TransportTimeout(TransportError):
     def __init__(self):
-        super().__init__(None, f"gh call timed out after {GH_TIMEOUT_SECONDS}s")
+        super().__init__(None, f"gh call timed out after {GH_TIMEOUT_SECONDS}s", "timeout")
+
+
+# First match wins. Only the category name is kept, never the text it matched.
+_STDERR_CATEGORIES = [
+    ("rate_limit", ("rate limit", "http 429")),
+    ("auth", ("http 401", "http 403", "bad credentials", "gh auth login")),
+    ("not_found", ("http 404", "not found")),
+    (
+        "network",
+        (
+            "dial tcp",
+            "no such host",
+            "connection refused",
+            "connection reset",
+            "i/o timeout",
+            "tls handshake",
+            "error connecting",
+        ),
+    ),
+]
+_GRAPHQL_ERROR_TYPES = frozenset(
+    {
+        "NOT_FOUND",
+        "FORBIDDEN",
+        "RATE_LIMITED",
+        "INTERNAL",
+        "MAX_NODE_LIMIT_EXCEEDED",
+        "UNPROCESSABLE",
+    }
+)
+_GRAPHQL_CATEGORIES = [
+    ("RATE_LIMITED", "rate_limit"),
+    ("FORBIDDEN", "auth"),
+    ("NOT_FOUND", "not_found"),
+]
+
+
+def _graphql_error_types(stdout: bytes) -> tuple[str, ...]:
+    """GitHub's error types from a GraphQL body: allow-listed names, anything else "unknown"."""
+    try:
+        body = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return ()
+    errors = body.get("errors") if isinstance(body, dict) else None
+    if not isinstance(errors, list):
+        return ()
+    types = {
+        kind if isinstance(kind, str) and kind in _GRAPHQL_ERROR_TYPES else "unknown"
+        for kind in (e.get("type") if isinstance(e, dict) else None for e in errors)
+    }
+    return tuple(sorted(types))
+
+
+def _failure(returncode: int, stdout: bytes, stderr: bytes) -> TransportError:
+    text = stderr.decode("utf-8", errors="replace").lower()
+    graphql_errors = _graphql_error_types(stdout)
+    category = next(
+        (name for name, needles in _STDERR_CATEGORIES if any(n in text for n in needles)),
+        next((name for kind, name in _GRAPHQL_CATEGORIES if kind in graphql_errors), "other"),
+    )
+    return TransportError(returncode, category=category, graphql_errors=graphql_errors)
 
 
 def _run_gh(args: list[str], stdin: bytes | None) -> subprocess.CompletedProcess:
@@ -56,29 +122,55 @@ def _parse_graphql(text: str) -> Any:
     return data
 
 
-_WARNING_TYPE = re.compile(r"[A-Z][A-Z_]{0,63}")
-_WARNING_KEY = re.compile(r"[a-z][a-z_]{0,63}")
-_WARNING_ID = re.compile(r"[A-Za-z0-9_+/=-]{1,200}")
+_NEXT_ID = re.compile(r"[A-Z]{1,8}_[A-Za-z0-9_-]{1,200}")
+_LEGACY_ID = re.compile(r"0\d+:[A-Za-z]+\d+")  # decoded legacy ID, e.g. "010:Repository1"
+
+
+def _is_next_id(value: object) -> bool:
+    return isinstance(value, str) and _NEXT_ID.fullmatch(value) is not None
+
+
+def _is_legacy_id(value: object) -> bool:
+    if not isinstance(value, str) or len(value) > 200:
+        return False
+    try:
+        decoded = base64.b64decode(value, validate=True).decode("ascii")
+    except ValueError:  # binascii.Error and UnicodeDecodeError
+        return False
+    return _LEGACY_ID.fullmatch(decoded) is not None
+
+
+# The warning types Specwalk can read, each with the data keys it may print and their checks.
+_WARNINGS: dict[str, dict[str, Callable[[object], bool]]] = {
+    "DEPRECATION": {"legacy_global_id": _is_legacy_id, "next_global_id": _is_next_id},
+}
+
+
+def _warning_line(warning: object) -> str:
+    kind = warning.get("type") if isinstance(warning, dict) else None
+    for name, checks in _WARNINGS.items():
+        if kind != name:
+            continue
+        data = warning.get("data") if isinstance(warning, dict) else None
+        if not isinstance(data, dict) or any(
+            key not in checks or not checks[key](value) for key, value in data.items()
+        ):
+            return f"graphql warning: {name} (unreadable data)"
+        return " ".join([f"graphql warning: {name}", *(f"{k}={data[k]}" for k in sorted(data))])
+    return "graphql warning: unreadable"
 
 
 def _report_warnings(response: dict) -> None:
-    """Show GraphQL warnings on stderr as type and ID-like fields only: no server free text."""
-    extensions = response.get("extensions")
-    warnings = extensions.get("warnings") if isinstance(extensions, dict) else None
-    for warning in warnings if isinstance(warnings, list) else []:
-        kind = warning.get("type") if isinstance(warning, dict) else None
-        if not isinstance(kind, str) or not _WARNING_TYPE.fullmatch(kind):
-            print("graphql warning: unreadable", file=sys.stderr)
-            continue
-        data = warning.get("data")
-        ids = [
-            f"{key}={value}"
-            for key, value in (data.items() if isinstance(data, dict) else [])
-            if isinstance(value, str)
-            and _WARNING_KEY.fullmatch(key)
-            and _WARNING_ID.fullmatch(value)
-        ]
-        print(" ".join([f"graphql warning: {kind}", *ids]), file=sys.stderr)
+    """Show GraphQL warnings on stderr: allow-listed types and checked IDs only (ADR-0019)."""
+    if "extensions" not in response:
+        return
+    extensions = response["extensions"]
+    warnings = extensions.get("warnings", []) if isinstance(extensions, dict) else None
+    if not isinstance(warnings, list):
+        print("graphql warning: unreadable", file=sys.stderr)
+        return
+    for warning in warnings:
+        print(_warning_line(warning), file=sys.stderr)
 
 
 def _parse_version(text: str) -> str:
@@ -89,8 +181,7 @@ def _parse_version(text: str) -> str:
 
 
 class GhTransport:
-    def __init__(self, raw_dir: Path = RAW_DIR, runner: Runner | None = None):
-        self._raw_dir = Path(raw_dir)
+    def __init__(self, runner: Runner | None = None):
         self._runner = runner
 
     def graphql(self, query: str, variables: dict[str, Any]) -> Any:
@@ -124,8 +215,7 @@ class GhTransport:
             except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
                 pass
         if not ok:
-            self._save_raw(result.stdout, result.stderr)
-            raise TransportError(result.returncode)
+            raise _failure(result.returncode, result.stdout or b"", result.stderr or b"")
         return value
 
     def _run(
@@ -134,18 +224,10 @@ class GhTransport:
         try:
             # _run_gh is looked up at call time so the test guard can replace it.
             return (self._runner or _run_gh)(args, stdin)
-        except subprocess.TimeoutExpired as timeout:
-            self._save_raw(timeout.output, timeout.stderr)
+        except subprocess.TimeoutExpired:
             return TransportTimeout()
         except OSError:  # gh missing or not executable
             return TransportError(None, "gh could not be run")
-
-    def _save_raw(self, stdout: bytes | None, stderr: bytes | None) -> None:
-        folder = self._raw_dir / "gh-errors"
-        folder.mkdir(parents=True, exist_ok=True)
-        name = uuid.uuid4().hex
-        (folder / f"{name}.stdout").write_bytes(stdout or b"")
-        (folder / f"{name}.stderr").write_bytes(stderr or b"")
 
 
 @dataclass(frozen=True)

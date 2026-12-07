@@ -1,9 +1,11 @@
 import json
+import re
 from datetime import UTC, datetime
 
 import pytest
+from conftest import assert_no_sentinel
 
-from specwalk import cli
+from specwalk import attempts, cli
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub, TransportError, TransportTimeout
@@ -466,8 +468,81 @@ def test_cli_reports_an_aborted_run_by_its_code_and_keeps_the_traceback_out_of_t
     console = captured.out + captured.err
     (record,) = tmp_path.iterdir()
     assert console.strip() == f"aborted: {code} (error record: {record.name})"
-    assert "Traceback" in record.read_text(encoding="utf-8")
-    assert SENTINEL not in console
+    lines = record.read_text(encoding="utf-8").splitlines()
+    kind = type(error)
+    assert lines[0] == f"exception {kind.__module__}.{kind.__qualname__}"
+    frames = [line for line in lines if line.startswith("  frame ")]
+    assert re.fullmatch(r"  frame specwalk\.cli:main:\d+", frames[0])
+    assert re.fullmatch(r"  frame test_stage_a:fail:\d+", frames[-1])
+    assert SENTINEL not in console + " ".join(lines)
+
+
+def test_cli_error_record_keeps_a_transport_failure_category(monkeypatch, capsys, tmp_path):
+    def fail(*args):
+        raise TransportError(1, category="rate_limit", graphql_errors=("RATE_LIMITED", "unknown"))
+
+    monkeypatch.setattr(cli, "setup", fail)
+    monkeypatch.setattr(cli, "ERRORS_DIR", tmp_path)
+
+    assert cli.main(["stage-a", "setup"]) == 1
+
+    (record,) = tmp_path.iterdir()
+    assert record.read_text(encoding="utf-8").splitlines()[:2] == [
+        "exception specwalk.github.TransportError",
+        "  category=rate_limit graphql_errors=RATE_LIMITED,unknown",
+    ]
+
+
+def test_cli_prints_a_fixed_line_when_the_error_record_cannot_be_written(
+    monkeypatch, capsys, caplog, tmp_path
+):
+    def fail(*args):
+        raise ValueError(SENTINEL)
+
+    blocker = tmp_path / "errors"
+    blocker.write_text("not a folder", encoding="utf-8")
+    monkeypatch.setattr(cli, "setup", fail)
+    monkeypatch.setattr(cli, "ERRORS_DIR", blocker)
+
+    assert cli.main(["stage-a", "setup"]) == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out + captured.err).strip() == (
+        "aborted: unexpected_error (error record: unavailable)"
+    )
+    assert_no_sentinel(SENTINEL, caplog=caplog, folder=tmp_path)
+
+
+def test_cli_keeps_the_sentinel_out_when_the_attempt_log_write_fails(
+    monkeypatch, capsys, caplog, tmp_path
+):
+    real_append, calls = attempts._append, []
+
+    def append_then_fail(log, entry):
+        calls.append(entry)
+        if len(calls) == 2:
+            raise OSError(f"disk full {SENTINEL}")
+        real_append(log, entry)
+
+    def fail(*args):
+        with attempts.attempt(tmp_path / "attempts.jsonl", clock, attempts.Command.STAGE_A_SETUP):
+            raise ValueError(SENTINEL)
+
+    monkeypatch.setattr(attempts, "_append", append_then_fail)
+    monkeypatch.setattr(cli, "setup", fail)
+    monkeypatch.setattr(cli, "ERRORS_DIR", tmp_path / "errors")
+
+    assert cli.main(["stage-a", "setup"]) == 1
+
+    captured = capsys.readouterr()
+    (record,) = (tmp_path / "errors").iterdir()
+    assert (captured.out + captured.err).strip() == (
+        f"aborted: unexpected_error (error record: {record.name})"
+    )
+    lines = record.read_text(encoding="utf-8").splitlines()
+    kinds = [line for line in lines if line.startswith("exception")]
+    assert kinds == ["exception builtins.OSError", "exception builtins.ValueError"]
+    assert_no_sentinel(SENTINEL, caplog=caplog, capsys=capsys, folder=tmp_path)
 
 
 def test_cli_reports_a_refusal_by_its_code(monkeypatch, capsys):
