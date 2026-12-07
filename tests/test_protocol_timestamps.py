@@ -229,6 +229,10 @@ def test_history_check_accepts_one_row_per_run_including_a_revert(commits):
             [(STAGE_A_COMMIT, HASH_A), ("9" * 40, HASH_B), (C4, HASH_A)],
             Detail.COMMIT_OUTSIDE_RUN,
         ),
+        (  # outside wins over an earlier row's digest mismatch: details apply in ADR order
+            [(STAGE_A_COMMIT, HASH_A), (C2, HASH_A), ("9" * 40, HASH_A)],
+            Detail.COMMIT_OUTSIDE_RUN,
+        ),
         ([(STAGE_A_COMMIT, HASH_A), (C2, HASH_A), (C4, HASH_A)], Detail.DIGEST_MISMATCH),
         ([(STAGE_A_COMMIT, HASH_A), (C4, HASH_A), (C2, HASH_B)], Detail.OUT_OF_ORDER),
         (
@@ -238,7 +242,15 @@ def test_history_check_accepts_one_row_per_run_including_a_revert(commits):
         ([(STAGE_A_COMMIT, HASH_A), (C4, HASH_A)], Detail.MISSING_ROW),  # a lost comment
         ([(STAGE_A_COMMIT, HASH_A), (C2, HASH_B)], Detail.MISSING_ROW),  # head past the last row
     ],
-    ids=["outside", "digest", "order", "extra", "missing-middle", "missing-at-head"],
+    ids=[
+        "outside",
+        "outside-first",
+        "digest",
+        "order",
+        "extra",
+        "missing-middle",
+        "missing-at-head",
+    ],
 )
 def test_history_check_refuses_with_the_detail_that_applies(rows, detail):
     with pytest.raises(Refused) as info:

@@ -111,14 +111,11 @@ def check_history(timestamps: list[Timestamp], history: list[tuple[str, str]]) -
         if not digests or digest != digests[-1]:
             digests.append(digest)
         run_of[commit] = len(digests) - 1
-    runs = []
-    for row in timestamps:
-        run = run_of.get(row.commit)
-        if run is None:
-            _mismatch(Detail.COMMIT_OUTSIDE_RUN)
-        if row.prereg_sha256 != digests[run]:
-            _mismatch(Detail.DIGEST_MISMATCH)
-        runs.append(run)
+    if any(row.commit not in run_of for row in timestamps):
+        _mismatch(Detail.COMMIT_OUTSIDE_RUN)
+    runs = [run_of[row.commit] for row in timestamps]
+    if any(row.prereg_sha256 != digests[run] for row, run in zip(timestamps, runs, strict=True)):
+        _mismatch(Detail.DIGEST_MISMATCH)
     pairs = list(pairwise(runs))
     if any(later < earlier for earlier, later in pairs):
         _mismatch(Detail.OUT_OF_ORDER)
