@@ -58,3 +58,8 @@ Building it raised questions the protocol text does not answer:
 - **`@rarkins` is not on the roster** (the file says he maintained Renovate through August 2025). Cases whose answer he wrote or accepted are not eligible in either window.
 - **The timestamp rule depends on the workflow's comment format.** Changing `protocol-timestamp.yml` can make setup abort until this parser follows.
 - **The worktree check has limits.** It doesn't see untracked files or changes under `manifests/`, so an untracked module that changes behaviour would go unnoticed. That is accepted for a run the author makes deliberately.
+
+## Errata
+
+- Erratum 2026-12-06 (#8): 'Pre-window cases whose answer he wrote or accepted are not eligible' corrected to 'Cases whose answer he wrote or accepted are not eligible in either window'; decision unchanged.
+- Erratum 2026-12-07 (#28): 'before the first write' corrected to 'before replacing either result manifest'; decision unchanged.
