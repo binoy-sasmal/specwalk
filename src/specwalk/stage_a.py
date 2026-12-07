@@ -7,13 +7,13 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from specwalk.attempts import attempt
+from specwalk import paths
+from specwalk.attempts import Command, attempt
 from specwalk.clock import Clock, utc_now
 from specwalk.corpus import check_corpus_commit, read_at_pinned
 from specwalk.github import GitHub
 from specwalk.identities import fetch_repository_and_category, parse_roster, resolve_roster
 from specwalk.manifests import shared_fields, write_atomic
-from specwalk.paths import MANIFESTS_DIR
 from specwalk.protocol_timestamps import (
     Timestamp,
     check_history,
@@ -65,11 +65,12 @@ def _summary(shared: dict, timestamps: list[Timestamp]) -> str:
 def setup(
     gh: GitHub,
     clock: Clock = utc_now,
-    manifests_dir: Path = MANIFESTS_DIR,
+    manifests_dir: Path | None = None,
     code_state: Callable[[], str] = clean_head,
     history: Callable[[str], list[tuple[str, str]]] = prereg_history,
 ) -> int:
-    with attempt(manifests_dir / "attempts.jsonl", clock, "stage-a-setup"):
+    manifests_dir = paths.MANIFESTS_DIR if manifests_dir is None else manifests_dir
+    with attempt(manifests_dir / "attempts.jsonl", clock, Command.STAGE_A_SETUP):
         specwalk_commit = code_state()
         corpus_sha = check_corpus_commit(gh)
         repository_id, category_id = fetch_repository_and_category(gh)

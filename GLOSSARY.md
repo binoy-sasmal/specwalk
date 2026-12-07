@@ -197,7 +197,7 @@ The commit of this repository that produced a manifest. Stage A setup refuses to
 ## Running commands
 
 **Attempt log**:
-The append-only record in `manifests/` of every run of a Specwalk command, including runs that fail. Each run adds a start entry, written before any external call, and an outcome entry. Entries hold only fixed codes, IDs and counts, never response or error text. Earlier entries are never rewritten.
+The append-only record in `manifests/` of every run of a Specwalk command, including runs that fail. Each run adds a start entry, written before any external call, and an outcome entry. Entries hold only fixed codes, IDs and counts, never response or error text. The command is an enumerated value, and each command has its own permitted phases, windows and count keys (ADR 0019). Earlier entries are never rewritten.
 _Avoid_: Run log, audit log
 
 **Completed**:
@@ -207,5 +207,9 @@ The outcome of a run that finished its work.
 The outcome of a run that a rule stopped on purpose before it did the forbidden work, for example a window that reaches the cutoff. Recorded with a fixed reason code.
 
 **Aborted**:
-The outcome of a run stopped by a failure: a transport error, a timeout, a failure a check detected (for example an incomplete commit history), an unexpected error or an interruption. Recorded with a fixed reason code; the console shows only that code, and the traceback goes to the gitignored raw-data folder.
+The outcome of a run stopped by a failure: a transport error, a timeout, a failure a check detected (for example an incomplete commit history), an unexpected error or an interruption. Recorded with a fixed reason code; the console shows only that code and the name of the error record.
 _Avoid_: Failed (as an outcome name)
+
+**Error record**:
+The file the command line writes to the gitignored `data/raw/errors/` when a run aborts. It holds only exception type names, a failed GitHub call's category and error types, and frames as `module:function:line`. It never holds an exception message, source text or local values (ADR 0019).
+_Avoid_: Traceback, crash log

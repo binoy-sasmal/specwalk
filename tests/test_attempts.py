@@ -2,8 +2,10 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from conftest import assert_no_sentinel, exception_texts
 
-from specwalk.attempts import Aborted, Detail, Reason, Refused, attempt
+from specwalk import attempts
+from specwalk.attempts import Aborted, Allowed, Command, Detail, Reason, Refused, attempt
 from specwalk.github import TransportError, TransportTimeout
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -18,19 +20,29 @@ def read_entries(path):
     return [json.loads(line) for line in path.read_bytes().decode("utf-8").splitlines()]
 
 
-def test_completed_run_adds_start_and_outcome(tmp_path):
+SETUP = Command.STAGE_A_SETUP
+
+
+@pytest.fixture
+def synthetic_rules(monkeypatch):
+    """Gives stage-a-setup a synthetic phase, window and count key; production allows none."""
+    allowed = Allowed(phases=frozenset({"p1"}), windows=frozenset({"w1"}), counts=frozenset({"n"}))
+    monkeypatch.setitem(attempts.COMMANDS, SETUP, allowed)
+
+
+def test_completed_run_adds_start_and_outcome(tmp_path, synthetic_rules):
     log = tmp_path / "attempts.jsonl"
-    with attempt(log, clock, "collect", phase="1", window="development") as run:
-        run.counts["slices"] = 6
+    with attempt(log, clock, SETUP, phase="p1", window="w1") as run:
+        run.counts["n"] = 6
 
     start, outcome = read_entries(log)
     assert start == {
         "event": "start",
         "attempt": start["attempt"],
         "at": "2026-01-02T03:04:05Z",
-        "command": "collect",
-        "phase": "1",
-        "window": "development",
+        "command": "stage-a-setup",
+        "phase": "p1",
+        "window": "w1",
     }
     assert outcome == {
         "event": "outcome",
@@ -39,20 +51,20 @@ def test_completed_run_adds_start_and_outcome(tmp_path):
         "outcome": "completed",
         "reason": None,
         "detail": None,
-        "counts": {"slices": 6},
+        "counts": {"n": 6},
     }
 
 
 def test_start_entry_is_written_before_the_body_runs(tmp_path):
     log = tmp_path / "attempts.jsonl"
-    with attempt(log, clock, "setup"):
+    with attempt(log, clock, SETUP):
         assert [e["event"] for e in read_entries(log)] == ["start"]
 
 
 def test_refused_run_records_fixed_reason_and_reraises(tmp_path):
     log = tmp_path / "attempts.jsonl"
     with pytest.raises(Refused):
-        with attempt(log, clock, "collect", phase="2", window="development"):
+        with attempt(log, clock, SETUP):
             raise Refused(Reason.WINDOW_GUARD)
 
     outcome = read_entries(log)[-1]
@@ -72,7 +84,7 @@ def test_refused_run_records_fixed_reason_and_reraises(tmp_path):
 def test_aborted_run_records_fixed_reason_without_error_text(tmp_path, error, reason):
     log = tmp_path / "attempts.jsonl"
     with pytest.raises(type(error)):
-        with attempt(log, clock, "setup"):
+        with attempt(log, clock, SETUP):
             raise error
 
     entries = read_entries(log)
@@ -85,7 +97,7 @@ def test_aborted_run_records_fixed_reason_without_error_text(tmp_path, error, re
 def test_aborted_run_records_which_check_failed(tmp_path):
     log = tmp_path / "attempts.jsonl"
     with pytest.raises(Aborted):
-        with attempt(log, clock, "setup"):
+        with attempt(log, clock, SETUP):
             raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, Detail.BAD_PAGER)
 
     outcome = read_entries(log)[-1]
@@ -95,7 +107,7 @@ def test_aborted_run_records_which_check_failed(tmp_path):
 def test_refused_run_records_which_check_failed(tmp_path):
     log = tmp_path / "attempts.jsonl"
     with pytest.raises(Refused):
-        with attempt(log, clock, "setup"):
+        with attempt(log, clock, SETUP):
             raise Refused(Reason.TIMESTAMP_HISTORY_MISMATCH, Detail.MISSING_ROW)
 
     outcome = read_entries(log)[-1]
@@ -129,21 +141,73 @@ def test_detail_comes_from_a_closed_set():
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as info:
         Refused(Reason.TIMESTAMP_HISTORY_MISMATCH, SENTINEL)  # pyright: ignore[reportArgumentType]
+    assert_no_sentinel(SENTINEL, exc=info.value)
+
+
+def test_each_detail_belongs_to_exactly_one_reason():
+    assert attempts.DETAILS == {
+        Reason.CORPUS_HISTORY_INCOMPLETE: {
+            Detail.HEAD_MISSING,
+            Detail.PARENT_MISSING,
+            Detail.PARENTS_TRUNCATED,
+            Detail.DUPLICATE_CONFLICT,
+            Detail.UNREACHABLE_COMMIT,
+            Detail.BAD_PAGER,
+        },
+        Reason.PAGER_INVALID: {
+            Detail.BAD_HAS_NEXT_PAGE,
+            Detail.BAD_CURSOR,
+            Detail.CONNECTION_CHANGED,
+        },
+        Reason.TIMESTAMP_HISTORY_MISMATCH: {
+            Detail.MISSING_ROW,
+            Detail.EXTRA_ROW,
+            Detail.DIGEST_MISMATCH,
+            Detail.COMMIT_OUTSIDE_RUN,
+            Detail.OUT_OF_ORDER,
+        },
+        Reason.LOCAL_HISTORY_INCOMPLETE: {
+            Detail.SHALLOW_REPOSITORY,
+            Detail.STAGE_A_NOT_ON_FIRST_PARENT,
+            Detail.PREREG_MISSING,
+            Detail.PARTIAL_CLONE,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("error", "reason", "detail"),
+    [
+        (Aborted, Reason.PAGER_INVALID, Detail.HEAD_MISSING),
+        (Aborted, Reason.CORPUS_HISTORY_INCOMPLETE, Detail.BAD_CURSOR),
+        (Refused, Reason.WINDOW_GUARD, Detail.MISSING_ROW),
+        (Refused, Reason.TIMESTAMP_HISTORY_MISMATCH, Detail.PARTIAL_CLONE),
+    ],
+)
+def test_a_detail_outside_its_reason_is_rejected(error, reason, detail):
+    with pytest.raises(ValueError):
+        error(reason, detail)
+
+
+@pytest.mark.parametrize("reason", list(Reason))
+def test_every_reason_may_come_without_a_detail(reason):
+    assert Aborted(reason).detail is None
+    assert Refused(reason).detail is None
 
 
 def test_earlier_entries_stay_byte_identical(tmp_path):
     log = tmp_path / "attempts.jsonl"
-    with attempt(log, clock, "setup"):
+    with attempt(log, clock, SETUP):
         pass
     with pytest.raises(Refused):
-        with attempt(log, clock, "setup"):
+        with attempt(log, clock, SETUP):
             raise Refused(Reason.WINDOW_GUARD)
     before = log.read_bytes()
 
     with pytest.raises(ValueError):
-        with attempt(log, clock, "collect", phase="1", window="pre-window"):
+        with attempt(log, clock, SETUP):
             raise ValueError(SENTINEL)
 
     after = log.read_bytes()
@@ -152,14 +216,48 @@ def test_earlier_entries_stay_byte_identical(tmp_path):
     assert b"\r\n" not in after
 
 
-def test_entries_accept_only_codes_and_counts(tmp_path):
+def test_stage_a_setup_allows_no_phase_window_or_counts():
+    assert attempts.COMMANDS == {SETUP: Allowed(frozenset(), frozenset(), frozenset())}
+
+
+@pytest.mark.parametrize(
+    ("command", "phase", "window"),
+    [
+        ("collect", None, None),
+        (f"setup-{SENTINEL.lower()}", None, None),
+        (SETUP, "p2", None),
+        (SETUP, None, "development"),
+        (SETUP, None, SENTINEL),
+    ],
+    ids=["unknown-command", "sentinel-command", "unknown-phase", "unknown-window", "sentinel"],
+)
+def test_unknown_words_are_rejected_before_the_start_entry(
+    tmp_path, synthetic_rules, command, phase, window
+):
     log = tmp_path / "attempts.jsonl"
-    with pytest.raises(ValueError):
-        with attempt(log, clock, f"setup {SENTINEL} free text"):
+    with pytest.raises(ValueError) as info:
+        with attempt(log, clock, command, phase=phase, window=window):
             pass
     assert not log.exists()
+    for text in exception_texts(info.value):
+        assert SENTINEL.lower() not in text.lower()
 
-    with pytest.raises(ValueError):
-        with attempt(log, clock, "setup") as run:
-            run.counts["n"] = "many"  # pyright: ignore[reportArgumentType]
-    assert read_entries(log)[-1]["reason"] == "unexpected_error"
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("slices", 6), (SENTINEL, 1), ("n", "many"), ("n", True)],
+    ids=["unknown-key", "sentinel-key", "string-value", "bool-value"],
+)
+def test_counts_accept_only_the_commands_keys_and_integers(tmp_path, synthetic_rules, key, value):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(ValueError) as info:
+        with attempt(log, clock, SETUP) as run:
+            run.counts[key] = value
+
+    outcome = read_entries(log)[-1]
+    assert (outcome["outcome"], outcome["reason"], outcome["counts"]) == (
+        "aborted",
+        "unexpected_error",
+        {},
+    )
+    assert_no_sentinel(SENTINEL, exc=info.value, folder=tmp_path)
