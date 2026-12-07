@@ -46,7 +46,9 @@ This amends the roster parsing rules of ADR 0014 and extends ADR 0016's detail r
 
 ## Consequences
 
-- The audit's probes now refuse: trailing text after an item, and a member after an indented heading. Regression tests keep them that way.
+- The audit's two probes are fixed, and regression tests keep them that way.
+  - An item with trailing text now refuses.
+  - An indented `### Other` heading now ends the section, so the member after it is not on the roster.
 - A real roster written as `[A display name](...)` or `[@login](...) and more` refuses until this parser follows. The owner reviews such a change before collection.
 - Mapping each detail to the reasons it may appear with is not checked in code. That is tracked in #27.
 - The issue #1 comments pager in `protocol_timestamps.py` still has the old paging checks. #26 moves it onto `next_cursor`.

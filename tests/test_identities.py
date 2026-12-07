@@ -212,6 +212,7 @@ def test_roster_drops_a_repeat_that_differs_only_in_case():
         "-",
         "1. [@b](https://github.com/b)",
         "2)",
+        "- [A display name](https://github.com/alpha) trailing text",
     ],
     ids=[
         "star-bullet",
@@ -226,6 +227,7 @@ def test_roster_drops_a_repeat_that_differs_only_in_case():
         "empty-bullet",
         "numbered",
         "empty-numbered",
+        "audit-probe",
     ],
 )
 def test_roster_refuses_a_list_item_it_cannot_read(item):
