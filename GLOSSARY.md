@@ -178,14 +178,22 @@ The authoritative corpus commit found as the commit with the latest committer da
 The Renovate core maintainers: the accounts listed under the `### Maintainers` heading of `docs/usage/about-us.md` at the authoritative corpus commit, recorded as GitHub account IDs (pre-registration section 4, ADR 0014). An eligible case's answer must be written and accepted by roster members. Applied to both windows.
 _Avoid_: Core team, maintainers (for anyone listed under another heading)
 
+**Bot**:
+An account whose GitHub actor type is `Bot`, whose login ends in `[bot]`, or that is on the bot list, `manifests/bots.json` (pre-registration section 4). A case whose question author is a bot is not eligible. The test applies only to the question author; answer authors and choosers are covered by the roster. The list holds the `Bot`-typed actors of development-window discussions, counted only for actions before the cutoff, plus User-type accounts that `docs/usage/about-us.md` at the authoritative corpus commit names as automation (none). The same rule applies in every window (ADR 0021).
+_Avoid_: Automation account (for a User-type account not on the list)
+
 **Protocol timestamp**:
 A comment the protocol-timestamp workflow posts on issue #1 when a protocol file or manifest changes on main. It records:
 - the commit (the pushed tip);
 - the workflow run;
 - the runner's clock in the hash step (labelled "Run started", but not GitHub's run start);
-- the SHA-256 of each protocol file.
+- the SHA-256 of each protocol file and of each file under `manifests/`.
 
 GitHub sets the comment creation time, so the author can't backdate it (ADR 0018).
+
+**Frozen setup output**:
+A setup output committed under `manifests/` on main whose current SHA-256 a protocol timestamp lists. Collection refuses a phase until that phase's required outputs are frozen, and any later change to one is a deviation (ADR 0021).
+_Avoid_: Freeze (alone; that word means the P3 freeze), committed or merged (when the timestamp is meant)
 
 **Protocol state**:
 A maximal stretch of first-parent commits with the same `docs/pre-registration.md` SHA-256. The stage A summary has exactly one row per protocol state (ADR 0018).
