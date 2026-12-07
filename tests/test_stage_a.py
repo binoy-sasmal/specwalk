@@ -348,8 +348,16 @@ def test_setup_shows_the_head_before_paging_the_history(tmp_path, capsys):
         # The audit's probe (F03): only the pinned commit, naming a parent that is absent.
         # Both readings would give the pinned SHA without looking past it.
         (PINNED_SHA, {PINNED_SHA: ("2026-05-31T00:00:00Z", [OTHER])}),
+        (  # a later-dated commit the head can't reach: a bad fetch, not a disagreement
+            HEAD,
+            {
+                HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA]),
+                PINNED_SHA: ("2026-05-30T00:00:00Z", []),
+                OTHER: ("2026-05-31T00:00:00Z", []),
+            },
+        ),
     ],
-    ids=["walk-leaves-history", "audit-probe-pinned-only"],
+    ids=["walk-leaves-history", "audit-probe-pinned-only", "unreachable-commit"],
 )
 def test_setup_aborts_before_either_reading_when_the_history_is_incomplete(
     tmp_path, capsys, head, commits

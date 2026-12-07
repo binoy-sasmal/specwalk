@@ -103,9 +103,18 @@ def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
 
 
 def check_complete(commits: dict[str, Commit], head: str) -> None:
-    """Abort unless the head and every parent any commit names are in the fetched history."""
-    named = {head}.union(*(c.parents for c in commits.values()))
-    if not named <= commits.keys():
+    """Abort unless the fetched history is exactly what the head reaches: no gaps, no extras."""
+    reached: set[str] = set()
+    pending = [head]
+    while pending:
+        sha = pending.pop()
+        if sha in reached:
+            continue
+        if sha not in commits:
+            raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+        reached.add(sha)
+        pending.extend(commits[sha].parents)
+    if reached != commits.keys():
         raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
 
 

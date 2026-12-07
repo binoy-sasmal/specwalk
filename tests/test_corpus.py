@@ -114,8 +114,9 @@ def test_complete_history_passes():
         (SIDE_BRANCH, "absent-head"),
         (history(h=("2026-05-31T00:00:00Z", ["gone"])), "h"),  # a pre-cutoff head
         (history(a=("2026-05-01T00:00:00Z", []), m=("2026-06-02T00:00:00Z", ["a", "gone"])), "m"),
+        ({**SIDE_BRANCH, **history(x=("2026-05-30T00:00:00Z", ["a"]))}, "m"),
     ],
-    ids=["head-absent", "first-parent-absent", "second-parent-absent"],
+    ids=["head-absent", "first-parent-absent", "second-parent-absent", "unreachable-commit"],
 )
 def test_incomplete_history_aborts(commits, head):
     with pytest.raises(Aborted) as info:
