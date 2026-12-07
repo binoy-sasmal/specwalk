@@ -2,9 +2,10 @@
 
 import re
 
-from specwalk.attempts import Reason, Refused
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import NAME, OWNER
 from specwalk.github import GitHub
+from specwalk.paging import next_cursor
 
 CATEGORY = "Request Help"
 ROSTER_HEADING = "### Maintainers"
@@ -25,20 +26,27 @@ query($owner: String!, $name: String!, $after: String) {
 def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
     """The repository node ID and the node ID of the one category named exactly `CATEGORY`."""
     matches: list[str] = []
+    repository_ids: set[str] = set()
+    cursors: set[str] = set()
     variables = {"owner": OWNER, "name": NAME, "after": None}
     while True:
         repository = gh.graphql(_CATEGORIES_QUERY, variables)["data"]["repository"]
+        repository_ids.add(repository["id"])
+        if len(repository_ids) > 1:  # matches from two repositories can't be combined
+            raise Aborted(Reason.PAGER_INVALID, Detail.CONNECTION_CHANGED)
         categories = repository["discussionCategories"]
         matches += [node["id"] for node in categories["nodes"] if node["name"] == CATEGORY]
-        if not categories["pageInfo"]["hasNextPage"]:
+        cursor = next_cursor(categories.get("pageInfo"), cursors)
+        if cursor is None:
             break
-        variables["after"] = categories["pageInfo"]["endCursor"]
+        variables["after"] = cursor
+    repository_id: str = repository["id"]  # the same on every page
     if len(matches) != 1:
         raise Refused(Reason.CATEGORY_NOT_UNIQUE)
     # Next-format IDs carry their type prefix; legacy IDs are base64, which has no "_" (ADR 0015).
-    if not (repository["id"].startswith("R_") and matches[0].startswith("DIC_")):
+    if not (repository_id.startswith("R_") and matches[0].startswith("DIC_")):
         raise Refused(Reason.LEGACY_NODE_ID)
-    return repository["id"], matches[0]
+    return repository_id, matches[0]
 
 
 # CommonMark: up to 3 spaces of indent; 4 or more makes a code block.

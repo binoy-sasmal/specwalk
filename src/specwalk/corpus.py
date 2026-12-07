@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.github import GitHub
+from specwalk.paging import next_cursor
 
 OWNER, NAME = "renovatebot", "renovate"
 _INCOMPLETE = Reason.CORPUS_HISTORY_INCOMPLETE
@@ -93,13 +94,12 @@ def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
             commit = Commit(_committer_date(node["committedDate"]), parents)
             if commits.setdefault(node["oid"], commit) != commit:
                 raise Aborted(_INCOMPLETE, Detail.DUPLICATE_CONFLICT)
-        has_next, cursor = history["pageInfo"]["hasNextPage"], history["pageInfo"]["endCursor"]
-        if has_next is False:
+        try:
+            cursor = next_cursor(history.get("pageInfo"), cursors)
+        except Aborted:  # the corpus keeps its own code (ADR-0016)
+            raise Aborted(_INCOMPLETE, Detail.BAD_PAGER) from None
+        if cursor is None:
             return commits
-        # A null flag or a missing, empty or reused cursor could end early or never end.
-        if has_next is not True or not isinstance(cursor, str) or not cursor or cursor in cursors:
-            raise Aborted(_INCOMPLETE, Detail.BAD_PAGER)
-        cursors.add(cursor)
         variables["after"] = cursor
 
 
