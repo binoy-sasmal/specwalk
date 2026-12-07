@@ -154,6 +154,9 @@ The RAG arm whose one configuration difference comes from a tested discovery dec
 A configuration value chosen without case-specific evidence, recorded as such in `decisions.md` rather than as a decision.
 _Avoid_: Default (reserved for the default RAG arm)
 
+**Freeze artifact**:
+The file, created at the P3 freeze, holding the frozen-run values named in pre-registration §10.
+
 ## Agents and model roles
 
 **Model role**:

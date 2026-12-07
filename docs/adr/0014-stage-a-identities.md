@@ -47,7 +47,7 @@ Building it raised questions the protocol text does not answer:
   - `manifests/` is excluded because every run appends to the attempt log there, this run's start entry included.
   - Untracked files are not checked.
 - **Writing.**
-  - Every check runs before the first write.
+  - Every check runs before replacing either result manifest.
   - Each manifest is written to a temporary file in `manifests/` and renamed into place. Temporary files are gitignored.
   - The two files are replaced one after the other, not together. If the second write fails, the run is logged as aborted, and the author reruns setup before committing.
   - Every manifest carries the extraction time, the gh version, the Specwalk commit and the corpus SHA.
@@ -58,3 +58,8 @@ Building it raised questions the protocol text does not answer:
 - **`@rarkins` is not on the roster** (the file says he maintained Renovate through August 2025). Cases whose answer he wrote or accepted are not eligible in either window.
 - **The timestamp rule depends on the workflow's comment format.** Changing `protocol-timestamp.yml` can make setup abort until this parser follows.
 - **The worktree check has limits.** It doesn't see untracked files or changes under `manifests/`, so an untracked module that changes behaviour would go unnoticed. That is accepted for a run the author makes deliberately.
+
+## Errata
+
+- Erratum 2026-12-06 (#8): 'Pre-window cases whose answer he wrote or accepted are not eligible' corrected to 'Cases whose answer he wrote or accepted are not eligible in either window'; decision unchanged.
+- Erratum 2026-12-07 (#28): 'before the first write' corrected to 'before replacing either result manifest'; decision unchanged.

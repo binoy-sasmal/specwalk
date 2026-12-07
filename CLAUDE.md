@@ -14,7 +14,7 @@ The project owner (Binoy) makes the decisions. Your job is to propose, ask and i
 - Never use the content of Renovate PR #43679 (`local>` preset clarification) in prompts, examples, retrieval, test selection or labels.
 
 **Protocol integrity.**
-- Never edit `docs/pre-registration.md` except: (a) its deviation log, (b) the stage B values named in its section 7, (c) the P3 freeze values named in its section 10, and only after the owner confirms. Any other change is a protocol deviation: stop and ask.
+- Never edit `docs/pre-registration.md` except: (a) its deviation log, (b) the stage B values named in its section 7, and only after the owner confirms. Any other change is a protocol deviation: stop and ask. The P3 freeze values named in its section 10 go into the freeze artifact, not into the pre-registration.
 - Never change a pinned model, provider, corpus SHA, threshold or seed without an ADR and the owner's approval.
 
 **Secrets.** API keys come from environment variables only. Never commit `.env`, keys or tokens; never echo them.
