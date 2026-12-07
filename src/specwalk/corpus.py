@@ -85,9 +85,9 @@ def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
         data = gh.graphql(_HISTORY_QUERY, variables)["data"]
         history = data["repository"]["object"]["history"]
         for node in history["nodes"]:
-            links = node["parents"]
-            parents = tuple(p["oid"] for p in links["nodes"])
-            if type(links["totalCount"]) is not int or links["totalCount"] != len(parents):
+            parents = tuple(p["oid"] for p in node["parents"]["nodes"])
+            total = node["parents"]["totalCount"]
+            if type(total) is not int or total != len(parents):  # truncated or unreadable
                 raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
             commit = Commit(_committer_date(node["committedDate"]), parents)
             if commits.setdefault(node["oid"], commit) != commit:

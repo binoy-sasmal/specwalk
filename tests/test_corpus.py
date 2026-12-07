@@ -144,7 +144,7 @@ def pages_fake(*pages: tuple[list[dict], object, object], afters: list | None = 
     return gh
 
 
-def fetch_aborts(gh: FakeGitHub) -> None:
+def assert_fetch_aborts(gh: FakeGitHub) -> None:
     with pytest.raises(Aborted) as info:
         fetch_history(gh, "h")
     assert info.value.reason == Reason.CORPUS_HISTORY_INCOMPLETE
@@ -165,7 +165,7 @@ def test_fetch_history_pages_by_fresh_cursors_and_keeps_identical_duplicates():
 
 
 def test_fetch_history_aborts_on_a_duplicate_with_conflicting_data():
-    fetch_aborts(
+    assert_fetch_aborts(
         pages_fake(
             ([node("h", ["a"]), node("a", [])], True, "c1"),
             ([node("a", ["other"])], False, None),
@@ -177,25 +177,27 @@ def test_fetch_history_aborts_on_a_duplicate_with_conflicting_data():
 def test_fetch_history_aborts_on_a_truncated_or_unreadable_parent_count(total):
     truncated = node("h", ["a"])
     truncated["parents"]["totalCount"] = total
-    fetch_aborts(pages_fake(([truncated, node("a", [])], False, None)))
+    assert_fetch_aborts(pages_fake(([truncated, node("a", [])], False, None)))
 
 
 @pytest.mark.parametrize("has_next", [None, 1, "true", 0])
 def test_fetch_history_aborts_unless_has_next_page_is_a_boolean(has_next):
-    fetch_aborts(pages_fake(([node("h", [])], has_next, "c1"), ([], False, None)))
+    assert_fetch_aborts(pages_fake(([node("h", [])], has_next, "c1"), ([], False, None)))
 
 
 @pytest.mark.parametrize("cursor", [None, "", 7])
 def test_fetch_history_aborts_on_a_missing_or_empty_next_cursor(cursor):
-    fetch_aborts(pages_fake(([node("h", [])], True, cursor), ([], False, None)))
+    assert_fetch_aborts(pages_fake(([node("h", [])], True, cursor), ([], False, None)))
 
 
 def test_fetch_history_aborts_on_a_repeated_cursor():
-    fetch_aborts(pages_fake(([node("h", [])], True, "c1"), ([], True, "c1"), ([], False, None)))
+    assert_fetch_aborts(
+        pages_fake(([node("h", [])], True, "c1"), ([], True, "c1"), ([], False, None))
+    )
 
 
 def test_fetch_history_aborts_on_a_cursor_cycle():
-    fetch_aborts(
+    assert_fetch_aborts(
         pages_fake(
             ([node("h", [])], True, "c1"),
             ([], True, "c2"),
