@@ -12,6 +12,7 @@ OWNER, NAME = "renovatebot", "renovate"
 _INCOMPLETE = Reason.CORPUS_HISTORY_INCOMPLETE
 CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)
 PINNED_SHA = "6f9411c7d48238544861baca9b6b484d73899b39"
+COMMIT_ID = "[0-9a-f]{40}"  # a full commit SHA; match the whole value, e.g. with re.fullmatch
 
 # Full history with no date filter (ADR-0012), and only IDs, dates and parents: commit
 # messages after the cutoff may quote holdout discussions.
@@ -124,7 +125,7 @@ def check_complete(commits: dict[str, Commit], head: str) -> None:
 
 def _print_commit_id(label: str, sha: object) -> None:
     """Print a commit ID only if it is one; anything else aborts without showing it (ADR-0020)."""
-    if not (type(sha) is str and re.fullmatch("[0-9a-f]{40}", sha)):
+    if not (type(sha) is str and re.fullmatch(COMMIT_ID, sha)):
         raise Aborted(Reason.COMMIT_ID_MALFORMED)
     print(f"{label:<22}{sha}")
 

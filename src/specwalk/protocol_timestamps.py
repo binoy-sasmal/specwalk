@@ -10,6 +10,7 @@ from itertools import pairwise
 from typing import Any, NamedTuple, NoReturn
 
 from specwalk.attempts import Aborted, Detail, Reason, Refused
+from specwalk.corpus import COMMIT_ID
 from specwalk.github import GitHub
 from specwalk.paging import next_cursor
 
@@ -32,7 +33,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 }
 """
 _FIELDS = {
-    "commit": r"^- Commit: `([0-9a-f]{40})`$",
+    "commit": rf"^- Commit: `({COMMIT_ID})`$",
     "run_url": rf"^- Workflow run: (https://github\.com/{REPO_OWNER}/{REPO_NAME}/actions/runs/\d+)$",
     "started": r"^- Run started \(UTC\): (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$",
     "prereg_sha256": r"^([0-9a-f]{64})  docs/pre-registration\.md$",
