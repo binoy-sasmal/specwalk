@@ -3,10 +3,11 @@
 from datetime import UTC, datetime
 from typing import NamedTuple
 
-from specwalk.attempts import Aborted, Reason, Refused
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.github import GitHub
 
 OWNER, NAME = "renovatebot", "renovate"
+_INCOMPLETE = Reason.CORPUS_HISTORY_INCOMPLETE
 CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)
 PINNED_SHA = "6f9411c7d48238544861baca9b6b484d73899b39"
 
@@ -24,7 +25,7 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
       ... on Commit {
         history(first: 100, after: $after) {
           pageInfo { hasNextPage endCursor }
-          nodes { oid committedDate parents(first: 100) { nodes { oid } } }
+          nodes { oid committedDate parents(first: 100) { totalCount nodes { oid } } }
         }
       }
     }
@@ -48,7 +49,7 @@ def first_parent_reading(commits: dict[str, Commit], head: str) -> str:
         if not commit.parents:
             raise Refused(Reason.CORPUS_COMMIT_NOT_FOUND)
         sha = commit.parents[0]
-    raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+    raise Aborted(_INCOMPLETE, Detail.HEAD_MISSING if sha == head else Detail.PARENT_MISSING)
 
 
 def date_reading(commits: dict[str, Commit]) -> str:
@@ -77,18 +78,47 @@ def fetch_head(gh: GitHub) -> str:
 
 
 def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
-    """The full history of `head`, by SHA."""
+    """The full history of `head`, by SHA; aborts on a truncated, conflicting or stuck page."""
     commits: dict[str, Commit] = {}
+    cursors: set[str] = set()
     variables = {"owner": OWNER, "name": NAME, "oid": head, "after": None}
     while True:
         data = gh.graphql(_HISTORY_QUERY, variables)["data"]
         history = data["repository"]["object"]["history"]
         for node in history["nodes"]:
             parents = tuple(p["oid"] for p in node["parents"]["nodes"])
-            commits[node["oid"]] = Commit(_committer_date(node["committedDate"]), parents)
-        if not history["pageInfo"]["hasNextPage"]:
+            total = node["parents"]["totalCount"]
+            if type(total) is not int or total != len(parents):  # truncated or unreadable
+                raise Aborted(_INCOMPLETE, Detail.PARENTS_TRUNCATED)
+            commit = Commit(_committer_date(node["committedDate"]), parents)
+            if commits.setdefault(node["oid"], commit) != commit:
+                raise Aborted(_INCOMPLETE, Detail.DUPLICATE_CONFLICT)
+        has_next, cursor = history["pageInfo"]["hasNextPage"], history["pageInfo"]["endCursor"]
+        if has_next is False:
             return commits
-        variables["after"] = history["pageInfo"]["endCursor"]
+        # A null flag or a missing, empty or reused cursor could end early or never end.
+        if has_next is not True or not isinstance(cursor, str) or not cursor or cursor in cursors:
+            raise Aborted(_INCOMPLETE, Detail.BAD_PAGER)
+        cursors.add(cursor)
+        variables["after"] = cursor
+
+
+def check_complete(commits: dict[str, Commit], head: str) -> None:
+    """Abort unless the fetched history is exactly what the head reaches: no gaps, no extras."""
+    reached: set[str] = set()
+    pending = [head]
+    while pending:
+        sha = pending.pop()
+        if sha in reached:
+            continue
+        if sha not in commits:
+            raise Aborted(
+                _INCOMPLETE, Detail.HEAD_MISSING if sha == head else Detail.PARENT_MISSING
+            )
+        reached.add(sha)
+        pending.extend(commits[sha].parents)
+    if reached != commits.keys():
+        raise Aborted(_INCOMPLETE, Detail.UNREACHABLE_COMMIT)
 
 
 def check_corpus_commit(gh: GitHub) -> str:
@@ -97,6 +127,7 @@ def check_corpus_commit(gh: GitHub) -> str:
     head = fetch_head(gh)
     print(f"default branch head:  {head}")
     commits = fetch_history(gh, head)
+    check_complete(commits, head)
     first_parent = first_parent_reading(commits, head)
     print(f"first-parent reading: {first_parent}")
     by_date = date_reading(commits)

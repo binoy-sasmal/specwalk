@@ -73,7 +73,11 @@ def setup_fake(
 ) -> FakeGitHub:
     """Serves every query setup makes, healthy unless an argument says otherwise."""
     nodes = [
-        {"oid": sha, "committedDate": date, "parents": {"nodes": [{"oid": p} for p in parents]}}
+        {
+            "oid": sha,
+            "committedDate": date,
+            "parents": {"totalCount": len(parents), "nodes": [{"oid": p} for p in parents]},
+        }
         for sha, (date, parents) in commits.items()
     ]
 
@@ -337,15 +341,38 @@ def test_setup_shows_the_head_before_paging_the_history(tmp_path, capsys):
     assert HEAD in capsys.readouterr().out
 
 
-def test_setup_aborts_when_the_walk_leaves_the_fetched_history(tmp_path):
-    gh = history_fake(HEAD, {HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA])})
-
+@pytest.mark.parametrize(
+    ("head", "commits", "detail"),
+    [
+        (HEAD, {PINNED_SHA: ("2026-05-31T00:00:00Z", [])}, "head_missing"),
+        (HEAD, {HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA])}, "parent_missing"),
+        # The audit's probe (F03): only the pinned commit, naming a parent that is absent.
+        # Both readings would give the pinned SHA without looking past it.
+        (PINNED_SHA, {PINNED_SHA: ("2026-05-31T00:00:00Z", [OTHER])}, "parent_missing"),
+        (  # a later-dated commit the head can't reach: a bad fetch, not a disagreement
+            HEAD,
+            {
+                HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA]),
+                PINNED_SHA: ("2026-05-30T00:00:00Z", []),
+                OTHER: ("2026-05-31T00:00:00Z", []),
+            },
+            "unreachable_commit",
+        ),
+    ],
+    ids=["head-missing", "walk-leaves-history", "audit-probe-pinned-only", "unreachable-commit"],
+)
+def test_setup_aborts_before_either_reading_when_the_history_is_incomplete(
+    tmp_path, capsys, head, commits, detail
+):
     with pytest.raises(Aborted):
-        run_setup(gh, tmp_path)
+        run_setup(history_fake(head, commits), tmp_path)
 
-    assert (entries(tmp_path)[-1]["outcome"], entries(tmp_path)[-1]["reason"]) == (
+    assert "reading" not in capsys.readouterr().out
+    outcome = entries(tmp_path)[-1]
+    assert (outcome["outcome"], outcome["reason"], outcome["detail"]) == (
         "aborted",
         "corpus_history_incomplete",
+        detail,
     )
     assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
 
