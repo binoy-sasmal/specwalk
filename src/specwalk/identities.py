@@ -41,7 +41,9 @@ def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
     return repository["id"], matches[0]
 
 
-_HEADING = re.compile(r"#{1,3} ")
+# CommonMark: up to 3 spaces of indent; 4 or more makes a code block.
+_HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]|$)")
+_BREAK = re.compile(r" {0,3}[-=_*]{3,}\s*")  # setext underline or thematic break
 _LIST_ITEM = re.compile(r"\s*([-*+]|\d+[.)])(\s|$)")
 _MEMBER = re.compile(r"- \[@([A-Za-z0-9-]+)\]\(https://github\.com/([A-Za-z0-9-]+)\)")
 
@@ -74,13 +76,18 @@ def resolve_roster(gh: GitHub, logins: list[str]) -> dict[str, int]:
 def parse_roster(markdown: str) -> list[str]:
     """Logins listed under the one `### Maintainers` heading, in order, without repeats."""
     lines = markdown.splitlines()
-    starts = [i for i, line in enumerate(lines) if line.rstrip() == ROSTER_HEADING]
+    starts = [
+        i for i, line in enumerate(lines) if _HEADING.match(line) and line.strip() == ROSTER_HEADING
+    ]
     if len(starts) != 1:
         raise Refused(Reason.ROSTER_NOT_FOUND)
     logins: list[str] = []
     for line in lines[starts[0] + 1 :]:
-        if _HEADING.match(line):
+        heading = _HEADING.match(line)
+        if heading and len(heading[1]) <= 3:
             break
+        if heading or _BREAK.fullmatch(line):  # a sub-section or break we can't place
+            raise Refused(Reason.ROSTER_UNPARSEABLE)
         if not _LIST_ITEM.match(line):
             continue
         member = _MEMBER.fullmatch(line.rstrip())

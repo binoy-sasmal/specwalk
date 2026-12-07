@@ -171,9 +171,31 @@ def test_roster_accepts_trailing_whitespace_and_a_display_login_in_another_case(
     assert parse_roster(text) == ["a", "beta"]
 
 
-def test_roster_section_ends_at_a_higher_level_heading():
-    text = "### Maintainers\n\n- [@a](https://github.com/a)\n\n## Next\n\n- [@b](https://github.com/b)\n"
+@pytest.mark.parametrize(
+    "heading",
+    ["## Next", "### Other", "  ### Other", "   ## Next", "#", "###\tOther"],
+    ids=["level-2", "level-3", "indented-2", "indented-3", "bare", "tab"],
+)
+def test_roster_section_ends_at_a_heading_of_level_1_to_3(heading):
+    text = f"### Maintainers\n\n- [@a](https://github.com/a)\n\n{heading}\n\n- [@b](https://github.com/b)\n"
     assert parse_roster(text) == ["a"]
+
+
+def test_roster_line_indented_4_spaces_is_not_a_heading():
+    text = "### Maintainers\n\n- [@a](https://github.com/a)\n    ### code\n- [@b](https://github.com/b)\n"
+    assert parse_roster(text) == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["#### Sub", "  ###### Sub", "---", "  ===", "___", "***", "-----", "Other\n---"],
+    ids=["level-4", "level-6-indented", "dashes", "equals", "underscores", "stars", "long", "setext"],
+)
+def test_roster_refuses_a_sub_heading_or_break_line_inside_the_section(line):
+    text = f"### Maintainers\n\n- [@a](https://github.com/a)\n{line}\n- [@b](https://github.com/b)\n"
+    with pytest.raises(Refused) as info:
+        parse_roster(text)
+    assert info.value.reason == Reason.ROSTER_UNPARSEABLE
 
 
 @pytest.mark.parametrize(
@@ -182,8 +204,9 @@ def test_roster_section_ends_at_a_higher_level_heading():
         "# About\n\n### Maintainers for features\n\n- [@a](https://github.com/a)\n",
         "### Maintainers\n\nNobody yet.\n\n### Other\n\n- [@a](https://github.com/a)\n",
         "### Maintainers\n\n- [@a](https://github.com/a)\n\n### Maintainers\n\n- [@b](https://github.com/b)\n",
+        "### Maintainers\n\n- [@a](https://github.com/a)\n\n  ### Maintainers  \n\n- [@b](https://github.com/b)\n",
     ],
-    ids=["section-missing", "section-empty", "two-sections"],
+    ids=["section-missing", "section-empty", "two-sections", "indented-second-section"],
 )
 def test_roster_refuses_without_exactly_one_non_empty_maintainers_section(text):
     with pytest.raises(Refused) as info:
