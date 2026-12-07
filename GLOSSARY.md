@@ -224,3 +224,12 @@ _Avoid_: Failed (as an outcome name)
 **Error record**:
 The file the command line writes to the gitignored `data/raw/errors/` when a run aborts. It holds only exception type names, a failed GitHub call's category and error types, and frames as `module:function:line`. It never holds an exception message, source text or local values (ADR 0019).
 _Avoid_: Traceback, crash log
+
+## Testing
+
+**Pinned GraphQL schema**:
+The copy of GitHub's public GraphQL schema in `tests/fixtures/`, fixed by its SHA-256. Tests validate every query Specwalk sends against it, offline. Updating it is a deliberate edit (ADR 0023).
+
+**Metadata-only query**:
+A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, counts, pager fields and similar) and no text field: no title, body, commit message, blob text, author or committer. Every query is metadata only unless the tests exempt it by name, with a reason (ADR 0023).
+_Avoid_: Safe query
