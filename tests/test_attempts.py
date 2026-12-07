@@ -92,6 +92,20 @@ def test_aborted_run_records_which_check_failed(tmp_path):
     assert (outcome["reason"], outcome["detail"]) == ("corpus_history_incomplete", "bad_pager")
 
 
+def test_refused_run_records_which_check_failed(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(Refused):
+        with attempt(log, clock, "setup"):
+            raise Refused(Reason.TIMESTAMP_HISTORY_MISMATCH, Detail.MISSING_ROW)
+
+    outcome = read_entries(log)[-1]
+    assert (outcome["outcome"], outcome["reason"], outcome["detail"]) == (
+        "refused",
+        "timestamp_history_mismatch",
+        "missing_row",
+    )
+
+
 def test_detail_comes_from_a_closed_set():
     assert {d.value for d in Detail} == {
         "head_missing",
@@ -103,9 +117,20 @@ def test_detail_comes_from_a_closed_set():
         "bad_has_next_page",
         "bad_cursor",
         "connection_changed",
+        "missing_row",
+        "extra_row",
+        "digest_mismatch",
+        "commit_outside_run",
+        "out_of_order",
+        "shallow_repository",
+        "stage_a_not_on_first_parent",
+        "prereg_missing",
+        "partial_clone",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(ValueError):
+        Refused(Reason.TIMESTAMP_HISTORY_MISMATCH, SENTINEL)  # pyright: ignore[reportArgumentType]
 
 
 def test_earlier_entries_stay_byte_identical(tmp_path):

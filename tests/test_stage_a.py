@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import pytest
 
 from specwalk import cli
-from specwalk.attempts import Aborted, Reason, Refused
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub, TransportError, TransportTimeout
 from specwalk.protocol_timestamps import STAGE_A_COMMIT
@@ -44,21 +44,25 @@ def clean():
     return SPECWALK_COMMIT
 
 
-def timestamp_comment(commit, prereg, created, run_id):
+def timestamp_comment(commit, prereg, runner_time, created, run_id):
     body = (
         "**Protocol timestamp**\n\n"
         f"- Commit: `{commit}`\n"
         f"- Workflow run: {RUNS}{run_id}\n"
-        f"- Run started (UTC): {created}\n\n"
+        f"- Run started (UTC): {runner_time}\n\n"
         f"```\n{prereg}  docs/pre-registration.md\n{'c' * 64}  docs/plan.md\n```"
     )
     return {"author": {"login": "github-actions"}, "createdAt": created, "body": body}
 
 
 GOOD_COMMENTS = [
-    timestamp_comment(STAGE_A_COMMIT, PREREG_A, "2026-12-05T16:59:54Z", 111),
-    timestamp_comment(CLARIFICATION_COMMIT, PREREG_B, "2026-12-05T18:44:21Z", 222),
-    timestamp_comment(OTHER, PREREG_B, "2026-12-05T18:44:47Z", 333),
+    timestamp_comment(
+        STAGE_A_COMMIT, PREREG_A, "2026-12-05T16:59:54Z", "2026-12-05T17:00:01Z", 111
+    ),
+    timestamp_comment(
+        CLARIFICATION_COMMIT, PREREG_B, "2026-12-05T18:44:21Z", "2026-12-05T18:44:30Z", 222
+    ),
+    timestamp_comment(OTHER, PREREG_B, "2026-12-05T18:44:47Z", "2026-12-05T18:44:55Z", 333),
 ]
 
 
@@ -108,7 +112,7 @@ def setup_fake(
             return {"data": {"repositoryOwner": owner}}
         if "issue(" in query:
             page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": comments}
-            return {"data": {"repository": {"issue": {"comments": page}}}}
+            return {"data": {"repository": {"issue": {"id": "I_1", "comments": page}}}}
         raise AssertionError("unexpected query")
 
     return FakeGitHub(respond, version="2.99.0")
@@ -118,8 +122,21 @@ def history_fake(head: str, commits: dict[str, tuple[str, list[str]]]) -> FakeGi
     return setup_fake(head, commits)
 
 
-def run_setup(gh, manifests):
-    return setup(gh, clock, manifests, code_state=clean)
+# Local first-parent history matching GOOD_COMMENTS: OTHER only changed plan.md.
+GOOD_PREREG_HISTORY = [
+    (STAGE_A_COMMIT, PREREG_A),
+    (CLARIFICATION_COMMIT, PREREG_B),
+    (OTHER, PREREG_B),
+]
+
+
+def good_history(commit):
+    assert commit == SPECWALK_COMMIT  # checked against the commit the manifests record
+    return GOOD_PREREG_HISTORY
+
+
+def run_setup(gh, manifests, history=good_history):
+    return setup(gh, clock, manifests, code_state=clean, history=history)
 
 
 def entries(manifests):
@@ -179,16 +196,17 @@ def test_setup_writes_the_stage_a_summary_from_issue_1(tmp_path):
     assert run_setup(setup_fake(), tmp_path) == 0
 
     lines = (tmp_path / "stage-a.md").read_text(encoding="utf-8").splitlines()
+    assert (
+        "| Commit | Workflow run | Runner time at hash step (UTC) | Comment created (UTC) "
+        "| `docs/pre-registration.md` SHA-256 |"
+    ) in lines
     rows = [line for line in lines if line.startswith("| `")]
-    assert len(rows) == 2  # the third comment repeats the second's pre-registration hash
-    expected = [
-        (STAGE_A_COMMIT, f"{RUNS}111", "2026-12-05T16:59:54Z", PREREG_A, "stage A"),
-        (CLARIFICATION_COMMIT, f"{RUNS}222", "2026-12-05T18:44:21Z", PREREG_B, ""),
+    assert rows == [  # the third comment repeats the second's pre-registration hash
+        f"| `{STAGE_A_COMMIT}` (stage A) | {RUNS}111 | 2026-12-05T16:59:54Z "
+        f"| 2026-12-05T17:00:01Z | `{PREREG_A}` |",
+        f"| `{CLARIFICATION_COMMIT}` | {RUNS}222 | 2026-12-05T18:44:21Z "
+        f"| 2026-12-05T18:44:30Z | `{PREREG_B}` |",
     ]
-    for row, values in zip(rows, expected, strict=True):
-        for value in values:
-            assert value in row
-    assert "stage A" not in rows[1]
 
 
 def test_every_manifest_carries_the_shared_fields(tmp_path):
@@ -238,6 +256,52 @@ def test_setup_stops_with_nothing_written(tmp_path, fake, code):
     assert (entries(tmp_path)[-1]["outcome"], entries(tmp_path)[-1]["reason"]) == (
         "refused",
         code,
+    )
+
+
+def test_setup_refuses_rows_that_disagree_with_local_history_with_nothing_written(tmp_path):
+    def history(commit):  # a later pre-registration change no comment covers
+        return [*GOOD_PREREG_HISTORY, ("7" * 40, "e" * 64)]
+
+    with pytest.raises(Refused):
+        run_setup(setup_fake(), tmp_path, history)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    outcome = entries(tmp_path)[-1]
+    assert (outcome["outcome"], outcome["reason"], outcome["detail"]) == (
+        "refused",
+        "timestamp_history_mismatch",
+        "missing_row",
+    )
+
+
+def test_setup_refuses_a_lying_plan_only_comment_the_summary_would_drop(tmp_path):
+    lying = timestamp_comment("9" * 40, PREREG_B, "2026-12-05T19:00:00Z", "2026-12-05T19:00:05Z", 4)
+
+    with pytest.raises(Refused):
+        run_setup(setup_fake(comments=[*GOOD_COMMENTS, lying]), tmp_path)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    outcome = entries(tmp_path)[-1]
+    assert (outcome["reason"], outcome["detail"]) == (
+        "timestamp_history_mismatch",
+        "commit_outside_run",
+    )
+
+
+def test_setup_aborts_on_incomplete_local_history_with_nothing_written(tmp_path):
+    def history(commit):
+        raise Aborted(Reason.LOCAL_HISTORY_INCOMPLETE, Detail.SHALLOW_REPOSITORY)
+
+    with pytest.raises(Aborted):
+        run_setup(setup_fake(), tmp_path, history)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    outcome = entries(tmp_path)[-1]
+    assert (outcome["outcome"], outcome["reason"], outcome["detail"]) == (
+        "aborted",
+        "local_history_incomplete",
+        "shallow_repository",
     )
 
 

@@ -34,6 +34,8 @@ class Reason(StrEnum):
     ROSTER_UNRESOLVED = "roster_unresolved"
     TIMESTAMP_MISSING = "timestamp_missing"
     TIMESTAMP_NOT_FIRST = "timestamp_not_first"
+    TIMESTAMP_HISTORY_MISMATCH = "timestamp_history_mismatch"
+    LOCAL_HISTORY_INCOMPLETE = "local_history_incomplete"
     TRANSPORT_ERROR = "transport_error"
     TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"
@@ -41,7 +43,7 @@ class Reason(StrEnum):
 
 
 class Detail(StrEnum):
-    """Which check failed, for an abort whose reason alone doesn't say (ADR-0016, ADR-0017)."""
+    """Which check failed, when the reason alone doesn't say (ADR-0016, ADR-0017, ADR-0018)."""
 
     # shortcut: which reason a detail belongs to is only grouped here, not checked, until #27.
 
@@ -56,13 +58,25 @@ class Detail(StrEnum):
     BAD_HAS_NEXT_PAGE = "bad_has_next_page"
     BAD_CURSOR = "bad_cursor"
     CONNECTION_CHANGED = "connection_changed"
+    # timestamp_history_mismatch (a refusal)
+    MISSING_ROW = "missing_row"
+    EXTRA_ROW = "extra_row"
+    DIGEST_MISMATCH = "digest_mismatch"
+    COMMIT_OUTSIDE_RUN = "commit_outside_run"
+    OUT_OF_ORDER = "out_of_order"
+    # local_history_incomplete
+    SHALLOW_REPOSITORY = "shallow_repository"
+    STAGE_A_NOT_ON_FIRST_PARENT = "stage_a_not_on_first_parent"
+    PREREG_MISSING = "prereg_missing"
+    PARTIAL_CLONE = "partial_clone"
 
 
 class Refused(Exception):
     """A deliberate refusal; the reason is a fixed code."""
 
-    def __init__(self, reason: Reason):
+    def __init__(self, reason: Reason, detail: Detail | None = None):
         self.reason = Reason(reason)
+        self.detail = None if detail is None else Detail(detail)
         super().__init__(self.reason.value)
 
 
@@ -138,7 +152,7 @@ def attempt(
                 raise ValueError("attempt log counts must be integers")
         outcome, reason = "completed", None
     except Refused as refusal:
-        outcome, reason = "refused", refusal.reason
+        outcome, reason, detail = "refused", refusal.reason, refusal.detail
         raise
     except BaseException as error:
         reason = reason_for(error)
