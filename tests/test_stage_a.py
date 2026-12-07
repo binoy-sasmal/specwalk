@@ -342,12 +342,13 @@ def test_setup_shows_the_head_before_paging_the_history(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    ("head", "commits"),
+    ("head", "commits", "detail"),
     [
-        (HEAD, {HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA])}),
+        (HEAD, {PINNED_SHA: ("2026-05-31T00:00:00Z", [])}, "head_missing"),
+        (HEAD, {HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA])}, "parent_missing"),
         # The audit's probe (F03): only the pinned commit, naming a parent that is absent.
         # Both readings would give the pinned SHA without looking past it.
-        (PINNED_SHA, {PINNED_SHA: ("2026-05-31T00:00:00Z", [OTHER])}),
+        (PINNED_SHA, {PINNED_SHA: ("2026-05-31T00:00:00Z", [OTHER])}, "parent_missing"),
         (  # a later-dated commit the head can't reach: a bad fetch, not a disagreement
             HEAD,
             {
@@ -355,20 +356,23 @@ def test_setup_shows_the_head_before_paging_the_history(tmp_path, capsys):
                 PINNED_SHA: ("2026-05-30T00:00:00Z", []),
                 OTHER: ("2026-05-31T00:00:00Z", []),
             },
+            "unreachable_commit",
         ),
     ],
-    ids=["walk-leaves-history", "audit-probe-pinned-only", "unreachable-commit"],
+    ids=["head-missing", "walk-leaves-history", "audit-probe-pinned-only", "unreachable-commit"],
 )
 def test_setup_aborts_before_either_reading_when_the_history_is_incomplete(
-    tmp_path, capsys, head, commits
+    tmp_path, capsys, head, commits, detail
 ):
     with pytest.raises(Aborted):
         run_setup(history_fake(head, commits), tmp_path)
 
     assert "reading" not in capsys.readouterr().out
-    assert (entries(tmp_path)[-1]["outcome"], entries(tmp_path)[-1]["reason"]) == (
+    outcome = entries(tmp_path)[-1]
+    assert (outcome["outcome"], outcome["reason"], outcome["detail"]) == (
         "aborted",
         "corpus_history_incomplete",
+        detail,
     )
     assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
 

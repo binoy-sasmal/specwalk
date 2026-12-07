@@ -3,10 +3,11 @@
 from datetime import UTC, datetime
 from typing import NamedTuple
 
-from specwalk.attempts import Aborted, Reason, Refused
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.github import GitHub
 
 OWNER, NAME = "renovatebot", "renovate"
+_INCOMPLETE = Reason.CORPUS_HISTORY_INCOMPLETE
 CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)
 PINNED_SHA = "6f9411c7d48238544861baca9b6b484d73899b39"
 
@@ -48,7 +49,7 @@ def first_parent_reading(commits: dict[str, Commit], head: str) -> str:
         if not commit.parents:
             raise Refused(Reason.CORPUS_COMMIT_NOT_FOUND)
         sha = commit.parents[0]
-    raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+    raise Aborted(_INCOMPLETE, Detail.HEAD_MISSING if sha == head else Detail.PARENT_MISSING)
 
 
 def date_reading(commits: dict[str, Commit]) -> str:
@@ -88,16 +89,16 @@ def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
             parents = tuple(p["oid"] for p in node["parents"]["nodes"])
             total = node["parents"]["totalCount"]
             if type(total) is not int or total != len(parents):  # truncated or unreadable
-                raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+                raise Aborted(_INCOMPLETE, Detail.PARENTS_TRUNCATED)
             commit = Commit(_committer_date(node["committedDate"]), parents)
             if commits.setdefault(node["oid"], commit) != commit:
-                raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+                raise Aborted(_INCOMPLETE, Detail.DUPLICATE_CONFLICT)
         has_next, cursor = history["pageInfo"]["hasNextPage"], history["pageInfo"]["endCursor"]
         if has_next is False:
             return commits
         # A null flag or a missing, empty or reused cursor could end early or never end.
         if has_next is not True or not isinstance(cursor, str) or not cursor or cursor in cursors:
-            raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+            raise Aborted(_INCOMPLETE, Detail.BAD_PAGER)
         cursors.add(cursor)
         variables["after"] = cursor
 
@@ -111,11 +112,13 @@ def check_complete(commits: dict[str, Commit], head: str) -> None:
         if sha in reached:
             continue
         if sha not in commits:
-            raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+            raise Aborted(
+                _INCOMPLETE, Detail.HEAD_MISSING if sha == head else Detail.PARENT_MISSING
+            )
         reached.add(sha)
         pending.extend(commits[sha].parents)
     if reached != commits.keys():
-        raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+        raise Aborted(_INCOMPLETE, Detail.UNREACHABLE_COMMIT)
 
 
 def check_corpus_commit(gh: GitHub) -> str:

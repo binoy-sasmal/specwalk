@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from specwalk.attempts import Aborted, Reason, Refused, attempt
+from specwalk.attempts import Aborted, Detail, Reason, Refused, attempt
 from specwalk.github import TransportError, TransportTimeout
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -38,6 +38,7 @@ def test_completed_run_adds_start_and_outcome(tmp_path):
         "at": "2026-01-02T03:04:05Z",
         "outcome": "completed",
         "reason": None,
+        "detail": None,
         "counts": {"slices": 6},
     }
 
@@ -77,7 +78,31 @@ def test_aborted_run_records_fixed_reason_without_error_text(tmp_path, error, re
     entries = read_entries(log)
     assert [e["event"] for e in entries] == ["start", "outcome"]
     assert (entries[1]["outcome"], entries[1]["reason"]) == ("aborted", reason)
+    assert entries[1]["detail"] is None
     assert SENTINEL not in log.read_text(encoding="utf-8")
+
+
+def test_aborted_run_records_which_check_failed(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(Aborted):
+        with attempt(log, clock, "setup"):
+            raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, Detail.BAD_PAGER)
+
+    outcome = read_entries(log)[-1]
+    assert (outcome["reason"], outcome["detail"]) == ("corpus_history_incomplete", "bad_pager")
+
+
+def test_detail_comes_from_a_closed_set():
+    assert {d.value for d in Detail} == {
+        "head_missing",
+        "parent_missing",
+        "parents_truncated",
+        "duplicate_conflict",
+        "unreachable_commit",
+        "bad_pager",
+    }
+    with pytest.raises(ValueError):
+        Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
 
 
 def test_earlier_entries_stay_byte_identical(tmp_path):

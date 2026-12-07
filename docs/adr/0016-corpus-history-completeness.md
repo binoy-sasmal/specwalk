@@ -19,11 +19,11 @@ This extends ADR 0012 and does not replace it.
 - **Strict paging.** `hasNextPage` must be `true` or `false`. When it is `true`, `endCursor` must be a non-empty string that no earlier page used. Anything else aborts. A null flag can't end the fetch early, and a stuck or cycling cursor can't keep it running forever.
 - **Closure before either reading.** Before either reading is computed, the head and every parent named by any fetched commit must be in the fetched history.
 - **Reachability before either reading.** Every fetched commit must also be reachable from the head. Otherwise an extra commit from a bad fetch could change the date reading and show up as a refusal, not an abort.
-- **Outcome.** Every one of these failures aborts with `corpus_history_incomplete`. As in ADR 0012, a fetch that does not cover the history is a failure and not a rule firing. Binoy chose this over a refusal on 2026-12-07.
+- **Outcome.** Every one of these failures aborts with `corpus_history_incomplete`. As in ADR 0012, a fetch that does not cover the history is a failure and not a rule firing. Binoy chose this over a refusal on 2026-12-07. The attempt log's outcome entry records which check failed in a `detail` field, from a closed set: `head_missing`, `parent_missing`, `parents_truncated`, `duplicate_conflict`, `unreachable_commit`, `bad_pager`. It holds no other text, and it is null for every other outcome.
 
 ## Consequences
 
 - The audit's probe now aborts, and a regression test keeps it that way.
 - The first-parent walk keeps its own abort for a missing SHA. Through setup, the closure check now fires first.
-- A real repository is unaffected unless GitHub returns an inconsistent page. Then setup stops and the owner decides.
-- The pagers in `identities.py` and `protocol_timestamps.py` still have the old paging checks. They are outside issue #24; the audit notes the category pager is covered by the roster-parser issue.
+- A real repository is unaffected unless GitHub returns an inconsistent page. Then setup aborts with `corpus_history_incomplete`; the owner decides whether to rerun.
+- The pagers in `identities.py` and `protocol_timestamps.py` still have the old paging checks. They are outside issue #24. The follow-ups are #25 (a shared strict pager, used first for the category pager) and #26 (the issue #1 comments pager).

@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from specwalk.attempts import Aborted, Reason, Refused
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import (
     PINNED_SHA,
     Commit,
@@ -78,7 +78,10 @@ def test_first_parent_walk_aborts_on_a_commit_missing_from_the_history():
     commits = history(h=("2026-06-02T00:00:00Z", ["gone"]))
     with pytest.raises(Aborted) as info:
         first_parent_reading(commits, "h")
-    assert info.value.reason == Reason.CORPUS_HISTORY_INCOMPLETE
+    assert (info.value.reason, info.value.detail) == (
+        Reason.CORPUS_HISTORY_INCOMPLETE,
+        Detail.PARENT_MISSING,
+    )
 
 
 def test_first_parent_walk_refuses_when_the_root_is_after_the_cutoff():
@@ -109,19 +112,27 @@ def test_complete_history_passes():
 
 
 @pytest.mark.parametrize(
-    ("commits", "head"),
+    ("commits", "head", "detail"),
     [
-        (SIDE_BRANCH, "absent-head"),
-        (history(h=("2026-05-31T00:00:00Z", ["gone"])), "h"),  # a pre-cutoff head
-        (history(a=("2026-05-01T00:00:00Z", []), m=("2026-06-02T00:00:00Z", ["a", "gone"])), "m"),
-        ({**SIDE_BRANCH, **history(x=("2026-05-30T00:00:00Z", ["a"]))}, "m"),
+        (SIDE_BRANCH, "absent-head", Detail.HEAD_MISSING),
+        (history(h=("2026-05-31T00:00:00Z", ["gone"])), "h", Detail.PARENT_MISSING),
+        (
+            history(a=("2026-05-01T00:00:00Z", []), m=("2026-06-02T00:00:00Z", ["a", "gone"])),
+            "m",
+            Detail.PARENT_MISSING,
+        ),
+        (
+            {**SIDE_BRANCH, **history(x=("2026-05-30T00:00:00Z", ["a"]))},
+            "m",
+            Detail.UNREACHABLE_COMMIT,
+        ),
     ],
     ids=["head-absent", "first-parent-absent", "second-parent-absent", "unreachable-commit"],
 )
-def test_incomplete_history_aborts(commits, head):
+def test_incomplete_history_aborts(commits, head, detail):
     with pytest.raises(Aborted) as info:
         check_complete(commits, head)
-    assert info.value.reason == Reason.CORPUS_HISTORY_INCOMPLETE
+    assert (info.value.reason, info.value.detail) == (Reason.CORPUS_HISTORY_INCOMPLETE, detail)
 
 
 def node(oid: str, parents: list[str], date: str = "2026-05-31T00:00:00Z") -> dict:
@@ -145,10 +156,10 @@ def pages_fake(*pages: tuple[list[dict], object, object], afters: list | None = 
     return gh
 
 
-def assert_fetch_aborts(gh: FakeGitHub) -> None:
+def assert_fetch_aborts(gh: FakeGitHub, detail: Detail) -> None:
     with pytest.raises(Aborted) as info:
         fetch_history(gh, "h")
-    assert info.value.reason == Reason.CORPUS_HISTORY_INCOMPLETE
+    assert (info.value.reason, info.value.detail) == (Reason.CORPUS_HISTORY_INCOMPLETE, detail)
 
 
 def test_fetch_history_pages_by_fresh_cursors_and_keeps_identical_duplicates():
@@ -170,7 +181,8 @@ def test_fetch_history_aborts_on_a_duplicate_with_conflicting_data():
         pages_fake(
             ([node("h", ["a"]), node("a", [])], True, "c1"),
             ([node("a", ["other"])], False, None),
-        )
+        ),
+        Detail.DUPLICATE_CONFLICT,
     )
 
 
@@ -178,22 +190,29 @@ def test_fetch_history_aborts_on_a_duplicate_with_conflicting_data():
 def test_fetch_history_aborts_on_a_truncated_or_unreadable_parent_count(total):
     truncated = node("h", ["a"])
     truncated["parents"]["totalCount"] = total
-    assert_fetch_aborts(pages_fake(([truncated, node("a", [])], False, None)))
+    assert_fetch_aborts(
+        pages_fake(([truncated, node("a", [])], False, None)), Detail.PARENTS_TRUNCATED
+    )
 
 
 @pytest.mark.parametrize("has_next", [None, 1, "true", 0])
 def test_fetch_history_aborts_unless_has_next_page_is_a_boolean(has_next):
-    assert_fetch_aborts(pages_fake(([node("h", [])], has_next, "c1"), ([], False, None)))
+    assert_fetch_aborts(
+        pages_fake(([node("h", [])], has_next, "c1"), ([], False, None)), Detail.BAD_PAGER
+    )
 
 
 @pytest.mark.parametrize("cursor", [None, "", 7])
 def test_fetch_history_aborts_on_a_missing_or_empty_next_cursor(cursor):
-    assert_fetch_aborts(pages_fake(([node("h", [])], True, cursor), ([], False, None)))
+    assert_fetch_aborts(
+        pages_fake(([node("h", [])], True, cursor), ([], False, None)), Detail.BAD_PAGER
+    )
 
 
 def test_fetch_history_aborts_on_a_repeated_cursor():
     assert_fetch_aborts(
-        pages_fake(([node("h", [])], True, "c1"), ([], True, "c1"), ([], False, None))
+        pages_fake(([node("h", [])], True, "c1"), ([], True, "c1"), ([], False, None)),
+        Detail.BAD_PAGER,
     )
 
 
@@ -204,7 +223,8 @@ def test_fetch_history_aborts_on_a_cursor_cycle():
             ([], True, "c2"),
             ([], True, "c1"),
             ([], False, None),
-        )
+        ),
+        Detail.BAD_PAGER,
     )
 
 

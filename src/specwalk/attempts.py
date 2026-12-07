@@ -39,6 +39,17 @@ class Reason(StrEnum):
     INTERRUPTED = "interrupted"
 
 
+class Detail(StrEnum):
+    """Which check failed, for an abort whose reason alone doesn't say (ADR-0016)."""
+
+    HEAD_MISSING = "head_missing"
+    PARENT_MISSING = "parent_missing"
+    PARENTS_TRUNCATED = "parents_truncated"
+    DUPLICATE_CONFLICT = "duplicate_conflict"
+    UNREACHABLE_COMMIT = "unreachable_commit"
+    BAD_PAGER = "bad_pager"
+
+
 class Refused(Exception):
     """A deliberate refusal; the reason is a fixed code."""
 
@@ -50,8 +61,9 @@ class Refused(Exception):
 class Aborted(Exception):
     """A failure a check detected (not a rule firing); the reason is a fixed code."""
 
-    def __init__(self, reason: Reason):
+    def __init__(self, reason: Reason, detail: Detail | None = None):
         self.reason = Reason(reason)
+        self.detail = None if detail is None else Detail(detail)
         super().__init__(self.reason.value)
 
 
@@ -109,7 +121,7 @@ def attempt(
             "window": window,
         },
     )
-    outcome, reason = "aborted", Reason.UNEXPECTED_ERROR
+    outcome, reason, detail = "aborted", Reason.UNEXPECTED_ERROR, None
     try:
         yield run
         for key, count in run.counts.items():
@@ -122,6 +134,7 @@ def attempt(
         raise
     except BaseException as error:
         reason = reason_for(error)
+        detail = error.detail if isinstance(error, Aborted) else None
         raise
     finally:
         _append(
@@ -132,6 +145,7 @@ def attempt(
                 "at": iso_z(clock()),
                 "outcome": outcome,
                 "reason": reason,
+                "detail": detail,
                 "counts": run.counts if outcome == "completed" else {},
             },
         )
