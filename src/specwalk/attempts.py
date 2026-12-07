@@ -68,6 +68,7 @@ class Detail(StrEnum):
     SHALLOW_REPOSITORY = "shallow_repository"
     STAGE_A_NOT_ON_FIRST_PARENT = "stage_a_not_on_first_parent"
     PREREG_MISSING = "prereg_missing"
+    PARTIAL_CLONE = "partial_clone"
 
 
 class Refused(Exception):

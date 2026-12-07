@@ -126,3 +126,13 @@ def test_prereg_history_aborts_when_a_later_commit_lacks_the_file(history):
     head = commit_prereg(root, "v2\n", "restore")
 
     assert_history_aborts(head, root, stage_a, Detail.PREREG_MISSING)
+
+
+def test_prereg_history_aborts_rather_than_fetch_a_missing_blob(history, tmp_path_factory):
+    root, stage_a = history
+    head = commit_prereg(root, "v2\n", "change")
+    git(root, "config", "uploadpack.allowFilter", "true")
+    clone = tmp_path_factory.mktemp("blobless")
+    git(clone, "clone", "-q", "--filter=blob:none", "--no-checkout", root.as_uri(), ".")
+
+    assert_history_aborts(head, clone, stage_a, Detail.PARTIAL_CLONE)

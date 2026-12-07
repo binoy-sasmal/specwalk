@@ -125,6 +125,7 @@ def test_detail_comes_from_a_closed_set():
         "shallow_repository",
         "stage_a_not_on_first_parent",
         "prereg_missing",
+        "partial_clone",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
