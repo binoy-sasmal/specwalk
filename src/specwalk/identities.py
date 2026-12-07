@@ -65,7 +65,10 @@ query($login: String!) {
 
 
 def resolve_roster(gh: GitHub, logins: list[str]) -> dict[str, int]:
-    """Each login's GitHub account ID; refuses, naming them, if any is not exactly one user."""
+    """Each login's GitHub account ID; refuses, naming them, if any is not exactly one user.
+
+    Aborts, naming none, if any login fails the roster login pattern.
+    """
     # Only a login that fits the roster pattern is ever queried or printed (ADR-0020).
     if not all(type(login) is str and re.fullmatch(_LOGIN, login) for login in logins):
         raise Aborted(Reason.ROSTER_LOGIN_MALFORMED)

@@ -122,7 +122,7 @@ def check_complete(commits: dict[str, Commit], head: str) -> None:
         raise Aborted(_INCOMPLETE, Detail.UNREACHABLE_COMMIT)
 
 
-def _show(label: str, sha: object) -> None:
+def _print_commit_id(label: str, sha: object) -> None:
     """Print a commit ID only if it is one; anything else aborts without showing it (ADR-0020)."""
     if not (type(sha) is str and re.fullmatch("[0-9a-f]{40}", sha)):
         raise Aborted(Reason.COMMIT_ID_MALFORMED)
@@ -131,15 +131,15 @@ def _show(label: str, sha: object) -> None:
 
 def check_corpus_commit(gh: GitHub) -> str:
     """Recompute both readings; refuse unless both equal the pinned SHA. Prints SHAs only."""
-    _show("pinned:", PINNED_SHA)
+    _print_commit_id("pinned:", PINNED_SHA)
     head = fetch_head(gh)
-    _show("default branch head:", head)
+    _print_commit_id("default branch head:", head)
     commits = fetch_history(gh, head)
     check_complete(commits, head)
     first_parent = first_parent_reading(commits, head)
-    _show("first-parent reading:", first_parent)
+    _print_commit_id("first-parent reading:", first_parent)
     by_date = date_reading(commits)
-    _show("date reading:", by_date)
+    _print_commit_id("date reading:", by_date)
     if first_parent != by_date:
         raise Refused(Reason.CORPUS_READINGS_DISAGREE)
     if first_parent != PINNED_SHA:

@@ -443,7 +443,8 @@ def test_setup_aborts_before_either_reading_when_the_history_is_incomplete(
     assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
 
 
-WORD = "SENTINEL_33"  # one word that is neither a commit ID nor a valid login
+# One word that is neither a commit ID nor a valid login; SENTINEL's hyphens fit the pattern.
+WORD = "SENTINEL_33"
 
 
 def assert_aborted_unseen(tmp_path, capsys, exc, code):
@@ -460,7 +461,7 @@ def test_setup_aborts_on_a_malformed_head_before_printing_or_paging_it(tmp_path,
         run_setup(gh, tmp_path)
 
     assert len(gh.requests) == 1  # the head query only
-    assert_aborted_unseen(tmp_path, capsys, info.value, "commit_id_malformed")
+    assert_aborted_unseen(tmp_path, capsys, info.value, Reason.COMMIT_ID_MALFORMED)
 
 
 @pytest.mark.parametrize(
@@ -468,13 +469,13 @@ def test_setup_aborts_on_a_malformed_head_before_printing_or_paging_it(tmp_path,
     ["F" * 40, "f" * 39, "f" * 41, "f" * 40 + "\n", "g" * 40, None, 7],
     ids=["uppercase", "short", "long", "trailing-newline", "not-hex", "null", "number"],
 )
-def test_setup_accepts_only_40_lowercase_hex_as_a_commit_id(tmp_path, head):
+def test_setup_aborts_on_any_commit_id_but_40_lowercase_hex(tmp_path, head):
     gh = setup_fake(head=head)
 
     with pytest.raises(Aborted) as info:
         run_setup(gh, tmp_path)
 
-    assert (info.value.reason, len(gh.requests)) == ("commit_id_malformed", 1)
+    assert (info.value.reason, len(gh.requests)) == (Reason.COMMIT_ID_MALFORMED, 1)
 
 
 @pytest.mark.parametrize(
@@ -495,7 +496,7 @@ def test_setup_aborts_on_a_malformed_reading_before_printing_or_comparing_it(
     with pytest.raises(Aborted) as info:
         run_setup(history_fake(HEAD, commits), tmp_path)
 
-    assert_aborted_unseen(tmp_path, capsys, info.value, "commit_id_malformed")
+    assert_aborted_unseen(tmp_path, capsys, info.value, Reason.COMMIT_ID_MALFORMED)
 
 
 def test_setup_aborts_on_a_malformed_roster_login_without_showing_it(monkeypatch, tmp_path, capsys):
@@ -504,7 +505,28 @@ def test_setup_aborts_on_a_malformed_roster_login_without_showing_it(monkeypatch
     with pytest.raises(Aborted) as info:
         run_setup(setup_fake(), tmp_path)
 
-    assert_aborted_unseen(tmp_path, capsys, info.value, "roster_login_malformed")
+    assert_aborted_unseen(tmp_path, capsys, info.value, Reason.ROSTER_LOGIN_MALFORMED)
+
+
+@pytest.mark.parametrize("where", ["head", "login"])
+def test_cli_keeps_a_malformed_value_out_of_the_console_and_every_file(
+    monkeypatch, capsys, tmp_path, where
+):
+    if where == "login":
+        monkeypatch.setattr(stage_a, "parse_roster", lambda text: ["maint-a", WORD])
+    gh = setup_fake(head=WORD if where == "head" else HEAD)
+    monkeypatch.setattr(cli, "GhTransport", lambda: gh)
+    monkeypatch.setattr(cli, "setup", lambda gh: run_setup(gh, tmp_path / "manifests"))
+    monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path / "errors")
+
+    assert cli.main(["stage-a", "setup"]) == 1
+
+    captured = capsys.readouterr()
+    (record,) = (tmp_path / "errors").iterdir()
+    code = "commit_id_malformed" if where == "head" else "roster_login_malformed"
+    assert WORD not in captured.out + captured.err
+    assert captured.err.strip() == f"aborted: {code} (error record: {record.name})"
+    assert_no_sentinel(WORD, folder=tmp_path)
 
 
 @pytest.mark.parametrize(
