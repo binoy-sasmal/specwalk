@@ -6,6 +6,7 @@ from specwalk.protocol_timestamps import (
     STAGE_A_COMMIT,
     Timestamp,
     check_history,
+    counted_timestamps,
     fetch_comments,
     protocol_timestamps,
 )
@@ -208,36 +209,55 @@ def test_comments_pager_sends_each_fresh_cursor_in_order():
 
 C4 = "4" * 40
 T = "2026-12-05T10:00:00Z"
-# First-parent history from stage A: runs A (stage A, C1), B (C2, C3), A again (C4).
+# First-parent history from stage A. Protocol states: A (stage A, C1), B (C2, C3), A again (C4).
 HISTORY = [(STAGE_A_COMMIT, HASH_A), (C1, HASH_A), (C2, HASH_B), (C3, HASH_B), (C4, HASH_A)]
 
 
 @pytest.mark.parametrize(
-    "commits",
-    [(STAGE_A_COMMIT, C2, C4), (STAGE_A_COMMIT, C3, C4)],
-    ids=["rows-at-change-points", "row-at-a-later-pushed-tip"],
+    "counted",
+    [
+        [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), (C4, HASH_A)],
+        [(STAGE_A_COMMIT, HASH_A), (C3, HASH_B), (C4, HASH_A)],
+        [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), (C3, HASH_B), (C4, HASH_A)],
+        [(STAGE_A_COMMIT, HASH_A), (C1, HASH_A), (C1, HASH_A), (C2, HASH_B), (C4, HASH_A)],
+    ],
+    ids=[
+        "rows-at-change-points",
+        "row-at-a-later-pushed-tip",
+        "honest-plan-only-comment",
+        "same-commit-twice",
+    ],
 )
-def test_history_check_accepts_one_row_per_run_including_a_revert(commits):
-    hashes = (HASH_A, HASH_B, HASH_A)
-    check_history([ts(c, h, T) for c, h in zip(commits, hashes, strict=True)], HISTORY)
+def test_history_check_accepts_one_row_per_protocol_state_including_a_revert(counted):
+    check_history([ts(c, h, T) for c, h in counted], HISTORY)
 
 
 @pytest.mark.parametrize(
-    ("rows", "detail"),
+    ("counted", "detail"),
     [
         (
             [(STAGE_A_COMMIT, HASH_A), ("9" * 40, HASH_B), (C4, HASH_A)],
             Detail.COMMIT_OUTSIDE_RUN,
         ),
-        (  # outside wins over an earlier row's digest mismatch: details apply in ADR order
+        (  # outside wins over an earlier comment's digest mismatch: details apply in ADR order
             [(STAGE_A_COMMIT, HASH_A), (C2, HASH_A), ("9" * 40, HASH_A)],
             Detail.COMMIT_OUTSIDE_RUN,
         ),
         ([(STAGE_A_COMMIT, HASH_A), (C2, HASH_A), (C4, HASH_A)], Detail.DIGEST_MISMATCH),
         ([(STAGE_A_COMMIT, HASH_A), (C4, HASH_A), (C2, HASH_B)], Detail.OUT_OF_ORDER),
+        # Lying plan-only comments: each repeats the hash before it, so the change-point
+        # reduction would drop it. Every counted comment is checked first (ADR-0018).
         (
-            [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), (C3, HASH_B), (C4, HASH_A)],
-            Detail.EXTRA_ROW,
+            [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), ("9" * 40, HASH_B), (C4, HASH_A)],
+            Detail.COMMIT_OUTSIDE_RUN,
+        ),
+        (
+            [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), (C4, HASH_B), (C4, HASH_A)],
+            Detail.DIGEST_MISMATCH,
+        ),
+        (
+            [(STAGE_A_COMMIT, HASH_A), (C3, HASH_B), (C2, HASH_B), (C4, HASH_A)],
+            Detail.OUT_OF_ORDER,
         ),
         ([(STAGE_A_COMMIT, HASH_A), (C4, HASH_A)], Detail.MISSING_ROW),  # a lost comment
         ([(STAGE_A_COMMIT, HASH_A), (C2, HASH_B)], Detail.MISSING_ROW),  # head past the last row
@@ -247,12 +267,28 @@ def test_history_check_accepts_one_row_per_run_including_a_revert(commits):
         "outside-first",
         "digest",
         "order",
-        "extra",
+        "plan-only-wrong-commit",
+        "plan-only-wrong-digest",
+        "plan-only-out-of-order",
         "missing-middle",
         "missing-at-head",
     ],
 )
-def test_history_check_refuses_with_the_detail_that_applies(rows, detail):
+def test_history_check_refuses_with_the_detail_that_applies(counted, detail):
     with pytest.raises(Refused) as info:
-        check_history([ts(c, h, T) for c, h in rows], HISTORY)
+        check_history([ts(c, h, T) for c, h in counted], HISTORY)
     assert (info.value.reason, info.value.detail) == (Reason.TIMESTAMP_HISTORY_MISMATCH, detail)
+
+
+def test_counted_timestamps_are_every_bot_comment_in_creation_order():
+    comments = [
+        comment(C2, HASH_B, "2026-12-05T12:00:00Z", 3),
+        comment(C1, HASH_B, "2026-12-05T09:00:00Z", author="someone"),
+        comment(STAGE_A_COMMIT, HASH_A, "2026-12-05T10:00:00Z", 1),
+        comment(C1, HASH_A, "2026-12-05T11:00:00Z", 2),
+    ]
+    assert counted_timestamps(comments) == [
+        ts(STAGE_A_COMMIT, HASH_A, "2026-12-05T10:00:00Z", 1),
+        ts(C1, HASH_A, "2026-12-05T11:00:00Z", 2),
+        ts(C2, HASH_B, "2026-12-05T12:00:00Z", 3),
+    ]

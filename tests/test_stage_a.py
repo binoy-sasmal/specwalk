@@ -275,6 +275,20 @@ def test_setup_refuses_rows_that_disagree_with_local_history_with_nothing_writte
     )
 
 
+def test_setup_refuses_a_lying_plan_only_comment_the_summary_would_drop(tmp_path):
+    lying = timestamp_comment("9" * 40, PREREG_B, "2026-12-05T19:00:00Z", "2026-12-05T19:00:05Z", 4)
+
+    with pytest.raises(Refused):
+        run_setup(setup_fake(comments=[*GOOD_COMMENTS, lying]), tmp_path)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    outcome = entries(tmp_path)[-1]
+    assert (outcome["reason"], outcome["detail"]) == (
+        "timestamp_history_mismatch",
+        "commit_outside_run",
+    )
+
+
 def test_setup_aborts_on_incomplete_local_history_with_nothing_written(tmp_path):
     def history(commit):
         raise Aborted(Reason.LOCAL_HISTORY_INCOMPLETE, Detail.SHALLOW_REPOSITORY)

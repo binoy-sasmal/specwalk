@@ -17,6 +17,7 @@ from specwalk.paths import MANIFESTS_DIR
 from specwalk.protocol_timestamps import (
     Timestamp,
     check_history,
+    counted_timestamps,
     fetch_comments,
     protocol_timestamps,
 )
@@ -76,8 +77,9 @@ def setup(
         if not isinstance(text, str):
             raise ValueError("the roster file is a directory")
         roster = resolve_roster(gh, parse_roster(text))
-        timestamps = protocol_timestamps(fetch_comments(gh))
-        check_history(timestamps, history(specwalk_commit))
+        comments = fetch_comments(gh)
+        timestamps = protocol_timestamps(comments)
+        check_history(counted_timestamps(comments), history(specwalk_commit))
         shared = shared_fields(clock, gh, specwalk_commit, corpus_sha)
         identities = shared | {
             "repository_node_id": repository_id,

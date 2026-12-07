@@ -76,52 +76,64 @@ def _parse(body: str, created_at: str) -> Timestamp:
     return Timestamp(**values, created_at=created_at)
 
 
-def protocol_timestamps(comments: list[dict[str, Any]]) -> list[Timestamp]:
-    """The bot's timestamps at each change of the pre-registration hash, oldest first.
-
-    Refuses unless the first is the stage A commit.
-    """
+def counted_timestamps(comments: list[dict[str, Any]]) -> list[Timestamp]:
+    """Every counted comment's timestamp: the bot's, with the header, in creation order."""
     ours = [
         c
         for c in comments
         if (c.get("author") or {}).get("login") == BOT and c["body"].startswith(HEADER)
     ]
     ours.sort(key=lambda c: datetime.fromisoformat(c["createdAt"]))
-    parsed = [_parse(c["body"], c["createdAt"]) for c in ours]
-    if not any(t.commit == STAGE_A_COMMIT for t in parsed):
-        raise Refused(Reason.TIMESTAMP_MISSING)
+    return [_parse(c["body"], c["createdAt"]) for c in ours]
+
+
+def _changes(counted: list[Timestamp]) -> list[Timestamp]:
+    """The timestamps where the pre-registration hash differs from the one before."""
     kept: list[Timestamp] = []
-    for timestamp in parsed:
+    for timestamp in counted:
         if not kept or timestamp.prereg_sha256 != kept[-1].prereg_sha256:
             kept.append(timestamp)
+    return kept
+
+
+def protocol_timestamps(comments: list[dict[str, Any]]) -> list[Timestamp]:
+    """The bot's timestamps at each change of the pre-registration hash, oldest first.
+
+    Refuses unless the first is the stage A commit.
+    """
+    counted = counted_timestamps(comments)
+    if not any(t.commit == STAGE_A_COMMIT for t in counted):
+        raise Refused(Reason.TIMESTAMP_MISSING)
+    kept = _changes(counted)
     if kept[0].commit != STAGE_A_COMMIT:
         raise Refused(Reason.TIMESTAMP_NOT_FIRST)
     return kept
 
 
-def check_history(timestamps: list[Timestamp], history: list[tuple[str, str]]) -> None:
-    """Refuses unless each run of one pre-registration hash on first-parent history has exactly
-    one row, in order, for a commit in that run (ADR-0018).
+def check_history(counted: list[Timestamp], history: list[tuple[str, str]]) -> None:
+    """Refuses unless every counted timestamp agrees with first-parent history and the changes
+    give exactly one row per protocol state, in order (ADR-0018).
 
     `history` is (commit, SHA-256) for each first-parent commit from stage A, oldest first.
     """
-    run_of: dict[str, int] = {}
-    digests: list[str] = []
-    for commit, digest in history:
+    position: dict[str, int] = {}
+    state_of: dict[str, int] = {}
+    digests: list[str] = []  # one per protocol state
+    for index, (commit, digest) in enumerate(history):
         if not digests or digest != digests[-1]:
             digests.append(digest)
-        run_of[commit] = len(digests) - 1
-    if any(row.commit not in run_of for row in timestamps):
+        position[commit], state_of[commit] = index, len(digests) - 1
+    if any(t.commit not in position for t in counted):
         _mismatch(Detail.COMMIT_OUTSIDE_RUN)
-    runs = [run_of[row.commit] for row in timestamps]
-    if any(row.prereg_sha256 != digests[run] for row, run in zip(timestamps, runs, strict=True)):
+    if any(t.prereg_sha256 != digests[state_of[t.commit]] for t in counted):
         _mismatch(Detail.DIGEST_MISMATCH)
-    pairs = list(pairwise(runs))
-    if any(later < earlier for earlier, later in pairs):
+    if any(later < earlier for earlier, later in pairwise(position[t.commit] for t in counted)):
         _mismatch(Detail.OUT_OF_ORDER)
-    if any(later == earlier for earlier, later in pairs):
+    states = [state_of[row.commit] for row in _changes(counted)]
+    # A guard only: after the checks above, adjacent rows differ in hash, so never in state.
+    if any(later == earlier for earlier, later in pairwise(states)):
         _mismatch(Detail.EXTRA_ROW)
-    if runs != list(range(len(digests))):
+    if states != list(range(len(digests))):
         _mismatch(Detail.MISSING_ROW)
 
 
