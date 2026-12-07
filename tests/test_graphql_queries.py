@@ -1,0 +1,230 @@
+"""Every GraphQL query Specwalk sends, checked offline against a pinned GitHub schema (ADR-0023)."""
+
+import ast
+import hashlib
+import importlib
+import pkgutil
+from pathlib import Path
+
+import pytest
+from graphql import (
+    FieldNode,
+    GraphQLField,
+    GraphQLSchema,
+    TypeInfo,
+    TypeInfoVisitor,
+    Visitor,
+    build_schema,
+    parse,
+    validate,
+    visit,
+)
+
+import specwalk
+
+SCHEMA = Path(__file__).parent / "fixtures" / "github-schema.docs.graphql"
+SCHEMA_SOURCE = "https://docs.github.com/public/fpt/schema.docs.graphql"  # retrieved 2026-12-07
+SCHEMA_SHA256 = "2d1e72e608b866a977e522db4e6f3d2fe7950af9f4a5def843939757718a1277"
+SRC = Path(specwalk.__file__).parent
+
+
+def _queries() -> dict[str, str]:
+    """Every module-level `*_QUERY` string in the package, keyed "module._NAME_QUERY"."""
+    found = {}
+    for info in pkgutil.iter_modules(specwalk.__path__):
+        module = importlib.import_module(f"specwalk.{info.name}")
+        for name, value in vars(module).items():
+            if name.endswith("_QUERY") and isinstance(value, str):
+                found[f"{info.name}.{name}"] = value
+    return found
+
+
+QUERIES = _queries()
+HISTORY = QUERIES["corpus._HISTORY_QUERY"]
+
+
+@pytest.fixture(scope="session")
+def schema() -> GraphQLSchema:
+    # GitHub's schema breaks one newer spec rule (deprecated implementations of non-deprecated
+    # interface fields); we check queries against it, not the schema itself.
+    return build_schema(SCHEMA.read_text(encoding="utf-8"), assume_valid=True)
+
+
+def _selected(schema: GraphQLSchema, query: str) -> list[tuple[str, str, GraphQLField | None]]:
+    """(parent type, field name, field definition) for every field selected, fragments included.
+
+    The field name is the schema's, so an alias can't hide it.
+    """
+    type_info = TypeInfo(schema)
+    found = []
+
+    class Fields(Visitor):
+        def enter_field(self, node: FieldNode, *_):
+            parent = type_info.get_parent_type()
+            name = parent.name if parent else "?"
+            found.append((name, node.name.value, type_info.get_field_def()))
+
+    visit(parse(query), TypeInfoVisitor(type_info, Fields()))
+    return found
+
+
+def _unlisted(schema: GraphQLSchema, query: str) -> list[tuple[str, str]]:
+    return [(p, f) for p, f, _ in _selected(schema, query) if (p, f) not in ALLOWED]
+
+
+def _text_fields(schema: GraphQLSchema, query: str) -> list[str]:
+    """Selected fields that carry text: titles, bodies, commit messages, blob text, authors."""
+    return [
+        f
+        for _, f, _ in _selected(schema, query)
+        if f.startswith(("title", "body", "message")) or f in {"text", "author", "committer"}
+    ]
+
+
+def _deprecated(schema: GraphQLSchema, query: str) -> list[tuple[str, str]]:
+    selected = _selected(schema, query)
+    return [(p, f) for p, f, d in selected if d and d.deprecation_reason is not None]
+
+
+def _inject(query: str, selection: str) -> str:
+    """The query with `selection` added to the history's commit nodes."""
+    anchor = "nodes { oid committedDate"
+    assert query.count(anchor) == 1
+    return query.replace(anchor, f"{anchor} {selection}")
+
+
+def test_schema_copy_matches_its_pinned_sha256():
+    assert hashlib.sha256(SCHEMA.read_bytes()).hexdigest() == SCHEMA_SHA256
+
+
+KNOWN = {
+    "corpus._HEAD_QUERY",
+    "corpus._HISTORY_QUERY",
+    "corpus._OBJECT_QUERY",
+    "identities._CATEGORIES_QUERY",
+    "identities._OWNER_QUERY",
+    "protocol_timestamps._COMMENTS_QUERY",
+}
+
+
+def test_the_collector_finds_every_known_query():
+    assert KNOWN <= QUERIES.keys()
+
+
+def test_every_graphql_call_passes_a_query_constant():
+    """An inline query string would escape the collector, so every call names a constant."""
+    for path in SRC.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "graphql":
+                first = node.args[0]
+                assert isinstance(first, ast.Name) and first.id.endswith("_QUERY"), path.name
+
+
+@pytest.mark.parametrize("name", sorted(QUERIES))
+def test_every_query_validates_against_the_schema(schema, name):
+    assert validate(schema, parse(QUERIES[name])) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "error"),
+    [
+        ("committedDate", "commitedDate", "Cannot query field 'commitedDate' on type 'Commit'"),
+        ("$oid: GitObjectID!", "$oid: String!", "Variable '$oid' of type 'String!'"),
+    ],
+    ids=["misspelled-field", "wrong-variable-type"],
+)
+def test_a_broken_query_fails_validation(schema, old, new, error):
+    assert old in HISTORY
+    errors = validate(schema, parse(HISTORY.replace(old, new)))
+    assert any(error in e.message for e in errors), errors
+
+
+EXEMPT = {
+    "corpus._OBJECT_QUERY": "reads file text at the pinned commit on purpose",
+    "protocol_timestamps._COMMENTS_QUERY": "reads this repo's issue #1 comment bodies on purpose",
+}
+# Fails closed: any query not exempted, phase 1's (#12) included, must be metadata only.
+METADATA_ONLY = sorted(QUERIES.keys() - EXEMPT.keys())
+# Every (parent type, field) a metadata-only query may select; add new ones deliberately.
+ALLOWED = frozenset(
+    {
+        ("Query", "repository"),
+        ("Query", "repositoryOwner"),
+        ("PageInfo", "hasNextPage"),
+        ("PageInfo", "endCursor"),
+        # Head and history: IDs, dates and parents only (ADR-0012, ADR-0016).
+        ("Repository", "defaultBranchRef"),
+        ("Ref", "target"),
+        ("GitObject", "oid"),
+        ("Repository", "object"),
+        ("Commit", "history"),
+        ("CommitHistoryConnection", "pageInfo"),
+        ("CommitHistoryConnection", "nodes"),
+        ("Commit", "oid"),
+        ("Commit", "committedDate"),
+        ("Commit", "parents"),
+        ("CommitConnection", "totalCount"),
+        ("CommitConnection", "nodes"),
+        # Repository and category IDs (ADR-0014, ADR-0017).
+        ("Repository", "id"),
+        ("Repository", "discussionCategories"),
+        ("DiscussionCategoryConnection", "pageInfo"),
+        ("DiscussionCategoryConnection", "nodes"),
+        ("DiscussionCategory", "id"),
+        ("DiscussionCategory", "name"),
+        # Roster account IDs (ADR-0014).
+        ("RepositoryOwner", "__typename"),
+        ("User", "databaseId"),
+    }
+)
+
+
+def test_every_exemption_names_an_existing_query():
+    assert EXEMPT.keys() <= QUERIES.keys()
+
+
+def test_the_history_query_is_checked_as_metadata_only():
+    assert "corpus._HISTORY_QUERY" in METADATA_ONLY
+
+
+@pytest.mark.parametrize("name", METADATA_ONLY)
+def test_metadata_only_queries_select_only_allowed_fields(schema, name):
+    assert _unlisted(schema, QUERIES[name]) == []
+
+
+def test_an_unlisted_field_fails_the_allow_list(schema):
+    query = 'query { repository(owner: "o", name: "n") { discussion(number: 1) { upvoteCount } } }'
+    assert validate(schema, parse(query)) == []
+    assert ("Discussion", "upvoteCount") in _unlisted(schema, query)
+
+
+@pytest.mark.parametrize("name", METADATA_ONLY)
+def test_metadata_only_queries_select_no_text_field(schema, name):
+    assert _text_fields(schema, QUERIES[name]) == []
+
+
+@pytest.mark.parametrize(
+    ("inject", "field"),
+    [
+        ("message", "message"),
+        ("messageHeadline", "messageHeadline"),
+        ("author { name }", "author"),
+        ("m: messageBody", "messageBody"),
+        ("... on Commit { messageBody }", "messageBody"),
+    ],
+)
+def test_a_text_field_in_a_metadata_query_is_caught(schema, inject, field):
+    query = _inject(HISTORY, inject)
+    assert validate(schema, parse(query)) == []
+    assert field in _text_fields(schema, query)
+
+
+@pytest.mark.parametrize("name", sorted(QUERIES))
+def test_no_query_selects_a_deprecated_field(schema, name):
+    assert _deprecated(schema, QUERIES[name]) == []
+
+
+def test_a_deprecated_field_is_caught(schema):
+    query = _inject(HISTORY, "pushedDate")  # Commit.pushedDate is deprecated in the pinned schema
+    assert validate(schema, parse(query)) == []
+    assert _deprecated(schema, query) == [("Commit", "pushedDate")]
