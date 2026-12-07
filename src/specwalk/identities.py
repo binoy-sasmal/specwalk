@@ -53,9 +53,8 @@ def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
 _HEADING = re.compile(r" {0,3}(?P<hashes>#{1,6})(?:[ \t]|$)")
 _BREAK = re.compile(r" {0,3}[-=_*]{3,}\s*")  # setext underline or thematic break
 _LIST_ITEM = re.compile(r"\s*([-*+]|\d+[.)])(\s|$)")
-_MEMBER = re.compile(
-    r"- \[@(?P<display>[A-Za-z0-9-]+)\]\(https://github\.com/(?P<login>[A-Za-z0-9-]+)\)"
-)
+_LOGIN = "[A-Za-z0-9-]+"
+_MEMBER = re.compile(rf"- \[@(?P<display>{_LOGIN})\]\(https://github\.com/(?P<login>{_LOGIN})\)")
 
 
 _OWNER_QUERY = """
@@ -66,7 +65,13 @@ query($login: String!) {
 
 
 def resolve_roster(gh: GitHub, logins: list[str]) -> dict[str, int]:
-    """Each login's GitHub account ID; refuses, naming them, if any is not exactly one user."""
+    """Each login's GitHub account ID; refuses, naming them, if any is not exactly one user.
+
+    Aborts, naming none, if any login fails the roster login pattern.
+    """
+    # Only a login that fits the roster pattern is ever queried or printed (ADR-0020).
+    if not all(type(login) is str and re.fullmatch(_LOGIN, login) for login in logins):
+        raise Aborted(Reason.ROSTER_LOGIN_MALFORMED)
     # repositoryOwner returns null for an unknown login instead of a GraphQL error.
     roster: dict[str, int] = {}
     unresolved: list[str] = []

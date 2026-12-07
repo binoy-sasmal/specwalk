@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from conftest import assert_no_sentinel
 
-from specwalk import attempts, cli, paths
+from specwalk import attempts, cli, paths, stage_a
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub, TransportError, TransportTimeout
@@ -441,6 +441,92 @@ def test_setup_aborts_before_either_reading_when_the_history_is_incomplete(
         detail,
     )
     assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+
+
+# One word that is neither a commit ID nor a valid login; SENTINEL's hyphens fit the pattern.
+WORD = "SENTINEL_33"
+
+
+def assert_aborted_unseen(tmp_path, capsys, exc, code):
+    """Aborted with `code`, nothing written but the log, and WORD shown nowhere."""
+    assert (exc.reason, entries(tmp_path)[-1]["outcome"]) == (code, "aborted")
+    assert [p.name for p in tmp_path.iterdir()] == ["attempts.jsonl"]
+    assert_no_sentinel(WORD, exc=exc, capsys=capsys, folder=tmp_path)
+
+
+def test_setup_aborts_on_a_malformed_head_before_printing_or_paging_it(tmp_path, capsys):
+    gh = setup_fake(head=WORD)
+
+    with pytest.raises(Aborted) as info:
+        run_setup(gh, tmp_path)
+
+    assert len(gh.requests) == 1  # the head query only
+    assert_aborted_unseen(tmp_path, capsys, info.value, Reason.COMMIT_ID_MALFORMED)
+
+
+@pytest.mark.parametrize(
+    "head",
+    ["F" * 40, "f" * 39, "f" * 41, "f" * 40 + "\n", "g" * 40, None, 7],
+    ids=["uppercase", "short", "long", "trailing-newline", "not-hex", "null", "number"],
+)
+def test_setup_aborts_on_any_commit_id_but_40_lowercase_hex(tmp_path, head):
+    gh = setup_fake(head=head)
+
+    with pytest.raises(Aborted) as info:
+        run_setup(gh, tmp_path)
+
+    assert (info.value.reason, len(gh.requests)) == (Reason.COMMIT_ID_MALFORMED, 1)
+
+
+@pytest.mark.parametrize(
+    "commits",
+    [
+        {HEAD: ("2026-06-02T00:00:00Z", [WORD]), WORD: ("2026-05-31T00:00:00Z", [])},
+        {  # the first-parent reading is well formed; the later-dated side branch is not
+            HEAD: ("2026-06-02T00:00:00Z", [PINNED_SHA, WORD]),
+            PINNED_SHA: ("2026-05-20T00:00:00Z", []),
+            WORD: ("2026-05-31T00:00:00Z", []),
+        },
+    ],
+    ids=["first-parent-reading", "date-reading"],
+)
+def test_setup_aborts_on_a_malformed_reading_before_printing_or_comparing_it(
+    tmp_path, capsys, commits
+):
+    with pytest.raises(Aborted) as info:
+        run_setup(history_fake(HEAD, commits), tmp_path)
+
+    assert_aborted_unseen(tmp_path, capsys, info.value, Reason.COMMIT_ID_MALFORMED)
+
+
+def test_setup_aborts_on_a_malformed_roster_login_without_showing_it(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(stage_a, "parse_roster", lambda text: ["maint-a", WORD])
+
+    with pytest.raises(Aborted) as info:
+        run_setup(setup_fake(), tmp_path)
+
+    assert_aborted_unseen(tmp_path, capsys, info.value, Reason.ROSTER_LOGIN_MALFORMED)
+
+
+@pytest.mark.parametrize("where", ["head", "login"])
+def test_cli_keeps_a_malformed_value_out_of_the_console_and_every_file(
+    monkeypatch, capsys, tmp_path, where
+):
+    if where == "login":
+        monkeypatch.setattr(stage_a, "parse_roster", lambda text: ["maint-a", WORD])
+    gh = setup_fake(head=WORD if where == "head" else HEAD)
+    monkeypatch.setattr(cli, "GhTransport", lambda: gh)
+    monkeypatch.setattr(cli, "setup", lambda gh: run_setup(gh, tmp_path / "manifests"))
+    monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path / "errors")
+
+    assert cli.main(["stage-a", "setup"]) == 1
+
+    captured = capsys.readouterr()
+    (record,) = (tmp_path / "errors").iterdir()
+    code = "commit_id_malformed" if where == "head" else "roster_login_malformed"
+    assert WORD not in captured.out + captured.err
+    assert captured.err.strip() == f"aborted: {code} (error record: {record.name})"
+    assert_no_sentinel(WORD, folder=tmp_path)
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,5 @@
 import pytest
+from conftest import assert_no_sentinel
 
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.github import FakeGitHub
@@ -32,6 +33,22 @@ def test_roster_refuses_and_names_every_login_that_is_not_one_user(capsys):
     assert info.value.reason == Reason.ROSTER_UNRESOLVED
     out = capsys.readouterr().out
     assert "gone-user" in out and "an-org" in out and "alpha-one" not in out
+
+
+WORD = "SENTINEL_33"  # one word that fails the login pattern
+
+
+@pytest.mark.parametrize(
+    "bad", [WORD, "alpha-one\n", "", "a b", None], ids=["word", "newline", "empty", "space", "null"]
+)
+def test_roster_aborts_on_a_malformed_login_before_any_query(capsys, bad):
+    gh = owners_fake()
+
+    with pytest.raises(Aborted) as info:
+        resolve_roster(gh, ["alpha-one", bad, "gone-user"])
+
+    assert (info.value.reason, gh.requests) == (Reason.ROSTER_LOGIN_MALFORMED, [])
+    assert_no_sentinel(WORD, exc=info.value, capsys=capsys)
 
 
 def categories_fake(
