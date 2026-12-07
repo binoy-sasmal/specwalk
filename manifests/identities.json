@@ -1,0 +1,13 @@
+{
+  "category_node_id": "DIC_kwDOBJLedM4B6RkB",
+  "corpus_sha": "6f9411c7d48238544861baca9b6b484d73899b39",
+  "extracted_at": "2026-12-07T13:39:46Z",
+  "gh_version": "2.98.0",
+  "repository_node_id": "R_kgDOBJLedA",
+  "roster": {
+    "jamietanna": 3315059,
+    "secustor": 17493763,
+    "viceice": 1798109
+  },
+  "specwalk_commit": "6db2e70ea3e0e756d0fe625178de7ac2ad385eb3"
+}
