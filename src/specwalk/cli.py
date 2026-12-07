@@ -5,9 +5,9 @@ import sys
 import traceback
 import uuid
 
+from specwalk import paths
 from specwalk.attempts import Refused, reason_for
 from specwalk.github import GhTransport, TransportError
-from specwalk.paths import ERRORS_DIR
 from specwalk.stage_a import setup
 
 
@@ -34,10 +34,10 @@ def _error_lines(error: BaseException) -> list[str]:
 def _record_error(error: BaseException) -> str:
     """Write the error record to the gitignored errors folder; return the file name."""
     try:
-        ERRORS_DIR.mkdir(parents=True, exist_ok=True)
+        paths.ERRORS_DIR.mkdir(parents=True, exist_ok=True)
         name = f"{uuid.uuid4().hex}.txt"
         text = "".join(f"{line}\n" for line in _error_lines(error))
-        (ERRORS_DIR / name).write_text(text, encoding="utf-8")
+        (paths.ERRORS_DIR / name).write_text(text, encoding="utf-8")
     except BaseException:  # its error, even ^C, would carry the original as context: show nothing
         return "unavailable"
     return name

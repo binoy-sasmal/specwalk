@@ -14,7 +14,12 @@ ADRs 0017 and 0018 also left one check to this issue: whether each detail belong
 
 ## Decision
 
-Binoy decided each point on 2026-12-07.
+Binoy decided each point on 2026-12-07. Three points came out of the code review and he confirmed them the same day:
+- stderr is not read on exit 0;
+- `TransportError` rejects values outside its sets;
+- the record write catches everything, Ctrl-C included.
+
+He also decided after the review how next-format IDs are checked and how tests are isolated.
 
 - **Failed GitHub calls keep fixed values only.** No raw output is written anywhere. A `TransportError` carries:
   - the exit status;
@@ -30,10 +35,13 @@ Binoy decided each point on 2026-12-07.
   - for a `TransportError`, its category and GraphQL error types;
   - its frames, as `module:function:line`.
 
-  It never holds a message, source text, a file path or local values. If the record can't be written, the console prints `aborted: <reason> (error record: unavailable)` and nothing escapes to Python's default error output.
+  It never holds a message, source text, a file path or local values. If writing the record fails for any reason, including a Ctrl-C, the console prints `aborted: <reason> (error record: unavailable)` and nothing escapes to Python's default error output.
 - **GraphQL warnings.** This amends ADR 0015.
   - Only allow-listed types are printed. Today the list is `DEPRECATION`, with data keys `legacy_global_id` and `next_global_id`.
-  - A next-format ID must match `[A-Z]{1,8}_[A-Za-z0-9_-]{1,200}`.
+  - A next-format ID must have three parts: a type prefix of 1 to 8 capital letters, then `_`, then a payload.
+    - The payload must decode as strict base64url, with its padding restored.
+    - Its first byte must be 0x90 to 0x9F, a MessagePack fixarray.
+    - So `R_kgDOAAAAAA` passes, and a word shaped like `ABC_word` prints `(unreadable data)`.
   - A legacy ID must decode, as strict base64, to the form `0<digits>:TypeName<digits>`, for example `010:Repository1`.
   - A known type whose data has an unknown key, a bad value or the wrong shape prints `graphql warning: DEPRECATION (unreadable data)`.
   - An unknown type, a malformed warning or a malformed `warnings` list prints `graphql warning: unreadable`. A value that failed its check is never printed.
@@ -51,6 +59,9 @@ Binoy decided each point on 2026-12-07.
   | `local_history_incomplete` | `shallow_repository`, `stage_a_not_on_first_parent`, `prereg_missing`, `partial_clone` |
 
   No other reason takes a detail. This closes the open item that ADRs 0017 and 0018 recorded.
+- **Tests never touch the repo's data folders.**
+  - An autouse fixture points `RAW_DIR`, `ERRORS_DIR`, `MODELS_DIR` and `MANIFESTS_DIR` in `specwalk.paths` at each test's own temporary folder. Code reads `specwalk.paths` when it is called, not when it is imported, so the redirect reaches it.
+  - A session check fails the run if anything in the repo's `data/` or `manifests/` was created, changed or removed.
 
 ## Consequences
 

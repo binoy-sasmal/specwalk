@@ -75,6 +75,14 @@ def test_graphql_warning_prints_its_fixed_type_and_checked_ids(capsys):
     ]
 
 
+@pytest.mark.parametrize("next_id", ["R_kgDOAAAAAA", NEXT_ID])
+def test_next_format_ids_pass_as_messagepack_arrays(capsys, next_id):
+    warning = {"type": "DEPRECATION", "data": {"next_global_id": next_id}}
+    assert warnings_printed(capsys, {"warnings": [warning]}) == [
+        f"graphql warning: DEPRECATION next_global_id={next_id}"
+    ]
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -83,6 +91,9 @@ def test_graphql_warning_prints_its_fixed_type_and_checked_ids(capsys):
         {"legacy_global_id": "TURFNE9rUnBjMk4xYzNOcGIyNURZWFJsWjI5eWVURT0="},
         {"next_global_id": WORD},
         {"next_global_id": f"DIC_{SENTINEL} x"},
+        {"next_global_id": "ABC_word"},
+        {"next_global_id": f"ABC_{WORD}"},
+        {"next_global_id": "R_kgDOA"},
         {"next_global_id": 7},
         WORD,
     ],
@@ -92,6 +103,9 @@ def test_graphql_warning_prints_its_fixed_type_and_checked_ids(capsys):
         "legacy-bad-shape",
         "next-word",
         "next-text",
+        "next-prefixed-word",
+        "next-prefixed-sentinel",
+        "next-bad-length",
         "non-string",
         "data-not-object",
     ],

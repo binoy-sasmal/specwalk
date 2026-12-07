@@ -9,6 +9,37 @@ import pytest  # noqa: E402
 
 import specwalk.github  # noqa: E402
 import specwalk.hub  # noqa: E402
+import specwalk.paths  # noqa: E402
+from specwalk.paths import REPO_ROOT  # noqa: E402
+
+# The repo's real data folders, fixed before any test redirects specwalk.paths.
+GUARDED = [REPO_ROOT / "data", REPO_ROOT / "manifests"]
+
+
+def _snapshot():
+    return {
+        str(path): (path.stat().st_size, path.stat().st_mtime_ns) if path.is_file() else None
+        for folder in GUARDED
+        for path in ([folder, *folder.rglob("*")] if folder.exists() else [])
+    }
+
+
+@pytest.fixture(scope="session", autouse=True)
+def repo_data_untouched():
+    """Fails the run if any test created, changed or removed anything in the repo's data folders."""
+    before = _snapshot()
+    yield
+    assert _snapshot() == before, "a test touched the repo's data/ or manifests/"
+
+
+@pytest.fixture(autouse=True)
+def isolated_data_paths(monkeypatch, tmp_path):
+    """Every data folder points into the test's folder; code reads specwalk.paths at call time."""
+    root = tmp_path / "isolated"
+    monkeypatch.setattr(specwalk.paths, "RAW_DIR", root / "data" / "raw")
+    monkeypatch.setattr(specwalk.paths, "ERRORS_DIR", root / "data" / "raw" / "errors")
+    monkeypatch.setattr(specwalk.paths, "MODELS_DIR", root / "models")
+    monkeypatch.setattr(specwalk.paths, "MANIFESTS_DIR", root / "manifests")
 
 
 def _blocked(*args, **kwargs):

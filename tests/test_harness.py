@@ -6,10 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from specwalk import cli, paths
+from specwalk.attempts import Reason, Refused
 from specwalk.cli import main
-from specwalk.github import GhTransport
+from specwalk.github import FakeGitHub, GhTransport
 from specwalk.hub import HubDownloader
 from specwalk.paths import MANIFESTS_DIR, MODELS_DIR, RAW_DIR, REPO_ROOT
+from specwalk.stage_a import setup
 
 
 def test_real_gh_transport_is_blocked():
@@ -37,6 +40,32 @@ def test_data_folders_are_repo_rooted_and_gitignored_except_manifests(folder, ig
     probe = (folder / "probe.bin").relative_to(REPO_ROOT).as_posix()
     result = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", probe], check=False)
     assert result.returncode == (0 if ignored else 1)
+
+
+@pytest.mark.parametrize("name", ["RAW_DIR", "ERRORS_DIR", "MODELS_DIR", "MANIFESTS_DIR"])
+def test_data_paths_point_into_the_test_folder(tmp_path, name):
+    assert getattr(paths, name).is_relative_to(tmp_path)
+
+
+def test_a_cli_abort_writes_its_record_under_the_test_folder(monkeypatch, tmp_path, capsys):
+    def fail(*args):
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr(cli, "setup", fail)
+
+    assert cli.main(["stage-a", "setup"]) == 1
+    (record,) = paths.ERRORS_DIR.iterdir()
+    assert record.is_relative_to(tmp_path)
+
+
+def test_stage_a_setup_logs_under_the_test_folder(tmp_path):
+    def dirty():
+        raise Refused(Reason.WORKTREE_DIRTY)
+
+    with pytest.raises(Refused):
+        setup(FakeGitHub(lambda request: None), code_state=dirty)
+    assert (paths.MANIFESTS_DIR / "attempts.jsonl").is_relative_to(tmp_path)
+    assert (paths.MANIFESTS_DIR / "attempts.jsonl").is_file()
 
 
 def test_cli_help_exits_cleanly(capsys):

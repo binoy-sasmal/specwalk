@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from conftest import assert_no_sentinel
 
-from specwalk import attempts, cli
+from specwalk import attempts, cli, paths
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub, TransportError, TransportTimeout
@@ -460,7 +460,7 @@ def test_cli_reports_an_aborted_run_by_its_code_and_keeps_the_traceback_out_of_t
         raise error
 
     monkeypatch.setattr(cli, "setup", fail)
-    monkeypatch.setattr(cli, "ERRORS_DIR", tmp_path)
+    monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path)
 
     assert cli.main(["stage-a", "setup"]) == 1
 
@@ -482,7 +482,7 @@ def test_cli_error_record_keeps_a_transport_failure_category(monkeypatch, capsys
         raise TransportError(1, category="rate_limit", graphql_errors=("RATE_LIMITED", "unknown"))
 
     monkeypatch.setattr(cli, "setup", fail)
-    monkeypatch.setattr(cli, "ERRORS_DIR", tmp_path)
+    monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path)
 
     assert cli.main(["stage-a", "setup"]) == 1
 
@@ -502,7 +502,7 @@ def test_cli_prints_a_fixed_line_when_the_error_record_cannot_be_written(
     blocker = tmp_path / "errors"
     blocker.write_text("not a folder", encoding="utf-8")
     monkeypatch.setattr(cli, "setup", fail)
-    monkeypatch.setattr(cli, "ERRORS_DIR", blocker)
+    monkeypatch.setattr(paths, "ERRORS_DIR", blocker)
 
     assert cli.main(["stage-a", "setup"]) == 1
 
@@ -530,7 +530,7 @@ def test_cli_keeps_the_sentinel_out_when_the_attempt_log_write_fails(
 
     monkeypatch.setattr(attempts, "_append", append_then_fail)
     monkeypatch.setattr(cli, "setup", fail)
-    monkeypatch.setattr(cli, "ERRORS_DIR", tmp_path / "errors")
+    monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path / "errors")
 
     assert cli.main(["stage-a", "setup"]) == 1
 
@@ -555,7 +555,7 @@ def test_cli_prints_a_fixed_line_when_interrupted_while_writing_the_record(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "setup", fail)
-    monkeypatch.setattr(cli, "ERRORS_DIR", tmp_path)
+    monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path)
     monkeypatch.setattr(cli, "_error_lines", interrupt)
 
     assert cli.main(["stage-a", "setup"]) == 1

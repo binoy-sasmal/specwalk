@@ -136,12 +136,21 @@ def _parse_graphql(text: str) -> Any:
     return data
 
 
-_NEXT_ID = re.compile(r"[A-Z]{1,8}_[A-Za-z0-9_-]{1,200}")
+_NEXT_ID = re.compile(r"[A-Z]{1,8}_([A-Za-z0-9_-]{1,200})")
 _LEGACY_ID = re.compile(r"0\d+:[A-Za-z]+\d+")  # decoded legacy ID, e.g. "010:Repository1"
 
 
 def _is_next_id(value: object) -> bool:
-    return isinstance(value, str) and _NEXT_ID.fullmatch(value) is not None
+    """Type prefix, "_", then strict base64url whose first byte is a MessagePack fixarray."""
+    match = _NEXT_ID.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return False
+    payload = match[1] + "=" * (-len(match[1]) % 4)
+    try:
+        decoded = base64.b64decode(payload, altchars=b"-_", validate=True)
+    except ValueError:  # binascii.Error
+        return False
+    return 0x90 <= decoded[0] <= 0x9F
 
 
 def _is_legacy_id(value: object) -> bool:
