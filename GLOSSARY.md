@@ -176,10 +176,16 @@ The Renovate core maintainers: the accounts listed under the `### Maintainers` h
 _Avoid_: Core team, maintainers (for anyone listed under another heading)
 
 **Protocol timestamp**:
-A comment the protocol-timestamp workflow posts on issue #1 when a protocol file or manifest changes on main. It records the commit, the workflow run, the run's start time and the SHA-256 of each protocol file. GitHub sets the comment time, so the author can't backdate it.
+A comment the protocol-timestamp workflow posts on issue #1 when a protocol file or manifest changes on main. It records:
+- the commit (the pushed tip);
+- the workflow run;
+- the runner's clock in the hash step (labelled "Run started", but not GitHub's run start);
+- the SHA-256 of each protocol file.
+
+GitHub sets the comment creation time, so the author can't backdate it (ADR 0018).
 
 **Stage A summary**:
-`manifests/stage-a.md`: the protocol timestamps at each change of the pre-registration hash, starting with the stage A commit (ADR 0014).
+`manifests/stage-a.md`: the protocol timestamps at each change of the pre-registration hash, starting with the stage A commit (ADR 0014). Setup writes it only if the rows match the local first-parent history of `docs/pre-registration.md`, one row per state of the file (ADR 0018).
 
 **Specwalk commit**:
 The commit of this repository that produced a manifest. Stage A setup refuses to run if a tracked file outside `manifests/` differs from it (ADR 0014).
