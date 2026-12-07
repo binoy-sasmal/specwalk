@@ -1,10 +1,11 @@
 import pytest
 
-from specwalk.attempts import Reason, Refused
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.github import FakeGitHub
 from specwalk.protocol_timestamps import (
     STAGE_A_COMMIT,
     Timestamp,
+    check_history,
     fetch_comments,
     protocol_timestamps,
 )
@@ -29,7 +30,17 @@ def comment(commit, prereg, created, run_id=1, author="github-actions"):
 
 
 def ts(commit, prereg, created, run_id=1):
-    return Timestamp(commit, f"{RUN}{run_id}", created, prereg)
+    return Timestamp(commit, f"{RUN}{run_id}", created, prereg, created)
+
+
+def test_keeps_the_runner_time_and_the_comment_creation_time_apart():
+    stage_a = comment(STAGE_A_COMMIT, HASH_A, "2026-12-05T10:00:00Z")
+    stage_a["createdAt"] = "2026-12-05T10:00:09Z"
+    (timestamp,) = protocol_timestamps([stage_a])
+    assert (timestamp.started, timestamp.created_at) == (
+        "2026-12-05T10:00:00Z",
+        "2026-12-05T10:00:09Z",
+    )
 
 
 def test_keeps_the_stage_a_comment_and_each_change_of_the_prereg_hash():
@@ -125,6 +136,111 @@ def test_fetch_comments_pages_through_issue_1():
         index = int(request.variables["after"] or 0)
         info = {"hasNextPage": index + 1 < len(pages), "endCursor": str(index + 1)}
         comments = {"pageInfo": info, "nodes": pages[index]}
-        return {"data": {"repository": {"issue": {"comments": comments}}}}
+        return {"data": {"repository": {"issue": {"id": "I_1", "comments": comments}}}}
 
     assert fetch_comments(FakeGitHub(respond)) == [{"n": 0}, {"n": 1}, {"n": 2}]
+
+
+def raw_comments_fake(
+    *pages: tuple[object, object, object], afters: list | None = None
+) -> FakeGitHub:
+    """Serves (issue ID, hasNextPage, endCursor) pages in call order, whatever the cursor."""
+
+    def respond(request):
+        if len(gh.requests) > len(pages):
+            raise AssertionError("paged past the last page")
+        if afters is not None:  # recorded now: the variables dict is reused across calls
+            afters.append(request.variables["after"])
+        issue_id, has_next, cursor = pages[len(gh.requests) - 1]
+        comments = {"pageInfo": {"hasNextPage": has_next, "endCursor": cursor}, "nodes": []}
+        return {"data": {"repository": {"issue": {"id": issue_id, "comments": comments}}}}
+
+    gh = FakeGitHub(respond)
+    return gh
+
+
+def assert_comments_abort(gh: FakeGitHub, detail: Detail) -> None:
+    with pytest.raises(Aborted) as info:
+        fetch_comments(gh)
+    assert (info.value.reason, info.value.detail) == (Reason.PAGER_INVALID, detail)
+
+
+@pytest.mark.parametrize("has_next", [None, "true", 1], ids=["null", "string", "int"])
+def test_comments_pager_aborts_unless_has_next_page_is_a_boolean(has_next):
+    gh = raw_comments_fake(("I_1", has_next, "c1"), ("I_1", False, None))
+    assert_comments_abort(gh, Detail.BAD_HAS_NEXT_PAGE)
+
+
+@pytest.mark.parametrize("cursor", [None, "", 7], ids=["null", "empty", "not-a-string"])
+def test_comments_pager_aborts_on_a_missing_or_empty_next_cursor(cursor):
+    gh = raw_comments_fake(("I_1", True, cursor), ("I_1", False, None))
+    assert_comments_abort(gh, Detail.BAD_CURSOR)
+
+
+def test_comments_pager_aborts_on_a_repeated_cursor():
+    gh = raw_comments_fake(("I_1", True, "c1"), ("I_1", True, "c1"))
+    assert_comments_abort(gh, Detail.BAD_CURSOR)
+
+
+def test_comments_pager_aborts_on_a_cursor_cycle():
+    gh = raw_comments_fake(("I_1", True, "c1"), ("I_1", True, "c2"), ("I_1", True, "c1"))
+    assert_comments_abort(gh, Detail.BAD_CURSOR)
+
+
+def test_comments_pager_aborts_on_missing_page_info():
+    def respond(request):
+        return {"data": {"repository": {"issue": {"id": "I_1", "comments": {"nodes": []}}}}}
+
+    assert_comments_abort(FakeGitHub(respond), Detail.BAD_HAS_NEXT_PAGE)
+
+
+def test_comments_pager_aborts_if_the_issue_id_changes_between_pages():
+    gh = raw_comments_fake(("I_1", True, "c1"), ("I_other", False, None))
+    assert_comments_abort(gh, Detail.CONNECTION_CHANGED)
+
+
+def test_comments_pager_sends_each_fresh_cursor_in_order():
+    afters: list = []
+    pages = [("I_1", True, "c1"), ("I_1", True, "c2"), ("I_1", False, None)]
+    assert fetch_comments(raw_comments_fake(*pages, afters=afters)) == []
+    assert afters == [None, "c1", "c2"]
+
+
+C4 = "4" * 40
+T = "2026-12-05T10:00:00Z"
+# First-parent history from stage A: runs A (stage A, C1), B (C2, C3), A again (C4).
+HISTORY = [(STAGE_A_COMMIT, HASH_A), (C1, HASH_A), (C2, HASH_B), (C3, HASH_B), (C4, HASH_A)]
+
+
+@pytest.mark.parametrize(
+    "commits",
+    [(STAGE_A_COMMIT, C2, C4), (STAGE_A_COMMIT, C3, C4)],
+    ids=["rows-at-change-points", "row-at-a-later-pushed-tip"],
+)
+def test_history_check_accepts_one_row_per_run_including_a_revert(commits):
+    hashes = (HASH_A, HASH_B, HASH_A)
+    check_history([ts(c, h, T) for c, h in zip(commits, hashes, strict=True)], HISTORY)
+
+
+@pytest.mark.parametrize(
+    ("rows", "detail"),
+    [
+        (
+            [(STAGE_A_COMMIT, HASH_A), ("9" * 40, HASH_B), (C4, HASH_A)],
+            Detail.COMMIT_OUTSIDE_RUN,
+        ),
+        ([(STAGE_A_COMMIT, HASH_A), (C2, HASH_A), (C4, HASH_A)], Detail.DIGEST_MISMATCH),
+        ([(STAGE_A_COMMIT, HASH_A), (C4, HASH_A), (C2, HASH_B)], Detail.OUT_OF_ORDER),
+        (
+            [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), (C3, HASH_B), (C4, HASH_A)],
+            Detail.EXTRA_ROW,
+        ),
+        ([(STAGE_A_COMMIT, HASH_A), (C4, HASH_A)], Detail.MISSING_ROW),  # a lost comment
+        ([(STAGE_A_COMMIT, HASH_A), (C2, HASH_B)], Detail.MISSING_ROW),  # head past the last row
+    ],
+    ids=["outside", "digest", "order", "extra", "missing-middle", "missing-at-head"],
+)
+def test_history_check_refuses_with_the_detail_that_applies(rows, detail):
+    with pytest.raises(Refused) as info:
+        check_history([ts(c, h, T) for c, h in rows], HISTORY)
+    assert (info.value.reason, info.value.detail) == (Reason.TIMESTAMP_HISTORY_MISMATCH, detail)

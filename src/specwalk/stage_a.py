@@ -14,8 +14,13 @@ from specwalk.github import GitHub
 from specwalk.identities import fetch_repository_and_category, parse_roster, resolve_roster
 from specwalk.manifests import shared_fields, write_atomic
 from specwalk.paths import MANIFESTS_DIR
-from specwalk.protocol_timestamps import Timestamp, fetch_comments, protocol_timestamps
-from specwalk.worktree import clean_head
+from specwalk.protocol_timestamps import (
+    Timestamp,
+    check_history,
+    fetch_comments,
+    protocol_timestamps,
+)
+from specwalk.worktree import clean_head, prereg_history
 
 ROSTER_FILE = "docs/usage/about-us.md"
 
@@ -23,7 +28,7 @@ ROSTER_FILE = "docs/usage/about-us.md"
 def _summary(shared: dict, timestamps: list[Timestamp]) -> str:
     rows = [
         f"| `{t.commit}`{' (stage A)' if i == 0 else ''} | {t.run_url} | {t.started} "
-        f"| `{t.prereg_sha256}` |"
+        f"| {t.created_at} | `{t.prereg_sha256}` |"
         for i, t in enumerate(timestamps)
     ]
     return "\n".join(
@@ -42,10 +47,15 @@ def _summary(shared: dict, timestamps: list[Timestamp]) -> str:
             "",
             "The protocol-timestamp workflow's comments on issue #1, oldest first, at each change",
             "of the `docs/pre-registration.md` SHA-256. The first row is the stage A commit.",
+            "Each row matches one state of that file on first-parent history (ADR-0018).",
             "",
-            "| Commit | Workflow run | Run started (UTC) | `docs/pre-registration.md` SHA-256 |",
-            "|---|---|---|---|",
+            "| Commit | Workflow run | Runner time at hash step (UTC) | Comment created (UTC) "
+            "| `docs/pre-registration.md` SHA-256 |",
+            "|---|---|---|---|---|",
             *rows,
+            "",
+            "The runner time is the runner's clock inside the workflow's hash step; the comments",
+            'label it "Run started". The comment creation time is set by GitHub.',
             "",
         ]
     )
@@ -56,6 +66,7 @@ def setup(
     clock: Clock = utc_now,
     manifests_dir: Path = MANIFESTS_DIR,
     code_state: Callable[[], str] = clean_head,
+    history: Callable[[str], list[tuple[str, str]]] = prereg_history,
 ) -> int:
     with attempt(manifests_dir / "attempts.jsonl", clock, "stage-a-setup"):
         specwalk_commit = code_state()
@@ -66,6 +77,7 @@ def setup(
             raise ValueError("the roster file is a directory")
         roster = resolve_roster(gh, parse_roster(text))
         timestamps = protocol_timestamps(fetch_comments(gh))
+        check_history(timestamps, history(specwalk_commit))
         shared = shared_fields(clock, gh, specwalk_commit, corpus_sha)
         identities = shared | {
             "repository_node_id": repository_id,
