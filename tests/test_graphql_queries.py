@@ -27,29 +27,43 @@ SCHEMA_SHA256 = "2d1e72e608b866a977e522db4e6f3d2fe7950af9f4a5def843939757718a127
 SRC = Path(specwalk.__file__).parent
 
 
-def _module_key(path: Path) -> str:
-    """A source file's key relative to the package: "corpus", "llm.adapters.x", "__init__"."""
-    return ".".join(path.relative_to(SRC).with_suffix("").parts)
+def _module_key(path: Path, root: Path) -> str:
+    """A source file's key relative to its package: "corpus", "llm.adapters.x", "__init__"."""
+    return ".".join(path.relative_to(root).with_suffix("").parts)
 
 
-def _sources() -> list[Path]:
+def _sources(root: Path) -> list[Path]:
     """Every source file in the package, subpackages included; __main__ would run on import."""
-    return sorted(p for p in SRC.rglob("*.py") if p.name != "__main__.py")
+    return sorted(p for p in root.rglob("*.py") if p.name != "__main__.py")
 
 
-def _queries() -> dict[str, str]:
+def _queries(root: Path, package: str) -> dict[str, str]:
     """Every module-level `*_QUERY` string in the package, keyed "module._NAME_QUERY"."""
     found = {}
-    for path in _sources():
-        parts = path.relative_to(SRC).with_suffix("").parts
-        dotted = ".".join(("specwalk", *(parts[:-1] if parts[-1] == "__init__" else parts)))
+    for path in _sources(root):
+        parts = path.relative_to(root).with_suffix("").parts
+        dotted = ".".join((package, *(parts[:-1] if parts[-1] == "__init__" else parts)))
         for name, value in vars(importlib.import_module(dotted)).items():
             if name.endswith("_QUERY") and isinstance(value, str):
-                found[f"{_module_key(path)}.{name}"] = value
+                found[f"{_module_key(path, root)}.{name}"] = value
     return found
 
 
-QUERIES = _queries()
+def _uncollected_calls(source: str, module_key: str, collected: dict[str, str]) -> list[int]:
+    """Lines of `graphql(...)` calls whose first argument is not a collected query of the module."""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        if "graphql" not in (getattr(node.func, "attr", None), getattr(node.func, "id", None)):
+            continue
+        first = node.args[0] if node.args else None
+        if not (isinstance(first, ast.Name) and f"{module_key}.{first.id}" in collected):
+            lines.append(node.lineno)
+    return lines
+
+
+QUERIES = _queries(SRC, "specwalk")
 HISTORY = QUERIES["corpus._HISTORY_QUERY"]
 
 
@@ -127,18 +141,37 @@ def test_the_collector_finds_every_known_query():
     assert KNOWN <= QUERIES.keys()
 
 
+def test_a_query_in_a_subpackage_is_collected(tmp_path, monkeypatch):
+    package = tmp_path / "synthetic18"
+    (package / "sub").mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "sub" / "__init__.py").write_text("")
+    (package / "sub" / "deep.py").write_text('_DEEP_QUERY = "query { viewer { login } }"\n')
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert _queries(package, "synthetic18") == {
+        "sub.deep._DEEP_QUERY": "query { viewer { login } }"
+    }
+
+
 def test_every_graphql_call_passes_a_collected_query():
     """An inline or function-local query would escape the collector, so every call names one."""
-    for path in _sources():
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call):
-                continue
-            if "graphql" not in (getattr(node.func, "attr", None), getattr(node.func, "id", None)):
-                continue
-            first = node.args[0] if node.args else None
-            where = f"{path.name}:{node.lineno}"
-            assert isinstance(first, ast.Name), where
-            assert f"{_module_key(path)}.{first.id}" in QUERIES, where
+    for path in _sources(SRC):
+        source = path.read_text(encoding="utf-8")
+        assert _uncollected_calls(source, _module_key(path, SRC), QUERIES) == [], path.name
+
+
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        ('def f(gh):\n    gh.graphql("query { viewer { login } }", {})\n', 2),
+        ('def f(gh):\n    _LOCAL_QUERY = "query { a }"\n    gh.graphql(_LOCAL_QUERY, {})\n', 3),
+        ("def f(gh):\n    gh.graphql(query=_A_QUERY, variables={})\n", 2),
+    ],
+    ids=["inline-string", "function-local", "keyword-argument"],
+)
+def test_a_graphql_call_without_a_collected_query_is_caught(source, line):
+    collected = {"m._A_QUERY": "query { a }"}
+    assert _uncollected_calls(f"_A_QUERY = 'query {{ a }}'\n{source}", "m", collected) == [line + 1]
 
 
 @pytest.mark.parametrize("name", sorted(QUERIES))
