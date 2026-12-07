@@ -220,16 +220,25 @@ HISTORY = [(STAGE_A_COMMIT, HASH_A), (C1, HASH_A), (C2, HASH_B), (C3, HASH_B), (
         [(STAGE_A_COMMIT, HASH_A), (C3, HASH_B), (C4, HASH_A)],
         [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), (C3, HASH_B), (C4, HASH_A)],
         [(STAGE_A_COMMIT, HASH_A), (C1, HASH_A), (C1, HASH_A), (C2, HASH_B), (C4, HASH_A)],
+        [(STAGE_A_COMMIT, HASH_A), (C3, HASH_B), (C2, HASH_B), (C4, HASH_A)],
     ],
     ids=[
         "rows-at-change-points",
         "row-at-a-later-pushed-tip",
         "honest-plan-only-comment",
         "same-commit-twice",
+        "reversed-within-a-state",
     ],
 )
 def test_history_check_accepts_one_row_per_protocol_state_including_a_revert(counted):
     check_history([ts(c, h, T) for c, h in counted], HISTORY)
+
+
+def test_history_check_accepts_a_delayed_push_run_after_a_manual_run_in_one_state():
+    # The 2026-12-07 incident (ADR-0022): C2 changes the pre-registration, C3 leaves it alone.
+    # A manual run stamped C3 first, then C2's delayed push run stamped C2.
+    counted = [ts(STAGE_A_COMMIT, HASH_A, T), ts(C3, HASH_B, T), ts(C2, HASH_B, T)]
+    check_history(counted, HISTORY[:4])
 
 
 @pytest.mark.parametrize(
@@ -255,8 +264,8 @@ def test_history_check_accepts_one_row_per_protocol_state_including_a_revert(cou
             [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), (C4, HASH_B), (C4, HASH_A)],
             Detail.DIGEST_MISMATCH,
         ),
-        (
-            [(STAGE_A_COMMIT, HASH_A), (C3, HASH_B), (C2, HASH_B), (C4, HASH_A)],
+        (  # back to an earlier protocol state with the same hash: only the order check sees it
+            [(STAGE_A_COMMIT, HASH_A), (C2, HASH_B), (C4, HASH_A), (C1, HASH_A)],
             Detail.OUT_OF_ORDER,
         ),
         ([(STAGE_A_COMMIT, HASH_A), (C4, HASH_A)], Detail.MISSING_ROW),  # a lost comment
@@ -269,7 +278,7 @@ def test_history_check_accepts_one_row_per_protocol_state_including_a_revert(cou
         "order",
         "plan-only-wrong-commit",
         "plan-only-wrong-digest",
-        "plan-only-out-of-order",
+        "plan-only-back-to-an-earlier-state",
         "missing-middle",
         "missing-at-head",
     ],
