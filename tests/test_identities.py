@@ -136,14 +136,39 @@ def test_roster_drops_a_repeat_that_differs_only_in_case():
         "- [@b](http://github.com/b)",
         "- [@b](https://github.com/b/)",
         "- b",
+        "- [@b](https://github.com/b) trailing text",
+        "- [b](https://github.com/b)",
+        "- [@a display name](https://github.com/b)",
+        "- [@c](https://github.com/b)",
+        "-",
+        "1. [@b](https://github.com/b)",
+        "2)",
     ],
-    ids=["star-bullet", "indented", "http", "trailing-slash", "no-link"],
+    ids=[
+        "star-bullet",
+        "indented",
+        "http",
+        "trailing-slash",
+        "no-link",
+        "trailing-text",
+        "missing-at",
+        "display-not-a-login",
+        "display-other-login",
+        "empty-bullet",
+        "numbered",
+        "empty-numbered",
+    ],
 )
 def test_roster_refuses_a_list_item_it_cannot_read(item):
     text = f"### Maintainers\n\n- [@a](https://github.com/a)\n{item}\n"
     with pytest.raises(Refused) as info:
         parse_roster(text)
     assert info.value.reason == Reason.ROSTER_UNPARSEABLE
+
+
+def test_roster_accepts_trailing_whitespace_and_a_display_login_in_another_case():
+    text = "### Maintainers\n\n- [@a](https://github.com/a)  \n- [@BETA](https://github.com/beta)\t\n"
+    assert parse_roster(text) == ["a", "beta"]
 
 
 def test_roster_section_ends_at_a_higher_level_heading():

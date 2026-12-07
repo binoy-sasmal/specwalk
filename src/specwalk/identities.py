@@ -42,8 +42,8 @@ def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
 
 
 _HEADING = re.compile(r"#{1,3} ")
-_LIST_ITEM = re.compile(r"\s*([-*+]|\d+[.)])\s")
-_MEMBER = re.compile(r"- \[@?[^\]]+\]\(https://github\.com/([A-Za-z0-9-]+)\)")
+_LIST_ITEM = re.compile(r"\s*([-*+]|\d+[.)])(\s|$)")
+_MEMBER = re.compile(r"- \[@([A-Za-z0-9-]+)\]\(https://github\.com/([A-Za-z0-9-]+)\)")
 
 
 _OWNER_QUERY = """
@@ -83,11 +83,12 @@ def parse_roster(markdown: str) -> list[str]:
             break
         if not _LIST_ITEM.match(line):
             continue
-        member = _MEMBER.match(line)
-        if member is None:  # a list item we can't read would silently shorten the roster
+        member = _MEMBER.fullmatch(line.rstrip())
+        # A list item we can't read would silently shorten the roster.
+        if member is None or member[1].lower() != member[2].lower():
             raise Refused(Reason.ROSTER_UNPARSEABLE)
-        if member[1].lower() not in (login.lower() for login in logins):  # logins ignore case
-            logins.append(member[1])
+        if member[2].lower() not in (login.lower() for login in logins):  # logins ignore case
+            logins.append(member[2])
     if not logins:
         raise Refused(Reason.ROSTER_NOT_FOUND)
     return logins
