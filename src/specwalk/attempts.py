@@ -43,6 +43,8 @@ class Reason(StrEnum):
 class Detail(StrEnum):
     """Which check failed, for an abort whose reason alone doesn't say (ADR-0016, ADR-0017)."""
 
+    # shortcut: which reason a detail belongs to is only grouped here, not checked, until #27.
+
     # corpus_history_incomplete
     HEAD_MISSING = "head_missing"
     PARENT_MISSING = "parent_missing"

@@ -131,6 +131,11 @@ def test_category_pager_aborts_on_a_missing_or_empty_next_cursor(cursor):
     assert_category_aborts(gh, Detail.BAD_CURSOR)
 
 
+def test_category_pager_aborts_on_a_repeated_cursor():
+    gh = raw_categories_fake(("R_repo", True, "c1"), ("R_repo", True, "c1"))
+    assert_category_aborts(gh, Detail.BAD_CURSOR)
+
+
 def test_category_pager_aborts_on_a_cursor_cycle():
     gh = raw_categories_fake(("R_repo", True, "c1"), ("R_repo", True, "c2"), ("R_repo", True, "c1"))
     assert_category_aborts(gh, Detail.BAD_CURSOR)

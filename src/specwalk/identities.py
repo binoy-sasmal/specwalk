@@ -50,10 +50,12 @@ def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
 
 
 # CommonMark: up to 3 spaces of indent; 4 or more makes a code block.
-_HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]|$)")
+_HEADING = re.compile(r" {0,3}(?P<hashes>#{1,6})(?:[ \t]|$)")
 _BREAK = re.compile(r" {0,3}[-=_*]{3,}\s*")  # setext underline or thematic break
 _LIST_ITEM = re.compile(r"\s*([-*+]|\d+[.)])(\s|$)")
-_MEMBER = re.compile(r"- \[@([A-Za-z0-9-]+)\]\(https://github\.com/([A-Za-z0-9-]+)\)")
+_MEMBER = re.compile(
+    r"- \[@(?P<display>[A-Za-z0-9-]+)\]\(https://github\.com/(?P<login>[A-Za-z0-9-]+)\)"
+)
 
 
 _OWNER_QUERY = """
@@ -92,7 +94,7 @@ def parse_roster(markdown: str) -> list[str]:
     logins: list[str] = []
     for line in lines[starts[0] + 1 :]:
         heading = _HEADING.match(line)
-        if heading and len(heading[1]) <= 3:
+        if heading and len(heading["hashes"]) <= 3:
             break
         if heading or _BREAK.fullmatch(line):  # a sub-section or break we can't place
             raise Refused(Reason.ROSTER_UNPARSEABLE)
@@ -100,10 +102,10 @@ def parse_roster(markdown: str) -> list[str]:
             continue
         member = _MEMBER.fullmatch(line.rstrip())
         # A list item we can't read would silently shorten the roster.
-        if member is None or member[1].lower() != member[2].lower():
+        if member is None or member["display"].lower() != member["login"].lower():
             raise Refused(Reason.ROSTER_UNPARSEABLE)
-        if member[2].lower() not in (login.lower() for login in logins):  # logins ignore case
-            logins.append(member[2])
+        if member["login"].lower() not in (login.lower() for login in logins):  # ignore case
+            logins.append(member["login"])
     if not logins:
         raise Refused(Reason.ROSTER_NOT_FOUND)
     return logins

@@ -209,6 +209,15 @@ def test_fetch_history_aborts_on_a_missing_or_empty_next_cursor(cursor):
     )
 
 
+@pytest.mark.parametrize("page_info", [None, "page"], ids=["null", "not-an-object"])
+def test_fetch_history_aborts_on_an_unreadable_page_info(page_info):
+    def respond(request):
+        history = {"pageInfo": page_info, "nodes": [node("h", [])]}
+        return {"data": {"repository": {"object": {"history": history}}}}
+
+    assert_fetch_aborts(FakeGitHub(respond), Detail.BAD_PAGER)
+
+
 def test_fetch_history_aborts_on_a_repeated_cursor():
     assert_fetch_aborts(
         pages_fake(([node("h", [])], True, "c1"), ([], True, "c1"), ([], False, None)),
