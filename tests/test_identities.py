@@ -1,6 +1,6 @@
 import pytest
 
-from specwalk.attempts import Reason, Refused
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.github import FakeGitHub
 from specwalk.identities import fetch_repository_and_category, parse_roster, resolve_roster
 
@@ -93,6 +93,75 @@ def test_category_refuses_unless_exactly_one_matches(pages):
     assert info.value.reason == Reason.CATEGORY_NOT_UNIQUE
 
 
+def raw_categories_fake(
+    *pages: tuple[object, object, object], afters: list | None = None
+) -> FakeGitHub:
+    """Serves (repository ID, hasNextPage, endCursor) pages in call order, whatever the cursor."""
+
+    def respond(request):
+        if len(gh.requests) > len(pages):
+            raise AssertionError("paged past the last page")
+        if afters is not None:  # recorded now: the variables dict is reused across calls
+            afters.append(request.variables["after"])
+        repository_id, has_next, cursor = pages[len(gh.requests) - 1]
+        nodes = [{"id": f"DIC_{len(gh.requests)}", "name": "Request Help"}] if not has_next else []
+        info = {"hasNextPage": has_next, "endCursor": cursor}
+        categories = {"pageInfo": info, "nodes": nodes}
+        return {"data": {"repository": {"id": repository_id, "discussionCategories": categories}}}
+
+    gh = FakeGitHub(respond)
+    return gh
+
+
+def assert_category_aborts(gh: FakeGitHub, detail: Detail) -> None:
+    with pytest.raises(Aborted) as info:
+        fetch_repository_and_category(gh)
+    assert (info.value.reason, info.value.detail) == (Reason.PAGER_INVALID, detail)
+
+
+@pytest.mark.parametrize("has_next", [None, "true", 1], ids=["null", "string", "int"])
+def test_category_pager_aborts_unless_has_next_page_is_a_boolean(has_next):
+    gh = raw_categories_fake(("R_repo", has_next, "c1"), ("R_repo", False, None))
+    assert_category_aborts(gh, Detail.BAD_HAS_NEXT_PAGE)
+
+
+@pytest.mark.parametrize("cursor", [None, "", 7], ids=["null", "empty", "not-a-string"])
+def test_category_pager_aborts_on_a_missing_or_empty_next_cursor(cursor):
+    gh = raw_categories_fake(("R_repo", True, cursor), ("R_repo", False, None))
+    assert_category_aborts(gh, Detail.BAD_CURSOR)
+
+
+def test_category_pager_aborts_on_a_repeated_cursor():
+    gh = raw_categories_fake(("R_repo", True, "c1"), ("R_repo", True, "c1"))
+    assert_category_aborts(gh, Detail.BAD_CURSOR)
+
+
+def test_category_pager_aborts_on_a_cursor_cycle():
+    gh = raw_categories_fake(("R_repo", True, "c1"), ("R_repo", True, "c2"), ("R_repo", True, "c1"))
+    assert_category_aborts(gh, Detail.BAD_CURSOR)
+
+
+def test_category_pager_aborts_on_missing_page_info():
+    def respond(request):
+        categories = {"nodes": [{"id": "DIC_1", "name": "Request Help"}]}
+        return {"data": {"repository": {"id": "R_repo", "discussionCategories": categories}}}
+
+    assert_category_aborts(FakeGitHub(respond), Detail.BAD_HAS_NEXT_PAGE)
+
+
+def test_category_pager_aborts_if_the_repository_id_changes_between_pages():
+    gh = raw_categories_fake(("R_repo", True, "c1"), ("R_other", False, None))
+    assert_category_aborts(gh, Detail.CONNECTION_CHANGED)
+
+
+def test_category_pager_sends_each_fresh_cursor_and_returns_the_first_page_repository_id():
+    afters: list = []
+    pages = [("R_repo", True, "c1"), ("R_repo", True, "c2"), ("R_repo", False, None)]
+    gh = raw_categories_fake(*pages, afters=afters)
+    assert fetch_repository_and_category(gh) == ("R_repo", "DIC_3")
+    assert afters == [None, "c1", "c2"]
+
+
 # Synthetic markdown only (ADR-0006): the layout mirrors the roster file, the names are invented.
 ROSTER = """# About us
 
@@ -136,8 +205,30 @@ def test_roster_drops_a_repeat_that_differs_only_in_case():
         "- [@b](http://github.com/b)",
         "- [@b](https://github.com/b/)",
         "- b",
+        "- [@b](https://github.com/b) trailing text",
+        "- [b](https://github.com/b)",
+        "- [@a display name](https://github.com/b)",
+        "- [@c](https://github.com/b)",
+        "-",
+        "1. [@b](https://github.com/b)",
+        "2)",
+        "- [A display name](https://github.com/alpha) trailing text",
     ],
-    ids=["star-bullet", "indented", "http", "trailing-slash", "no-link"],
+    ids=[
+        "star-bullet",
+        "indented",
+        "http",
+        "trailing-slash",
+        "no-link",
+        "trailing-text",
+        "missing-at",
+        "display-not-a-login",
+        "display-other-login",
+        "empty-bullet",
+        "numbered",
+        "empty-numbered",
+        "audit-probe",
+    ],
 )
 def test_roster_refuses_a_list_item_it_cannot_read(item):
     text = f"### Maintainers\n\n- [@a](https://github.com/a)\n{item}\n"
@@ -146,9 +237,49 @@ def test_roster_refuses_a_list_item_it_cannot_read(item):
     assert info.value.reason == Reason.ROSTER_UNPARSEABLE
 
 
-def test_roster_section_ends_at_a_higher_level_heading():
-    text = "### Maintainers\n\n- [@a](https://github.com/a)\n\n## Next\n\n- [@b](https://github.com/b)\n"
+def test_roster_accepts_trailing_whitespace_and_a_display_login_in_another_case():
+    text = (
+        "### Maintainers\n\n- [@a](https://github.com/a)  \n- [@BETA](https://github.com/beta)\t\n"
+    )
+    assert parse_roster(text) == ["a", "beta"]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["## Next", "### Other", "  ### Other", "   ## Next", "#", "###\tOther"],
+    ids=["level-2", "level-3", "indented-2", "indented-3", "bare", "tab"],
+)
+def test_roster_section_ends_at_a_heading_of_level_1_to_3(heading):
+    text = f"### Maintainers\n\n- [@a](https://github.com/a)\n\n{heading}\n\n- [@b](https://github.com/b)\n"
     assert parse_roster(text) == ["a"]
+
+
+def test_roster_line_indented_4_spaces_is_not_a_heading():
+    text = "### Maintainers\n\n- [@a](https://github.com/a)\n    ### code\n- [@b](https://github.com/b)\n"
+    assert parse_roster(text) == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["#### Sub", "  ###### Sub", "---", "  ===", "___", "***", "-----", "Other\n---"],
+    ids=[
+        "level-4",
+        "level-6-indented",
+        "dashes",
+        "equals",
+        "underscores",
+        "stars",
+        "long",
+        "setext",
+    ],
+)
+def test_roster_refuses_a_sub_heading_or_break_line_inside_the_section(line):
+    text = (
+        f"### Maintainers\n\n- [@a](https://github.com/a)\n{line}\n- [@b](https://github.com/b)\n"
+    )
+    with pytest.raises(Refused) as info:
+        parse_roster(text)
+    assert info.value.reason == Reason.ROSTER_UNPARSEABLE
 
 
 @pytest.mark.parametrize(
@@ -157,8 +288,9 @@ def test_roster_section_ends_at_a_higher_level_heading():
         "# About\n\n### Maintainers for features\n\n- [@a](https://github.com/a)\n",
         "### Maintainers\n\nNobody yet.\n\n### Other\n\n- [@a](https://github.com/a)\n",
         "### Maintainers\n\n- [@a](https://github.com/a)\n\n### Maintainers\n\n- [@b](https://github.com/b)\n",
+        "### Maintainers\n\n- [@a](https://github.com/a)\n\n  ### Maintainers  \n\n- [@b](https://github.com/b)\n",
     ],
-    ids=["section-missing", "section-empty", "two-sections"],
+    ids=["section-missing", "section-empty", "two-sections", "indented-second-section"],
 )
 def test_roster_refuses_without_exactly_one_non_empty_maintainers_section(text):
     with pytest.raises(Refused) as info:

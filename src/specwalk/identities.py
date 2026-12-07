@@ -2,9 +2,10 @@
 
 import re
 
-from specwalk.attempts import Reason, Refused
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import NAME, OWNER
 from specwalk.github import GitHub
+from specwalk.paging import next_cursor
 
 CATEGORY = "Request Help"
 ROSTER_HEADING = "### Maintainers"
@@ -25,25 +26,36 @@ query($owner: String!, $name: String!, $after: String) {
 def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
     """The repository node ID and the node ID of the one category named exactly `CATEGORY`."""
     matches: list[str] = []
+    repository_ids: set[str] = set()
+    cursors: set[str] = set()
     variables = {"owner": OWNER, "name": NAME, "after": None}
     while True:
         repository = gh.graphql(_CATEGORIES_QUERY, variables)["data"]["repository"]
+        repository_ids.add(repository["id"])
+        if len(repository_ids) > 1:  # matches from two repositories can't be combined
+            raise Aborted(Reason.PAGER_INVALID, Detail.CONNECTION_CHANGED)
         categories = repository["discussionCategories"]
         matches += [node["id"] for node in categories["nodes"] if node["name"] == CATEGORY]
-        if not categories["pageInfo"]["hasNextPage"]:
+        cursor = next_cursor(categories.get("pageInfo"), cursors)
+        if cursor is None:
             break
-        variables["after"] = categories["pageInfo"]["endCursor"]
+        variables["after"] = cursor
+    repository_id: str = repository["id"]  # the same on every page
     if len(matches) != 1:
         raise Refused(Reason.CATEGORY_NOT_UNIQUE)
     # Next-format IDs carry their type prefix; legacy IDs are base64, which has no "_" (ADR 0015).
-    if not (repository["id"].startswith("R_") and matches[0].startswith("DIC_")):
+    if not (repository_id.startswith("R_") and matches[0].startswith("DIC_")):
         raise Refused(Reason.LEGACY_NODE_ID)
-    return repository["id"], matches[0]
+    return repository_id, matches[0]
 
 
-_HEADING = re.compile(r"#{1,3} ")
-_LIST_ITEM = re.compile(r"\s*([-*+]|\d+[.)])\s")
-_MEMBER = re.compile(r"- \[@?[^\]]+\]\(https://github\.com/([A-Za-z0-9-]+)\)")
+# CommonMark: up to 3 spaces of indent; 4 or more makes a code block.
+_HEADING = re.compile(r" {0,3}(?P<hashes>#{1,6})(?:[ \t]|$)")
+_BREAK = re.compile(r" {0,3}[-=_*]{3,}\s*")  # setext underline or thematic break
+_LIST_ITEM = re.compile(r"\s*([-*+]|\d+[.)])(\s|$)")
+_MEMBER = re.compile(
+    r"- \[@(?P<display>[A-Za-z0-9-]+)\]\(https://github\.com/(?P<login>[A-Za-z0-9-]+)\)"
+)
 
 
 _OWNER_QUERY = """
@@ -74,20 +86,26 @@ def resolve_roster(gh: GitHub, logins: list[str]) -> dict[str, int]:
 def parse_roster(markdown: str) -> list[str]:
     """Logins listed under the one `### Maintainers` heading, in order, without repeats."""
     lines = markdown.splitlines()
-    starts = [i for i, line in enumerate(lines) if line.rstrip() == ROSTER_HEADING]
+    starts = [
+        i for i, line in enumerate(lines) if _HEADING.match(line) and line.strip() == ROSTER_HEADING
+    ]
     if len(starts) != 1:
         raise Refused(Reason.ROSTER_NOT_FOUND)
     logins: list[str] = []
     for line in lines[starts[0] + 1 :]:
-        if _HEADING.match(line):
+        heading = _HEADING.match(line)
+        if heading and len(heading["hashes"]) <= 3:
             break
+        if heading or _BREAK.fullmatch(line):  # a sub-section or break we can't place
+            raise Refused(Reason.ROSTER_UNPARSEABLE)
         if not _LIST_ITEM.match(line):
             continue
-        member = _MEMBER.match(line)
-        if member is None:  # a list item we can't read would silently shorten the roster
+        member = _MEMBER.fullmatch(line.rstrip())
+        # A list item we can't read would silently shorten the roster.
+        if member is None or member["display"].lower() != member["login"].lower():
             raise Refused(Reason.ROSTER_UNPARSEABLE)
-        if member[1].lower() not in (login.lower() for login in logins):  # logins ignore case
-            logins.append(member[1])
+        if member["login"].lower() not in (login.lower() for login in logins):  # ignore case
+            logins.append(member["login"])
     if not logins:
         raise Refused(Reason.ROSTER_NOT_FOUND)
     return logins

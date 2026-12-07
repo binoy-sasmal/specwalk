@@ -100,6 +100,9 @@ def test_detail_comes_from_a_closed_set():
         "duplicate_conflict",
         "unreachable_commit",
         "bad_pager",
+        "bad_has_next_page",
+        "bad_cursor",
+        "connection_changed",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]

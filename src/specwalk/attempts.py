@@ -25,6 +25,7 @@ class Reason(StrEnum):
     CORPUS_COMMIT_NOT_FOUND = "corpus_commit_not_found"
     CORPUS_DATE_TIE = "corpus_date_tie"
     CORPUS_HISTORY_INCOMPLETE = "corpus_history_incomplete"
+    PAGER_INVALID = "pager_invalid"
     WORKTREE_DIRTY = "worktree_dirty"
     CATEGORY_NOT_UNIQUE = "category_not_unique"
     LEGACY_NODE_ID = "legacy_node_id"
@@ -40,14 +41,21 @@ class Reason(StrEnum):
 
 
 class Detail(StrEnum):
-    """Which check failed, for an abort whose reason alone doesn't say (ADR-0016)."""
+    """Which check failed, for an abort whose reason alone doesn't say (ADR-0016, ADR-0017)."""
 
+    # shortcut: which reason a detail belongs to is only grouped here, not checked, until #27.
+
+    # corpus_history_incomplete
     HEAD_MISSING = "head_missing"
     PARENT_MISSING = "parent_missing"
     PARENTS_TRUNCATED = "parents_truncated"
     DUPLICATE_CONFLICT = "duplicate_conflict"
     UNREACHABLE_COMMIT = "unreachable_commit"
     BAD_PAGER = "bad_pager"
+    # pager_invalid
+    BAD_HAS_NEXT_PAGE = "bad_has_next_page"
+    BAD_CURSOR = "bad_cursor"
+    CONNECTION_CHANGED = "connection_changed"
 
 
 class Refused(Exception):
