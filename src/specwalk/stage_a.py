@@ -1,6 +1,6 @@
 """`specwalk stage-a setup`: checks the corpus commit and records the stage A identities.
 
-Every check runs before the first write, so a stop leaves only the attempt log.
+Every check runs before replacing either result manifest, so a stop leaves both as they were.
 """
 
 import json

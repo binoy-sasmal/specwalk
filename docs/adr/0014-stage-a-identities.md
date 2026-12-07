@@ -47,7 +47,7 @@ Building it raised questions the protocol text does not answer:
   - `manifests/` is excluded because every run appends to the attempt log there, this run's start entry included.
   - Untracked files are not checked.
 - **Writing.**
-  - Every check runs before the first write.
+  - Every check runs before replacing either result manifest.
   - Each manifest is written to a temporary file in `manifests/` and renamed into place. Temporary files are gitignored.
   - The two files are replaced one after the other, not together. If the second write fails, the run is logged as aborted, and the author reruns setup before committing.
   - Every manifest carries the extraction time, the gh version, the Specwalk commit and the corpus SHA.
