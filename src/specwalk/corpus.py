@@ -24,7 +24,7 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
       ... on Commit {
         history(first: 100, after: $after) {
           pageInfo { hasNextPage endCursor }
-          nodes { oid committedDate parents(first: 100) { nodes { oid } } }
+          nodes { oid committedDate parents(first: 100) { totalCount nodes { oid } } }
         }
       }
     }
@@ -77,18 +77,36 @@ def fetch_head(gh: GitHub) -> str:
 
 
 def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
-    """The full history of `head`, by SHA."""
+    """The full history of `head`, by SHA; aborts on a truncated, conflicting or stuck page."""
     commits: dict[str, Commit] = {}
+    cursors: set[str] = set()
     variables = {"owner": OWNER, "name": NAME, "oid": head, "after": None}
     while True:
         data = gh.graphql(_HISTORY_QUERY, variables)["data"]
         history = data["repository"]["object"]["history"]
         for node in history["nodes"]:
-            parents = tuple(p["oid"] for p in node["parents"]["nodes"])
-            commits[node["oid"]] = Commit(_committer_date(node["committedDate"]), parents)
-        if not history["pageInfo"]["hasNextPage"]:
+            links = node["parents"]
+            parents = tuple(p["oid"] for p in links["nodes"])
+            if type(links["totalCount"]) is not int or links["totalCount"] != len(parents):
+                raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+            commit = Commit(_committer_date(node["committedDate"]), parents)
+            if commits.setdefault(node["oid"], commit) != commit:
+                raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+        has_next, cursor = history["pageInfo"]["hasNextPage"], history["pageInfo"]["endCursor"]
+        if has_next is False:
             return commits
-        variables["after"] = history["pageInfo"]["endCursor"]
+        # A null flag or a missing, empty or reused cursor could end early or never end.
+        if has_next is not True or not isinstance(cursor, str) or not cursor or cursor in cursors:
+            raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
+        cursors.add(cursor)
+        variables["after"] = cursor
+
+
+def check_complete(commits: dict[str, Commit], head: str) -> None:
+    """Abort unless the head and every parent any commit names are in the fetched history."""
+    named = {head}.union(*(c.parents for c in commits.values()))
+    if not named <= commits.keys():
+        raise Aborted(Reason.CORPUS_HISTORY_INCOMPLETE)
 
 
 def check_corpus_commit(gh: GitHub) -> str:
@@ -97,6 +115,7 @@ def check_corpus_commit(gh: GitHub) -> str:
     head = fetch_head(gh)
     print(f"default branch head:  {head}")
     commits = fetch_history(gh, head)
+    check_complete(commits, head)
     first_parent = first_parent_reading(commits, head)
     print(f"first-parent reading: {first_parent}")
     by_date = date_reading(commits)
