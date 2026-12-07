@@ -22,8 +22,9 @@ Binoy decided each point on 2026-12-07.
   - `graphql_errors`: the sorted, distinct `errors[].type` values of a GraphQL body. Each is kept if it is on the list `NOT_FOUND`, `FORBIDDEN`, `RATE_LIMITED`, `INTERNAL`, `MAX_NODE_LIMIT_EXCEEDED`, `UNPROCESSABLE`, and becomes `unknown` otherwise.
 - **The category is assigned by code.**
   - A timeout is `timeout`. When gh can't be run, or its output isn't valid JSON or UTF-8, the category is `other`.
-  - Otherwise stderr is matched without regard to case, in this order: rate limit, auth, not found, network. Only the category name is kept, never the matched text.
+  - On a nonzero exit, stderr is matched without regard to case, in this order: rate limit, auth, not found, network. Only the category name is kept, never the matched text. On exit 0, stderr is not read.
   - If stderr gives `other`, the GraphQL types decide, in this order: `RATE_LIMITED` → `rate_limit`, `FORBIDDEN` → `auth`, `NOT_FOUND` → `not_found`.
+  - `TransportError` rejects any category or error type outside these sets.
 - **Error record.** When a run aborts, the command line writes one file to `data/raw/errors/`. For each exception along the cause and context chain, the file holds:
   - its type, as `module.QualName`;
   - for a `TransportError`, its category and GraphQL error types;
@@ -33,7 +34,7 @@ Binoy decided each point on 2026-12-07.
 - **GraphQL warnings.** This amends ADR 0015.
   - Only allow-listed types are printed. Today the list is `DEPRECATION`, with data keys `legacy_global_id` and `next_global_id`.
   - A next-format ID must match `[A-Z]{1,8}_[A-Za-z0-9_-]{1,200}`.
-  - A legacy ID must decode, as strict base64, to the form `0NN:TypeName<digits>`.
+  - A legacy ID must decode, as strict base64, to the form `0<digits>:TypeName<digits>`, for example `010:Repository1`.
   - A known type whose data has an unknown key, a bad value or the wrong shape prints `graphql warning: DEPRECATION (unreadable data)`.
   - An unknown type, a malformed warning or a malformed `warnings` list prints `graphql warning: unreadable`. A value that failed its check is never printed.
 - **Attempt log values are enumerated.**

@@ -38,7 +38,7 @@ def _record_error(error: BaseException) -> str:
         name = f"{uuid.uuid4().hex}.txt"
         text = "".join(f"{line}\n" for line in _error_lines(error))
         (ERRORS_DIR / name).write_text(text, encoding="utf-8")
-    except Exception:  # its own error could carry the original as context: show nothing of it
+    except BaseException:  # its error, even ^C, would carry the original as context: show nothing
         return "unavailable"
     return name
 

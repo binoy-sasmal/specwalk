@@ -1,5 +1,8 @@
+import builtins
+import io
 import json
 import logging
+import os
 import subprocess
 from datetime import UTC, datetime
 
@@ -30,7 +33,7 @@ class StubRunner:
         return subprocess.CompletedProcess(args, code, out, err)
 
 
-def test_graphql_posts_query_and_variables_as_utf8_json_on_stdin(tmp_path):
+def test_graphql_posts_query_and_variables_as_utf8_json_on_stdin():
     runner = StubRunner(stdout=json.dumps({"data": {"x": "é ✓"}}, ensure_ascii=False).encode())
     gh = GhTransport(runner=runner)
 
@@ -121,7 +124,7 @@ def test_no_extensions_prints_nothing(capsys):
     assert capsys.readouterr().err == ""
 
 
-def test_rest_get_decodes_utf8(tmp_path):
+def test_rest_get_decodes_utf8():
     runner = StubRunner(stdout='[{"name": "ō"}]'.encode())
     gh = GhTransport(runner=runner)
 
@@ -129,7 +132,7 @@ def test_rest_get_decodes_utf8(tmp_path):
     assert runner.calls[0] == (["gh", "api", "--method", "GET", "repos/o/r/contents/docs"], None)
 
 
-def test_version_reads_gh_version_line(tmp_path):
+def test_version_reads_gh_version_line():
     runner = StubRunner(stdout=b"gh version 2.98.0 (2026-08-20)\nhttps://example.invalid\n")
     assert GhTransport(runner=runner).version() == "2.98.0"
 
@@ -145,9 +148,7 @@ def test_version_reads_gh_version_line(tmp_path):
     ],
     ids=["nonzero-exit", "invalid-json", "invalid-utf8", "graphql-errors", "partial-result"],
 )
-def test_failure_carries_only_status_and_fixed_message(
-    tmp_path, caplog, capsys, returncode, stdout
-):
+def test_failure_carries_only_status_and_fixed_message(caplog, capsys, returncode, stdout):
     runner = StubRunner(returncode, stdout, f"gh: {SENTINEL}".encode())
     gh = GhTransport(runner=runner)
 
@@ -156,7 +157,7 @@ def test_failure_carries_only_status_and_fixed_message(
             gh.graphql("{ x }", {})
 
     assert info.value.returncode == returncode
-    assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
+    assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys)
 
 
 @pytest.mark.parametrize(
@@ -189,6 +190,32 @@ def test_runner_failures_abort_the_attempt_with_a_fixed_reason(
     outcome = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
     assert (outcome["outcome"], outcome["reason"]) == ("aborted", reason)
     assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
+
+
+def forbid_opening_files(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the transport opened a file")
+
+    for module, name in [(builtins, "open"), (io, "open"), (os, "open")]:
+        monkeypatch.setattr(module, name, refuse)
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [
+        StubRunner(1, f'{{"errors": [{{"message": "{SENTINEL}"}}]}}'.encode(), SENTINEL.encode()),
+        StubRunner(0, f"not json {SENTINEL}".encode(), SENTINEL.encode()),
+        StubRunner(0, SENTINEL.encode() + b"\xff\xfe"),
+        StubRunner(raises=subprocess.TimeoutExpired(["gh"], 1, SENTINEL.encode(), b"")),
+        StubRunner(raises=FileNotFoundError(2, SENTINEL, "gh")),
+    ],
+    ids=["nonzero-exit", "invalid-json", "invalid-utf8", "timeout", "gh-missing"],
+)
+def test_a_failed_call_opens_no_file(monkeypatch, runner):
+    gh = GhTransport(runner=runner)
+    forbid_opening_files(monkeypatch)
+    with pytest.raises(TransportError):
+        gh.graphql("{ x }", {})
 
 
 def test_real_runner_sets_a_timeout(monkeypatch):
@@ -269,8 +296,9 @@ def test_runner_failures_have_a_fixed_category(raised, category):
 
 @pytest.mark.parametrize("stdout", [b"not json", b"\xff\xfe"], ids=["invalid-json", "invalid-utf8"])
 def test_unreadable_output_is_other(stdout):
+    runner = StubRunner(0, stdout, b"warning: API rate limit almost exceeded")
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=StubRunner(0, stdout, b"")).rest_get("repos/o/r")
+        GhTransport(runner=runner).rest_get("repos/o/r")
     assert (info.value.category, info.value.graphql_errors) == ("other", ())
 
 
@@ -312,3 +340,14 @@ def test_graphql_error_types_decide_the_category_only_when_stderr_did_not(types,
         GhTransport(runner=runner).graphql("{ x }", {})
 
     assert info.value.category == category
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"category": SENTINEL}, {"graphql_errors": (SENTINEL,)}],
+    ids=["category", "graphql-errors"],
+)
+def test_transport_error_accepts_only_its_closed_sets(fields):
+    with pytest.raises(ValueError) as info:
+        TransportError(1, **fields)
+    assert_no_sentinel(SENTINEL, exc=info.value)

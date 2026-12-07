@@ -542,7 +542,28 @@ def test_cli_keeps_the_sentinel_out_when_the_attempt_log_write_fails(
     lines = record.read_text(encoding="utf-8").splitlines()
     kinds = [line for line in lines if line.startswith("exception")]
     assert kinds == ["exception builtins.OSError", "exception builtins.ValueError"]
-    assert_no_sentinel(SENTINEL, caplog=caplog, capsys=capsys, folder=tmp_path)
+    assert_no_sentinel(SENTINEL, caplog=caplog, folder=tmp_path)
+
+
+def test_cli_prints_a_fixed_line_when_interrupted_while_writing_the_record(
+    monkeypatch, capsys, tmp_path
+):
+    def fail(*args):
+        raise ValueError(SENTINEL)
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "setup", fail)
+    monkeypatch.setattr(cli, "ERRORS_DIR", tmp_path)
+    monkeypatch.setattr(cli, "_error_lines", interrupt)
+
+    assert cli.main(["stage-a", "setup"]) == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out + captured.err).strip() == (
+        "aborted: unexpected_error (error record: unavailable)"
+    )
 
 
 def test_cli_reports_a_refusal_by_its_code(monkeypatch, capsys):

@@ -37,6 +37,11 @@ class TransportError(Exception):
         category: str = "other",
         graphql_errors: tuple[str, ...] = (),
     ):
+        # Closed sets, checked with fixed messages: these values reach the error record.
+        if category not in _CATEGORIES:
+            raise ValueError("unknown transport failure category")
+        if any(kind not in _GRAPHQL_ERROR_TYPES | {"unknown"} for kind in graphql_errors):
+            raise ValueError("unknown GraphQL error type")
         super().__init__(f"{message}: {category} (exit status {returncode})")
         self.returncode = returncode
         self.category = category
@@ -48,6 +53,7 @@ class TransportTimeout(TransportError):
         super().__init__(None, f"gh call timed out after {GH_TIMEOUT_SECONDS}s", "timeout")
 
 
+_CATEGORIES = frozenset({"auth", "rate_limit", "network", "not_found", "timeout", "other"})
 # First match wins. Only the category name is kept, never the text it matched.
 _STDERR_CATEGORIES = [
     ("rate_limit", ("rate limit", "http 429")),
@@ -99,13 +105,21 @@ def _graphql_error_types(stdout: bytes) -> tuple[str, ...]:
     return tuple(sorted(types))
 
 
+def _category(returncode: int, stderr: bytes, graphql_errors: tuple[str, ...]) -> str:
+    # gh exits 0 on success, so only a failed exit's stderr describes the failure.
+    text = stderr.decode("utf-8", errors="replace").lower() if returncode != 0 else ""
+    for name, needles in _STDERR_CATEGORIES:
+        if any(needle in text for needle in needles):
+            return name
+    for kind, name in _GRAPHQL_CATEGORIES:
+        if kind in graphql_errors:
+            return name
+    return "other"
+
+
 def _failure(returncode: int, stdout: bytes, stderr: bytes) -> TransportError:
-    text = stderr.decode("utf-8", errors="replace").lower()
     graphql_errors = _graphql_error_types(stdout)
-    category = next(
-        (name for name, needles in _STDERR_CATEGORIES if any(n in text for n in needles)),
-        next((name for kind, name in _GRAPHQL_CATEGORIES if kind in graphql_errors), "other"),
-    )
+    category = _category(returncode, stderr, graphql_errors)
     return TransportError(returncode, category=category, graphql_errors=graphql_errors)
 
 
@@ -147,17 +161,17 @@ _WARNINGS: dict[str, dict[str, Callable[[object], bool]]] = {
 
 
 def _warning_line(warning: object) -> str:
-    kind = warning.get("type") if isinstance(warning, dict) else None
-    for name, checks in _WARNINGS.items():
-        if kind != name:
-            continue
-        data = warning.get("data") if isinstance(warning, dict) else None
-        if not isinstance(data, dict) or any(
-            key not in checks or not checks[key](value) for key, value in data.items()
-        ):
-            return f"graphql warning: {name} (unreadable data)"
-        return " ".join([f"graphql warning: {name}", *(f"{k}={data[k]}" for k in sorted(data))])
-    return "graphql warning: unreadable"
+    if not isinstance(warning, dict):
+        return "graphql warning: unreadable"
+    kind, data = warning.get("type"), warning.get("data")
+    if not isinstance(kind, str) or kind not in _WARNINGS:
+        return "graphql warning: unreadable"
+    checks = _WARNINGS[kind]
+    if not isinstance(data, dict) or any(
+        key not in checks or not checks[key](value) for key, value in data.items()
+    ):
+        return f"graphql warning: {kind} (unreadable data)"
+    return " ".join([f"graphql warning: {kind}", *(f"{k}={data[k]}" for k in sorted(data))])
 
 
 def _report_warnings(response: dict) -> None:
