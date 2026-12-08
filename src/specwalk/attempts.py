@@ -60,6 +60,8 @@ class Reason(StrEnum):
     METADATA_OUT_OF_WINDOW = "metadata_out_of_window"
     METADATA_INCOMPLETE = "metadata_incomplete"
     METADATA_WORK_LIMIT = "metadata_work_limit"
+    METADATA_RESPONSE_INVALID = "metadata_response_invalid"
+    METADATA_ACTOR_INVALID = "metadata_actor_invalid"
     WORKTREE_DIRTY = "worktree_dirty"
     CATEGORY_NOT_UNIQUE = "category_not_unique"
     LEGACY_NODE_ID = "legacy_node_id"

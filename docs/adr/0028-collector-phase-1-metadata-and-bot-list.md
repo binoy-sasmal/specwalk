@@ -20,7 +20,7 @@ Binoy decided on 2026-12-08 (ticket #12).
   1. log the attempt as `collect-metadata`, with phase `metadata` and window `development`;
   2. refuse a dirty worktree;
   3. fetch the issue #1 comments and call the freeze gate for `Phase.METADATA`. The gate makes no search or discussion call, so a refusal is `setup_not_frozen`;
-  4. read the category node ID from `identities.json`;
+  4. read the category node ID and the corpus SHA from the frozen `identities.json`. If the SHA isn't the pinned one, or is missing, the run aborts with `corpus_not_pinned` before any search. Stage A already checked it against history, so phase 1 doesn't fetch the history again. It is an abort, not a refusal, because a frozen file holding a wrong value is bad data (ADR 0020);
   5. run `find_discussions` over the development window;
   6. fetch each found discussion by ID.
 - **Query.** Each request fetches one discussion with `node(id:)`. It selects:
@@ -30,21 +30,22 @@ Binoy decided on 2026-12-08 (ticket #12).
 
   Another query pages one comment's replies past 100. An actor is `__typename`, `login`, and `databaseId` on `User` or `Bot`.
 - **Guards, before anything is kept.**
+  - **`metadata_response_invalid`.** A response with no `data.node`, or a comments or replies connection without an integer `totalCount` and a `nodes` list.
   - **`metadata_node_invalid`.** A null node, a node of another type, a node with a different ID, or an unreadable `createdAt`.
   - **`metadata_out_of_window`.** A discussion created outside the window. Fetch by ID has no server-side date bound, so this check takes the place of the search's re-check.
   - **Pager.** The strict pager rule (ADR 0016, ADR 0017).
   - **`metadata_work_limit`.** More than 100 pages on one connection.
   - **`metadata_incomplete`.** The unique comment IDs retrieved must equal the comments' `totalCount`, and each comment's unique reply IDs must equal its replies' `totalCount`.
 
-  All four reasons are aborts and take no detail.
+  All five reasons, and `metadata_actor_invalid` below, are aborts and take no detail.
 - **Category.** A discussion is checked on its first page, against the pinned category node ID. If it is in another category, it is dropped and counted as `out_of_category` before any paging. Its actors never reach the list or the raw file.
 - **Bot list.** `manifests/bots.json` holds the shared provenance fields, plus:
   - `bots`: one `{login, database_id}` per `Bot`-typed actor, deduplicated by database ID and sorted by login. An actor counts only for an action dated before 2026-06-01T00:00:00Z:
     - a question, comment, reply or answer, by its `createdAt`;
     - for the chooser, by `answerChosenAt`.
 
-    A null actor, or a missing or naive time, doesn't count.
-  - `user_additions`: `{path: docs/usage/about-us.md, corpus_sha, result: none, accounts: []}`. This is a constant, recording the author's check of 2026-12-07. Phase 1 doesn't re-read the file, so it reads no file text.
+    A null actor, or a missing or naive time, doesn't count. A counted Bot without an integer `databaseId`, or whose login doesn't match the roster login pattern `[A-Za-z0-9-]+` (ADR 0020), aborts with `metadata_actor_invalid`. The value is never shown. A null ID can't merge two bots into one entry, and nothing unchecked reaches the committed list.
+  - `user_additions`: `{path: docs/usage/about-us.md, corpus_sha, result: none, accounts: []}`. It has no `line` field: the 2026-12-07 entry asks for the line that names an account, and none does. This is a constant, recording the author's check of 2026-12-07. Phase 1 doesn't re-read the file, so it reads no file text.
 - **Phase manifest.** `manifests/metadata-development.json` holds the shared fields and:
   - the window's name and bounds;
   - the gate record (the comment ID and `createdAt` per frozen file, ADR 0024);

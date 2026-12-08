@@ -210,6 +210,7 @@ _Avoid_: Freeze (alone; that word means the P3 freeze), committed or merged (whe
 
 **Phase manifest**:
 The committed record of one collection phase, for example `manifests/metadata-development.json` for phase 1. It records the gate's comment per frozen file, the search slices and the phase's counts, never discussion text (ADR 0024, ADR 0028).
+_Avoid_: Collection manifest
 
 **Protocol state**:
 A maximal stretch of first-parent commits with the same `docs/pre-registration.md` SHA-256. The stage A summary has exactly one row per protocol state (ADR 0018).

@@ -68,7 +68,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
     try:
-        if args.command == "collect":  # its only action today is metadata
+        # shortcut: ignores args.action, since metadata is its only action; dispatch on it in #13
+        if args.command == "collect":
             return collect_metadata(GhTransport())
         if args.action == "platforms":
             return setup_platforms(GhTransport())

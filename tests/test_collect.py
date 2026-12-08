@@ -292,10 +292,10 @@ def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) 
     return FakeGitHub(respond, version="2.99.0")
 
 
-def run_phase1(tmp_path, gh):
+def run_phase1(tmp_path, gh, identities: bytes = IDENTITIES):
     manifests = tmp_path / "manifests"
     manifests.mkdir(exist_ok=True)
-    (manifests / "identities.json").write_bytes(IDENTITIES)
+    (manifests / "identities.json").write_bytes(identities)
     return collect_metadata(gh, clock, manifests, code_state=clean), manifests
 
 
@@ -422,3 +422,77 @@ def test_cli_reports_a_phase_1_refusal_by_its_code(monkeypatch, capsys):
     monkeypatch.setattr(cli, "collect_metadata", refuse)
     assert cli.main(["collect", "metadata"]) == 1
     assert capsys.readouterr().err == "refused: setup_not_frozen\n"
+
+
+# --- review fixes: actor shape, window start, response shape, corpus SHA
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        {"__typename": "Bot", "login": "no-id-bot", "databaseId": None},
+        {"__typename": "Bot", "login": "keyless-bot"},
+        {"__typename": "Bot", "login": "bad login!", "databaseId": 1},
+        {"__typename": "Bot", "login": None, "databaseId": 1},
+    ],
+    ids=["null-id", "missing-id", "malformed-login", "null-login"],
+)
+def test_a_counted_bot_without_an_id_or_a_well_formed_login_aborts(actor):
+    with pytest.raises(Aborted) as info:
+        bot_list([discussion(comments=[comment(1, BEFORE, actor)])])
+    assert info.value.reason == Reason.METADATA_ACTOR_INVALID
+    assert_no_sentinel("bad login!", exc=info.value)
+
+
+def test_a_discussion_created_exactly_at_the_window_start_is_kept():
+    first = discussion(created="2025-12-01T00:00:00Z")
+    assert fetch(server([first])) == first
+
+
+def _without(path: tuple, value: dict) -> dict:
+    """A copy of `value` with the key at `path` removed."""
+    copy = json.loads(json.dumps(value))
+    target = copy
+    for key in path[:-1]:
+        target = target[key]
+    del target[path[-1]]
+    return copy
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("data",),
+        ("data", "node", "comments"),
+        ("data", "node", "comments", "totalCount"),
+        ("data", "node", "comments", "nodes"),
+        ("data", "node", "comments", "nodes", 0, "replies"),
+        ("data", "node", "comments", "nodes", 0, "replies", "totalCount"),
+    ],
+    ids=["data", "comments", "comments-total", "comments-nodes", "replies", "replies-total"],
+)
+def test_a_response_missing_a_connection_field_aborts_with_a_fixed_reason(path):
+    respond = serve([threaded()])
+    gh = FakeGitHub(lambda request: _without(path, respond(request)))
+    with pytest.raises(Aborted) as info:
+        fetch(gh)
+    assert info.value.reason == Reason.METADATA_RESPONSE_INVALID
+
+
+@pytest.mark.parametrize(
+    "identities",
+    [
+        json.dumps({"category_node_id": PINNED, "corpus_sha": "0" * 40}).encode(),
+        json.dumps({"category_node_id": PINNED}).encode(),
+    ],
+    ids=["other-sha", "missing"],
+)
+def test_phase_1_aborts_before_any_search_unless_identities_records_the_pinned_corpus(
+    tmp_path, identities
+):
+    gh = phase1_fake(WORLD, frozen=identities)
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh, identities)
+    assert info.value.reason == Reason.CORPUS_NOT_PINNED
+    assert [r.target for r in gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
+    assert not (tmp_path / "manifests" / "bots.json").exists()
