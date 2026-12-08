@@ -13,7 +13,7 @@ A read-only check on 2026-12-08 at the corpus commit `6f9411c7` found:
 
 A second check listed the commits that touched the form, reading only commit IDs and dates. It found:
 - The dropdown was introduced on 2025-11-03 (`af90fbb`).
-- Its options are unchanged from then to the corpus commit, which covers the development and holdout windows.
+- Its options are unchanged from then to the corpus commit, which covers the development window. The form after the cutoff was not checked.
 - Before that, the form had no platform field. Platform and version shared one free-text field.
 
 ## Decision
@@ -65,4 +65,5 @@ Binoy decided on 2026-12-08 (ticket #9).
 - **For the version-parser ticket:** two older form changes are expected to affect only the pre-window pool. Their dates were not checked: only the form at `555066c` (2024-10-11) and at the corpus commit were compared. The version-parser ticket confirms both before relying on this.
   - The first dropdown's option `Self-hosted Renovate` became `Self-hosted Renovate CLI`.
   - At `555066c`, the field `self-hosted-version` asked for platform and version together. At the corpus commit it asks for the version only.
+- If the form changed after the cutoff, a holdout value that is not in the frozen table, such as a new or renamed label, becomes platform-unknown under section 6. Only the CI holdout counts would show it, and it could affect the holdout minimum of 25 primary groups.
 - `platform_for` is the lookup that development collection (#12, #13) uses. A value it doesn't know, a blank field included, is platform-unknown.
