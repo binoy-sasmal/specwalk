@@ -52,6 +52,7 @@ def no_real_services(monkeypatch):
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(specwalk.github, "_run_gh", _blocked)
     monkeypatch.setattr(specwalk.hub, "_hf_download", _blocked)
+    monkeypatch.setattr(specwalk.hub, "_hf_files", _blocked)
 
 
 def exception_texts(exc):

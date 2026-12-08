@@ -18,6 +18,7 @@ from specwalk.github import TransportError, TransportTimeout
 class Command(StrEnum):
     STAGE_A_SETUP = "stage-a-setup"
     STAGE_A_PLATFORMS = "stage-a-platforms"
+    STAGE_A_EMBEDDING = "stage-a-embedding"
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class Allowed:
 COMMANDS: dict[Command, Allowed] = {
     Command.STAGE_A_SETUP: Allowed(frozenset(), frozenset(), frozenset()),
     Command.STAGE_A_PLATFORMS: Allowed(frozenset(), frozenset(), frozenset()),
+    Command.STAGE_A_EMBEDDING: Allowed(frozenset(), frozenset(), frozenset()),
 }
 
 
@@ -59,6 +61,9 @@ class Reason(StrEnum):
     PLATFORM_FORM_UNPARSEABLE = "platform_form_unparseable"
     PLATFORM_OVERRIDE_INVALID = "platform_override_invalid"
     PLATFORM_UNMAPPED = "platform_unmapped"
+    MODEL_DIR_NOT_EMPTY = "model_dir_not_empty"
+    EMBEDDING_NO_WEIGHTS = "embedding_no_weights"
+    EMBEDDING_DIGEST_MISMATCH = "embedding_digest_mismatch"
     TRANSPORT_ERROR = "transport_error"
     TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"

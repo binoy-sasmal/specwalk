@@ -18,3 +18,17 @@ def test_fake_writes_synthetic_files_with_known_digests(tmp_path):
         "config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
         "onnx/model.onnx": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     }
+
+
+def test_fake_metadata_gives_lfs_sha256_or_the_git_blob_id():
+    fake = FakeDownloader(
+        {"config.json": b"{}", "model.bin": b"w"},
+        lfs={"model.bin"},
+        served={"config.json": b"{}", "model.bin": b"", "extra.txt": b"{}"},  # what the Hub has
+    )
+
+    assert fake.file_metadata("org/model", "c" * 40) == {
+        "config.json": (None, "9e26dfeeb6e641a33dae4961196235bdb965b21b"),  # git hash-object
+        "model.bin": ("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", None),
+        "extra.txt": (None, "9e26dfeeb6e641a33dae4961196235bdb965b21b"),
+    }
