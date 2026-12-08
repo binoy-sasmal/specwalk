@@ -49,6 +49,7 @@ class Reason(StrEnum):
     SEARCH_CAP_REACHED = "search_cap_reached"
     SEARCH_INCOMPLETE = "search_incomplete"
     SEARCH_BOUNDARY_VIOLATION = "search_boundary_violation"
+    SEARCH_WORK_LIMIT = "search_work_limit"
     WORKTREE_DIRTY = "worktree_dirty"
     CATEGORY_NOT_UNIQUE = "category_not_unique"
     LEGACY_NODE_ID = "legacy_node_id"

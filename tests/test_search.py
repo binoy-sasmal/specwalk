@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from conftest import assert_no_sentinel, assert_search_before_cutoff, search_bounds
 
+import specwalk.search
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.github import FakeGitHub
 from specwalk.search import find_discussions, search_query
@@ -312,6 +313,36 @@ def test_a_count_that_changes_between_pages_aborts():
         find_discussions(gh, DECEMBER)
 
     assert (info.value.reason, info.value.detail) == (Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
+
+
+def endless_pager() -> FakeGitHub:
+    """Every page repeats one node and offers a new cursor: the strict pager can't stop it."""
+    pages = iter(range(10**9))
+    return FakeGitHub(
+        lambda request: search_page(1, [node(1, "2025-12-02T00:00:00Z")], f"c{next(pages)}", True)
+    )
+
+
+def test_a_pager_that_never_ends_hits_the_request_ceiling():
+    gh = endless_pager()
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_WORK_LIMIT
+    # 31 days x 3 split levels x 10 pages per slice under the cap, doubled.
+    assert len(gh.requests) == 1860
+
+
+def test_a_split_that_never_shrinks_hits_the_slice_ceiling(monkeypatch):
+    monkeypatch.setattr(specwalk.search, "split", lambda piece: [piece])  # injected fault
+    gh = world(spread(1000, 1, 31))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_WORK_LIMIT
+    assert len(gh.requests) == 186  # 31 days x 3 split levels, doubled
 
 
 BOUNDARY_ID = "D_kwDOSENTINEL41"

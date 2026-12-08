@@ -40,7 +40,14 @@ Binoy decided on 2026-12-08 (ticket #11).
 - **Completeness, before the drop.** Duplicates are removed first, then the slice's unique retrieved IDs must equal its reported count, or the run aborts with a new reason, `search_incomplete`. A duplicate therefore fails the check when it took the place of a missing ID: count 3 with pages `[a,b]`, `[b]` aborts, while `[a,b]`, `[b,c]` passes with one duplicate counted.
 - **Client-side re-check, against the slice.** Each unique result is re-checked against its own slice, which lies inside the window. Results outside it are dropped and counted as `out_of_window`, never kept as IDs. Slices don't overlap, so the kept IDs of different slices are disjoint.
 - **Records.** A completed slice records `query`, `start`, `end`, `reported`, `split: false`, `unique`, `duplicates`, `out_of_window` and `kept`. A split slice records `query`, `start`, `end`, `reported` and `split: true`. Records hold counts, never a dropped ID.
-- **New reasons.** `search_cap_reached`, `search_incomplete` and `search_boundary_violation` are aborts and take no detail.
+- **Work ceilings.** Each call has a hard ceiling derived from its span.
+  - **Slices:** `2 × 3 × days`, where days is the span's length in days, rounded up. The month, week and day levels each split the span into at most one slice per day, and the result is then doubled.
+  - **Requests:** the slice ceiling × 10, because `first: 100` means a slice under the cap fits in 10 pages.
+  - Reaching either ceiling aborts with a new reason, `search_work_limit`, before the next slice or request.
+  - December, for example, allows 186 slices and 1,860 requests, and the development window 1,092 and 10,920.
+  - This stops a pager that keeps offering new cursors (the strict pager only refuses a repeated one) and a split that never shrinks.
+- **Test timeout.** pytest-timeout, a dev dependency, fails any test after 60 s (`timeout = 60` in `pyproject.toml`), so a hang fails the run instead of stalling CI. It was shown with a planted bug that made a one-day slice split into itself: the run failed on the timeout after 62 s, and with the ceilings in place it fails in 1 s with `search_work_limit`.
+- **New reasons.** `search_cap_reached`, `search_incomplete`, `search_boundary_violation` and `search_work_limit` are aborts and take no detail.
 - **Metadata only.** The query selects `discussionCount`, the pager fields, and `id` and `createdAt` on `Discussion`. Those six pairs are on the ADR 0023 allow-list.
 - **Tests.**
   - An autouse fixture checks, after every test, that every recorded search request carries exactly one `created:` range and that both bounds are before the cutoff.

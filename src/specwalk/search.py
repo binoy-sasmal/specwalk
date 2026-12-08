@@ -4,6 +4,7 @@ Metadata only: IDs and creation times. A result outside its slice is kept only a
 or after the cutoff aborts the run before its ID or time is stored anywhere.
 """
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from specwalk.attempts import Aborted, Detail, Reason, Refused
@@ -14,6 +15,7 @@ from specwalk.paging import next_cursor
 from specwalk.windows import Span, contains, month_slices, split, utc, window
 
 CAP = 1000  # GitHub search returns at most 1,000 results per query
+_PAGES_PER_SLICE = 10  # `first: 100` below: a slice under the cap fits in 10 pages
 _SECOND = timedelta(seconds=1)
 
 # No category qualifier: the category is checked client-side by node ID (#12).
@@ -54,11 +56,16 @@ def _created(node: dict) -> datetime | None:
     return moment if moment is not None and moment.utcoffset() is not None else None
 
 
-def _search(gh: GitHub, query: str, after: str | None) -> dict:
-    return gh.graphql(_SEARCH_QUERY, {"query": query, "after": after})["data"]["search"]
+def _ceilings(span: Span) -> tuple[int, int]:
+    """(slices, requests) one call may use: every month split down to days, then doubled."""
+    days = -(-(span[1] - span[0]) // timedelta(days=1))
+    slices = 2 * 3 * days  # month, week and day levels each partition the span
+    return slices, slices * _PAGES_PER_SLICE
 
 
-def _page_through(gh: GitHub, query: str, first: dict) -> tuple[dict[str, str], int]:
+def _page_through(
+    fetch: Callable[[str, str | None], dict], query: str, first: dict
+) -> tuple[dict[str, str], int]:
     """Every unique Discussion on every page (ID -> createdAt) and the duplicates seen.
 
     Raised errors carry fixed values only, and never chain a node's value.
@@ -85,20 +92,35 @@ def _page_through(gh: GitHub, query: str, first: dict) -> tuple[dict[str, str], 
         cursor = next_cursor(page.get("pageInfo"), cursors)
         if cursor is None:
             return seen, duplicates
-        page = _search(gh, query, cursor)
+        page = fetch(query, cursor)
 
 
 def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]]:
     """Every discussion created in the span (ID -> createdAt) and one record per slice searched."""
-    pending = month_slices(window(*span))  # UTC months of a validated window
+    span = window(*span)
+    pending = month_slices(span)  # UTC months of a validated window
     for piece in pending:  # the builder's own guard also runs before the first call
         search_query(piece)
+    max_slices, max_requests = _ceilings(span)
+    requests = 0
+
+    def fetch(query: str, after: str | None) -> dict:
+        nonlocal requests
+        if requests >= max_requests:  # a pager or split that never ends
+            raise Aborted(Reason.SEARCH_WORK_LIMIT)
+        requests += 1
+        return gh.graphql(_SEARCH_QUERY, {"query": query, "after": after})["data"]["search"]
+
     found: dict[str, str] = {}
     records: list[dict] = []
+    searched = 0
     while pending:
+        if searched >= max_slices:
+            raise Aborted(Reason.SEARCH_WORK_LIMIT)
+        searched += 1
         piece = pending.pop(0)
         query = search_query(piece)
-        first = _search(gh, query, None)
+        first = fetch(query, None)
         record = {
             "query": query,
             "start": iso_z(piece[0]),
@@ -111,7 +133,7 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
             records.append(record | {"split": True})
             pending[:0] = split(piece)
             continue
-        seen, duplicates = _page_through(gh, query, first)
+        seen, duplicates = _page_through(fetch, query, first)
         if len(seen) != record["reported"]:  # completeness before the client-side drop
             raise Aborted(Reason.SEARCH_INCOMPLETE)
         kept = {i: c for i, c in seen.items() if contains(piece, datetime.fromisoformat(c))}
