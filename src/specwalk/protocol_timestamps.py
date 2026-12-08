@@ -53,7 +53,7 @@ class Timestamp(NamedTuple):
 
 
 def fetch_comments(gh: GitHub) -> list[dict[str, Any]]:
-    """Every comment on issue #1: author login, creation time and body."""
+    """Every comment on issue #1: node ID, author login, creation time and body."""
     comments: list[dict[str, Any]] = []
     issue_ids: set[str] = set()
     cursors: set[str] = set()

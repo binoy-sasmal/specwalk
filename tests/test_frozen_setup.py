@@ -1,6 +1,7 @@
 import hashlib
 
 import pytest
+from conftest import assert_no_sentinel
 
 from specwalk.attempts import Reason, Refused
 from specwalk.frozen_setup import Phase, require_frozen
@@ -221,3 +222,30 @@ def test_a_malformed_hash_line_in_any_counted_comment_aborts(tmp_path):
     comments = [broken, stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES})]
     with pytest.raises(ValueError):
         require_frozen(Phase.METADATA, comments, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "edited",
+    [b'{"platforms": []}', b"not json", b'{"override_file": "../x.json"}'],
+    ids=["key-dropped", "broken-json", "unsafe-name"],
+)
+def test_a_local_edit_to_a_frozen_platform_list_refuses_even_if_unreadable(
+    tmp_path, capsys, edited
+):
+    files = text_setup(WITH_OVERRIDE) | {"platform-overrides.json": OVERRIDES}
+    write(tmp_path, files | {"platforms.json": edited})
+    comments = [stamp("2026-12-08T10:00:00Z", files)]
+    assert_refused(capsys, Phase.TEXT, comments, tmp_path, ["platforms.json"])
+
+
+def test_errors_never_quote_the_override_name_or_the_hash_line(tmp_path):
+    files = text_setup(b'{"override_file": "SENTINEL-freeze-3b1e"}')
+    write(tmp_path, files)
+    with pytest.raises(ValueError) as info:
+        require_frozen(Phase.TEXT, [stamp("2026-12-08T10:00:00Z", files)], tmp_path)
+    assert_no_sentinel("SENTINEL-freeze-3b1e", exc=info.value)
+    broken = stamp("2026-12-08T10:00:00Z", {})
+    broken["body"] = broken["body"].replace("docs/plan.md", "docs/plan.md\nSENTINEL-freeze-3b1e")
+    with pytest.raises(ValueError) as info:
+        require_frozen(Phase.METADATA, [broken], tmp_path)
+    assert_no_sentinel("SENTINEL-freeze-3b1e", exc=info.value)

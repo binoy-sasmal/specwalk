@@ -61,16 +61,19 @@ def require_frozen(
     names = list(_REQUIRED[phase])
     for name in names:  # grows by the override file that platforms.json names
         path = manifests_dir / name
-        data = path.read_bytes() if path.is_file() else None
-        if data is not None and name == "platforms.json":
+        if not path.is_file():
+            unfrozen.append(name)
+            continue
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if newest.get(f"manifests/{name}") != digest:
+            unfrozen.append(name)
+            continue
+        digests[name] = digest
+        if name == "platforms.json":  # only the frozen version names the override
             override = _override_name(data)
             if override is not None:
                 names.append(override)
-        digest = None if data is None else hashlib.sha256(data).hexdigest()
-        if digest is None or newest.get(f"manifests/{name}") != digest:
-            unfrozen.append(name)
-        else:
-            digests[name] = digest
     for name in unfrozen:
         print(f"setup output not frozen: manifests/{name}")
     if unfrozen:

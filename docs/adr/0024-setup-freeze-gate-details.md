@@ -25,8 +25,8 @@ Binoy decided on 2026-12-08 (ticket #37). This amends ADR 0014 (the parser) and 
 - **Refusal.** Each file that fails is printed as `setup output not frozen: manifests/<name>`, then the gate refuses with `setup_not_frozen`. Only fixed or validated names are printed.
 - **Override file.**
   - `manifests/platforms.json` has a required top-level key `override_file`. Its value is either a bare file name in `manifests/` matching `[a-z0-9][a-z0-9._-]*\.json`, or `null`.
-  - The gate reads the name from the same bytes it hashes. A named file is required for the text phase; `null` requires none.
-  - A missing key, invalid JSON, a name of another shape, or a name that is itself a required file aborts.
+  - The gate reads the name only once `platforms.json` is frozen, from the same bytes it hashed, so a local edit refuses rather than aborts. A named file is required for the text phase; `null` requires none.
+  - In the frozen `platforms.json`, a missing key, invalid JSON, a name of another shape, or a name that is itself a required file aborts.
   - #9 may record the override file's hash under any other key; the gate doesn't read it.
 - **Record.** `require_frozen(phase, comments)` returns, per required file, `{"comment_id", "created_at"}` of the earliest counted comment that lists that path with that hash. #12 and #13 write it into their phase manifests. The caller fetches the comments with `fetch_comments`; the gate makes no external call.
 

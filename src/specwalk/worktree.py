@@ -7,9 +7,8 @@ from pathlib import Path
 
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.paths import REPO_ROOT
-from specwalk.protocol_timestamps import STAGE_A_COMMIT
+from specwalk.protocol_timestamps import PREREG, STAGE_A_COMMIT
 
-PREREG = "docs/pre-registration.md"
 # A partial clone's settings: a promisor remote, or the older repository extension.
 _PARTIAL_CLONE = r"^remote\..*\.promisor$|^extensions\.partialclone$"
 _FALSE = {"false", "no", "off", "0"}
