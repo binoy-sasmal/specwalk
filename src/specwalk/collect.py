@@ -35,7 +35,7 @@ USER_ADDITIONS = {
 }
 # The roster login pattern (ADR 0020) with an optional literal `[bot]` suffix (ADR 0030).
 _LOGIN = re.compile(r"[A-Za-z0-9-]+(?:\[bot\])?")
-MAX_PAGES = 100  # per connection: 5,000 comments, or 10,000 replies to one comment (ADR 0033)
+MAX_PAGES = 100  # per connection: 5,000 comments, or 20 + 99 × 100 = 9,920 replies (ADR 0033)
 
 _ACTOR = "__typename login ... on User { databaseId } ... on Bot { databaseId }"
 _REPLY = f"id createdAt lastEditedAt author {{ {_ACTOR} }}"

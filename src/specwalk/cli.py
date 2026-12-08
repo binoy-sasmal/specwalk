@@ -27,10 +27,10 @@ def _error_lines(error: BaseException) -> list[str]:
         if isinstance(current, TransportError):
             errors = ",".join(current.graphql_errors)
             status = "null" if current.exit_status is None else current.exit_status
-            kind = current.failure_kind or "null"
+            failure = current.failure_kind or "null"
             lines.append(
                 f"  category={current.category} graphql_errors={errors}"
-                f" exit_status={status} failure_kind={kind}"
+                f" exit_status={status} failure_kind={failure}"
             )
         lines += [
             f"  frame {frame.f_globals.get('__name__')}:{frame.f_code.co_name}:{line}"

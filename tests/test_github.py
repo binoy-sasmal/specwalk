@@ -449,6 +449,21 @@ def test_a_gateway_body_is_a_server_error_when_stderr_said_nothing(body, caplog,
     assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
 
 
+def test_gateway_words_inside_a_json_body_are_not_a_server_error(sleeps):
+    body = {"data": {"x": "we got a 502 Bad Gateway"}, "errors": [{"type": "FORBIDDEN"}]}
+    runner = SequenceRunner((1, json.dumps(body).encode(), b"gh: something"), OK)
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert (info.value.category, runner.calls) == ("auth", 1)
+
+
+def test_deeply_nested_json_on_exit_0_is_invalid_json():
+    runner = StubRunner(0, b"[" * 100_000, b"")
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert info.value.failure_kind == "invalid_json"
+
+
 def test_a_gateway_body_on_exit_0_is_not_read_as_a_server_error():
     runner = StubRunner(0, b"<html>502 Bad Gateway</html>", b"")
     with pytest.raises(TransportError) as info:

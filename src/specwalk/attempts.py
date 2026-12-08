@@ -281,5 +281,8 @@ def attempt(
         )
 
 
-def _counts_allowed(counts: dict[str, int], allowed: Allowed) -> bool:
-    return all(key in allowed.counts and type(n) is int for key, n in counts.items())
+def _counts_allowed(counts: object, allowed: Allowed) -> bool:
+    # Runs in the finally block too, so it must not raise: the outcome line is always written.
+    return isinstance(counts, dict) and all(
+        key in allowed.counts and type(n) is int for key, n in counts.items()
+    )

@@ -272,6 +272,16 @@ def test_an_aborted_run_records_no_counts_unless_every_count_is_allowed(
     assert_no_sentinel(SENTINEL, folder=tmp_path)
 
 
+def test_an_aborted_run_with_counts_that_are_not_a_dict_still_records_its_outcome(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(TransportError):
+        with attempt(log, clock, SETUP) as run:
+            run.counts = None  # type: ignore[assignment]
+            raise TransportError(1)
+    outcome = read_entries(log)[-1]
+    assert (outcome["reason"], outcome["counts"]) == ("transport_error", {})
+
+
 def test_a_refused_run_records_no_counts(tmp_path, synthetic_rules):
     log = tmp_path / "attempts.jsonl"
     with pytest.raises(Refused):

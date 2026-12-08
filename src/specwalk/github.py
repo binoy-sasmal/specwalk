@@ -140,6 +140,14 @@ def _graphql_error_types(stdout: bytes) -> tuple[str, ...]:
     return tuple(sorted({_graphql_error_kind(e) for e in errors}))
 
 
+def _parses(stdout: bytes) -> bool:
+    try:
+        json.loads(stdout)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 def _category(
     returncode: int, stdout: bytes, stderr: bytes, graphql_errors: tuple[str, ...]
 ) -> str:
@@ -148,7 +156,8 @@ def _category(
         text = body = ""
     else:
         text = stderr.decode("utf-8", errors="replace").lower()
-        body = stdout.decode("utf-8", errors="replace").lower()
+        # A proxy error page isn't JSON; a JSON body's data could quote the gateway words.
+        body = "" if _parses(stdout) else stdout.decode("utf-8", errors="replace").lower()
     if _HTTP_5XX.search(text):
         return "server_error"
     for name, needles in _STDERR_CATEGORIES:
@@ -307,7 +316,7 @@ class GhTransport:
                 kind = "invalid_utf8"
             except _GraphQLErrors:
                 kind = "graphql_errors"
-            except ValueError:  # JSONDecodeError, or output not in the expected shape
+            except (ValueError, RecursionError):  # undecodable, too deep, or the wrong shape
                 kind = "invalid_json"
         stdout, stderr = result.stdout or b"", result.stderr or b""
         return None, _failure(result.returncode, kind, stdout, stderr)

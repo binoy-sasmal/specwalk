@@ -16,7 +16,7 @@ Binoy decided on 2026-12-08 (ticket #66). This amends ADR 0019, ADR 0027 and ADR
   - A new fixed category, `server_error`, joins the closed set.
   - It applies on a nonzero exit when stderr holds an HTTP 5xx status (`HTTP 5nn`). That check runs before the other stderr needles.
   - Otherwise, when no stderr needle matched and the response body holds `502 bad gateway` or `504 gateway time`, the category is also `server_error`.
-  - The body is read only on a nonzero exit, and only the category name is kept.
+  - The body is read only on a nonzero exit, and only if it isn't JSON. A JSON body's data could quote those words; a proxy error page is not JSON. Only the category name is kept.
   - The order is now: HTTP 5xx in stderr, the ADR 0019 stderr needles, gateway bodies, GraphQL types, then `other`.
 - **Extensions codes (amends ADR 0019).**
   - A GraphQL error that carries no `type` contributes its `extensions.code`, if that code is on the list `undefinedField`, `argumentLiteralsIncompatible`, `MAX_NODE_LIMIT_EXCEEDED`. Any other code, or none, gives `unknown`.
@@ -35,7 +35,7 @@ Binoy decided on 2026-12-08 (ticket #66). This amends ADR 0019, ADR 0027 and ADR
 - **Lighter node query (amends ADR 0028).**
   - The discussion query asks for `comments(first: 50)`, and for `replies(first: 20)` on each comment.
   - The follow-up replies query still pages 100 at a time.
-  - Paging, `totalCount` checks and `MAX_PAGES` (100 per connection) are unchanged. The cap is therefore 5,000 comments per discussion, and 10,000 replies per comment.
+  - Paging, `totalCount` checks and `MAX_PAGES` (100 per connection) are unchanged. The cap is therefore 5,000 comments per discussion, and 9,920 replies per comment: the first page of 20, then 99 follow-up pages of 100.
 - **Bounded retry (amends ADR 0027's "retries belong to stage B").**
   - Each gh call is retried only on `server_error` or a timeout. There are at most 3 attempts, with a 2 s and then a 4 s wait before the second and third.
   - A retried response goes through the same parse, error classification and downstream checks as a first response.
