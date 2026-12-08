@@ -79,7 +79,13 @@ Binoy decided on 2026-12-08 (ticket #51). This amends ADR 0028.
 - **Stricter shape.** A response that leaves out a selected key now aborts rather than reading as
   `null`. If GitHub omits a key that the schema declares, the first live run shows it as
   `metadata_node_invalid` or `metadata_actor_invalid`.
-- **Comment conflicts include the first replies page.** A comment's projected record still holds
-  its first replies page while comments are paged, so two copies of one comment with different
-  first replies pages also abort with `metadata_id_conflict`.
+- **Comment conflicts include the first replies page.** While comments are paged, a comment's
+  record still holds its first replies page exactly as returned (cursors, counts and reply nodes
+  before projection). Two copies of one comment that differ there, even only in a cursor or an
+  unknown reply key, abort with `metadata_id_conflict`. This fails safe.
+- **What else is compared.** An answer is not compared with the comment that has its ID. A comment
+  or reply node with no `id` is still skipped by the pager, so the run aborts with
+  `metadata_incomplete`, not `metadata_node_invalid`.
+- **The attempt log comes first.** "Before any file is written" excludes `attempts.jsonl`, whose
+  start entry is written before any external call (ADR 0019).
 - **`require_frozen` returns a pair.** Phase 2 callers get the verified bytes the same way.

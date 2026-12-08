@@ -572,9 +572,9 @@ def test_phase_1_reads_identities_from_the_bytes_the_gate_verified(tmp_path, mon
     real_gate = collect.require_frozen
 
     def gate_then_swap(phase, comments, manifests_dir):
-        verified = real_gate(phase, comments, manifests_dir)
+        gated = real_gate(phase, comments, manifests_dir)
         (manifests_dir / "identities.json").write_bytes(swapped)  # changed after hashing
-        return verified
+        return gated
 
     monkeypatch.setattr(collect, "require_frozen", gate_then_swap)
     _, manifests = run_phase1(tmp_path, phase1_fake(WORLD))
@@ -735,6 +735,8 @@ def test_phase_1_aborts_before_any_search_unless_identities_records_the_pinned_c
         {"category_node_id": PINNED},
         {"repository_node_id": None, "category_node_id": PINNED},
         {"repository_node_id": "MDEwOlJlcG9zaXRvcnkx", "category_node_id": PINNED},
+        {"repository_node_id": 7, "category_node_id": PINNED},
+        {"repository_node_id": "R_", "category_node_id": PINNED},
         {"repository_node_id": "R_pinned"},
         {"repository_node_id": "R_pinned", "category_node_id": 7},
         {"repository_node_id": "R_pinned", "category_node_id": "MDE4OkRpc2N1c3Npb24="},
@@ -744,6 +746,8 @@ def test_phase_1_aborts_before_any_search_unless_identities_records_the_pinned_c
         "repo-missing",
         "repo-null",
         "repo-legacy",
+        "repo-int",
+        "repo-prefix-only",
         "category-missing",
         "category-int",
         "category-legacy",

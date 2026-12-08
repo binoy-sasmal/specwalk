@@ -102,17 +102,18 @@ def _actor(value: object) -> dict | None:
     return _fields(value, ("__typename", "login"), Reason.METADATA_ACTOR_INVALID, ("databaseId",))
 
 
-def _post(value: object, keys: tuple[str, ...]) -> dict:
+def _authored(value: object, keys: tuple[str, ...]) -> dict:
+    """A node (discussion, answer, comment or reply) reduced to `keys`, its author to an actor."""
     kept = _fields(value, keys, Reason.METADATA_NODE_INVALID)
     return kept | {"author": _actor(kept["author"])}
 
 
 def _comment(node: dict) -> dict:
-    return _post(node, _COMMENT_KEYS) | {"replies": node.get("replies")}  # paged next
+    return _authored(node, _COMMENT_KEYS) | {"replies": node.get("replies")}  # paged next
 
 
 def _reply(node: dict) -> dict:
-    return _post(node, _POST_KEYS)
+    return _authored(node, _POST_KEYS)
 
 
 def _connection(value: object) -> dict:
@@ -195,11 +196,13 @@ def fetch_discussion(gh: GitHub, discussion_id: str, span: Span, category_id: st
         raise Aborted(Reason.METADATA_NODE_INVALID)  # not a genuine category mismatch
     if category["id"] != category_id:
         return None
-    kept = _post(first, _DISCUSSION_KEYS)
+    # shortcut: later comment pages return the discussion again; only page 1's fields are kept and
+    # the rest are not compared with them. Compare them if a live run ever shows drift (ADR 0030).
+    kept = _authored(first, _DISCUSSION_KEYS)
     answer = kept["answer"]
     kept |= {
         "category": {"id": category["id"]},
-        "answer": None if answer is None else _post(answer, _POST_KEYS),
+        "answer": None if answer is None else _authored(answer, _POST_KEYS),
         "answerChosenBy": _actor(kept["answerChosenBy"]),
     }
     comments = _page_through(

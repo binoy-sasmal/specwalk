@@ -209,7 +209,7 @@ A setup output committed under `manifests/` on main whose current SHA-256 the ne
 _Avoid_: Freeze (alone; that word means the P3 freeze), committed or merged (when the timestamp is meant)
 
 **Phase manifest**:
-The committed record of one collection phase, for example `manifests/metadata-development.json` for phase 1. It records the gate's comment per frozen file, the search slices and the phase's counts, never discussion text (ADR 0024, ADR 0028).
+The committed record of one collection phase, for example `manifests/metadata-development.json` for phase 1. It records the gate's comment per frozen file, the search slices, the phase's counts and the attempt that wrote it, never discussion text (ADR 0024, ADR 0028, ADR 0030).
 _Avoid_: Collection manifest
 
 **Protocol state**:
