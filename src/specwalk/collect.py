@@ -7,7 +7,7 @@ variant is requested, and nothing read here is printed.
 import json
 import re
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from specwalk import paths
@@ -86,6 +86,23 @@ _DISCUSSION_KEYS = (
 )
 _COMMENT_KEYS = ("id", "createdAt", "lastEditedAt", "isAnswer", "author")
 _POST_KEYS = ("id", "createdAt", "lastEditedAt", "author")  # an answer or a reply
+_LOCK_REASONS = ("OFF_TOPIC", "RESOLVED", "SPAM", "TOO_HEATED")  # the schema's LockReason enum
+
+
+def _utc(value: object) -> bool:
+    moment = _moment(value)
+    return moment is not None and moment.utcoffset() == timedelta(0)
+
+
+# Each kept scalar's type and nullability (ADR 0032): nothing else reaches the raw file.
+_SCALARS: dict[str, Callable[[object], bool]] = {
+    "createdAt": _utc,
+    "lastEditedAt": lambda v: v is None or _utc(v),
+    "answerChosenAt": lambda v: v is None or _utc(v),
+    "locked": lambda v: type(v) is bool,
+    "isAnswer": lambda v: type(v) is bool,
+    "activeLockReason": lambda v: v is None or (isinstance(v, str) and v in _LOCK_REASONS),
+}
 
 
 def _fields(value: object, keys: tuple[str, ...], reason: Reason, optional=()) -> dict:
@@ -99,35 +116,48 @@ def _actor(value: object) -> dict | None:
     if value is None:
         return None
     # databaseId is selected on User and Bot only, so other actor types legitimately lack it.
-    return _fields(value, ("__typename", "login"), Reason.METADATA_ACTOR_INVALID, ("databaseId",))
+    kept = _fields(value, ("__typename", "login"), Reason.METADATA_ACTOR_INVALID, ("databaseId",))
+    key = kept.get("databaseId")
+    if not (
+        isinstance(kept["__typename"], str)
+        and isinstance(kept["login"], str)
+        and (key is None or type(key) is int)
+    ):
+        raise Aborted(Reason.METADATA_ACTOR_INVALID)
+    return kept
 
 
-def _authored(value: object, keys: tuple[str, ...]) -> dict:
-    """A node (discussion, answer, comment or reply) reduced to `keys`, its author to an actor."""
+def _authored(value: object, keys: tuple[str, ...], prefix: str) -> dict:
+    """A node (discussion, answer, comment or reply) reduced to `keys`, its author to an actor.
+    Its ID must carry `prefix` and every kept scalar must have its type."""
     kept = _fields(value, keys, Reason.METADATA_NODE_INVALID)
+    if not _pinned(kept["id"], prefix) or not all(
+        check(kept[key]) for key, check in _SCALARS.items() if key in kept
+    ):
+        raise Aborted(Reason.METADATA_NODE_INVALID)
     return kept | {"author": _actor(kept["author"])}
 
 
 def _discussion(node: dict) -> dict:
-    """A discussion's own fields, without its comments. A category without a string ID is
+    """A discussion's own fields, without its comments. A category without a well-formed ID is
     malformed, not a genuine category mismatch."""
-    kept = _authored(node, _DISCUSSION_KEYS)
+    kept = _authored(node, _DISCUSSION_KEYS, "D_")
     category, answer = kept["category"], kept["answer"]
-    if not (isinstance(category, dict) and isinstance(category.get("id"), str)):
+    if not (isinstance(category, dict) and _pinned(category.get("id"), "DIC_")):
         raise Aborted(Reason.METADATA_NODE_INVALID)
     return kept | {
         "category": {"id": category["id"]},
-        "answer": None if answer is None else _authored(answer, _POST_KEYS),
+        "answer": None if answer is None else _authored(answer, _POST_KEYS, "DC_"),
         "answerChosenBy": _actor(kept["answerChosenBy"]),
     }
 
 
 def _comment(node: dict) -> dict:
-    return _authored(node, _COMMENT_KEYS) | {"replies": node.get("replies")}  # paged next
+    return _authored(node, _COMMENT_KEYS, "DC_") | {"replies": node.get("replies")}  # paged next
 
 
 def _reply(node: dict) -> dict:
-    return _authored(node, _POST_KEYS)
+    return _authored(node, _POST_KEYS, "DC_")
 
 
 def _connection(value: object) -> dict:
