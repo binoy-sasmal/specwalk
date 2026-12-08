@@ -13,11 +13,12 @@ from test_frozen_setup import stamp
 from test_search import search_page
 from test_stage_a import SHARED, clean, clock, entries
 
+import specwalk.github
 from specwalk import cli, collect, paths, protocol_timestamps, search
 from specwalk.attempts import Aborted, Reason, Refused
 from specwalk.collect import bot_list, collect_metadata, fetch_discussion
 from specwalk.corpus import PINNED_SHA
-from specwalk.github import FakeGitHub, GhTransport
+from specwalk.github import FakeGitHub
 from specwalk.windows import WINDOWS
 
 DEVELOPMENT = WINDOWS["development"]
@@ -832,15 +833,19 @@ def warned_boundary_runner(fake: FakeGitHub):
     return run
 
 
-def test_a_warning_naming_a_boundary_result_never_shows_its_id(tmp_path, capsys):
-    gh = GhTransport(runner=warned_boundary_runner(phase1_fake(WORLD)))
-    with pytest.raises(Aborted) as info:
-        run_phase1(tmp_path, gh)
-    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+def test_a_warning_naming_a_boundary_result_never_shows_its_id(monkeypatch, tmp_path, capsys):
+    # The CLI builds its own GhTransport; only gh itself and the git check are stood in for.
+    monkeypatch.setattr(specwalk.github, "_run_gh", warned_boundary_runner(phase1_fake(WORLD)))
+    monkeypatch.setattr(cli, "collect_metadata", lambda gh: run_phase1(tmp_path, gh)[0])
+    assert cli.main(["collect", "metadata"]) == 1
     captured = capsys.readouterr()
-    assert captured.err.splitlines() == ["graphql warning: DEPRECATION"]  # the first slice aborts
-    assert HOLDOUT_ID not in captured.out
-    assert_no_sentinel(HOLDOUT_ID, exc=info.value, folder=tmp_path)
+    assert captured.out == ""
+    err = captured.err.splitlines()
+    assert err[0] == "graphql warning: DEPRECATION"  # the first slice aborts
+    assert err[1].startswith("aborted: search_boundary_violation (error record: ")
+    assert any(paths.ERRORS_DIR.iterdir())  # the error record is among the files checked
+    assert all(HOLDOUT_ID not in line for line in err)
+    assert_no_sentinel(HOLDOUT_ID, folder=tmp_path)
 
 
 @pytest.mark.parametrize(
