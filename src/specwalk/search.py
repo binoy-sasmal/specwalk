@@ -97,7 +97,7 @@ def _checked(page: dict, times: dict[str, datetime]) -> list[tuple[str, str]]:
             raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
         # Next-format IDs carry their type prefix; only a decodable legacy ID is refused as one,
         # anything else is malformed (ADR 0015, ADR 0032).
-        if not node_id.startswith("D_"):
+        if not (node_id.startswith("D_") and len(node_id) > 2):
             if is_legacy_id(node_id):
                 raise Refused(Reason.LEGACY_NODE_ID)
             raise Aborted(Reason.SEARCH_RESPONSE_INVALID)

@@ -275,7 +275,9 @@ def test_errors_never_quote_the_override_name_or_the_hash_line(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "comment_id", ["", "xyz", "IC"], ids=["empty", "arbitrary", "no-underscore"]
+    "comment_id",
+    ["", "xyz", "IC", "IC_"],
+    ids=["empty", "arbitrary", "no-underscore", "prefix-only"],
 )
 def test_a_malformed_cited_comment_id_aborts_rather_than_counting_as_legacy(tmp_path, comment_id):
     write(tmp_path, {"identities.json": IDENTITIES})

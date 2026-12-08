@@ -30,13 +30,13 @@ Binoy decided on 2026-12-08 (ticket #64). This amends ADR 0015, ADR 0024, ADR 00
 - **Issue #1 comment shape (H03, H04; amends ADR 0031).** All of these abort with `timestamps_incomplete`. Like the existing count rules, they run before any comment is filtered or parsed:
   - On every page, `totalCount` must be an exact non-negative integer, before it is compared with the first page's. A `bool`, a float or a negative count aborts.
   - Every comment must have:
-    - an ID that is a string, either `IC_`-prefixed or a decodable legacy ID;
+    - an ID that is a string, either `IC_` with something after it or a decodable legacy ID;
     - an `author` key, holding an explicit null (a deleted account) or an object with a string `login`;
     - a string `body`;
     - an offset-aware `createdAt`.
     A missing `author` key, or an author without a `login`, aborts.
   - Here a legacy ID passes the shape check. Only the gate refuses it, and only for a comment it cites, so a legacy ID on an unrelated comment doesn't block the gate.
-- **Legacy IDs (H05; amends ADR 0015, ADR 0024, ADR 0027, ADR 0029).** `legacy_node_id` is reserved for an ID that decodes as a legacy ID. The decoder is the one the warning check uses: base64 of `0<digits>:<Type><digits>`. Any other ID that lacks the prefix is malformed:
+- **Legacy IDs (H05; amends ADR 0015, ADR 0024, ADR 0027, ADR 0029).** `legacy_node_id` is reserved for an ID that decodes as a legacy ID. The decoder is the one the warning check uses: base64 of `0<digits>:<Type><digits>`. Any other ID without its prefix, or with nothing after the prefix, is malformed:
   - In the search, it aborts with `search_response_invalid`.
   - For a comment the gate cites, it aborts with `timestamps_incomplete`.
 

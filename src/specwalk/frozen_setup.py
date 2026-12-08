@@ -94,7 +94,7 @@ def require_frozen(
 def _cited(timestamp: Timestamp) -> dict[str, str]:
     # Next-format IDs carry their type prefix; only a decodable legacy ID is refused as one,
     # anything else is malformed (ADR 0015, ADR 0032).
-    if not timestamp.comment_id.startswith("IC_"):
+    if not (timestamp.comment_id.startswith("IC_") and len(timestamp.comment_id) > 3):
         if is_legacy_id(timestamp.comment_id):
             raise Refused(Reason.LEGACY_NODE_ID)
         raise Aborted(Reason.TIMESTAMPS_INCOMPLETE)

@@ -442,8 +442,8 @@ def test_a_legacy_discussion_id_is_refused():
 
 @pytest.mark.parametrize(
     "node_id",
-    ["", "xyz", "DC_kwDO1", "MDEy"],
-    ids=["empty", "arbitrary", "other-type", "undecodable"],
+    ["", "xyz", "DC_kwDO1", "MDEy", "D_"],
+    ids=["empty", "arbitrary", "other-type", "undecodable", "prefix-only"],
 )
 def test_a_malformed_discussion_id_aborts_rather_than_counting_as_legacy(node_id):
     gh = scripted(search_page(1, [{"id": node_id, "createdAt": "2025-12-02T00:00:00Z"}]))

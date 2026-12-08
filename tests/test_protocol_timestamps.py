@@ -365,6 +365,7 @@ MISSING = object()
         ("id", ""),
         ("id", "xyz"),
         ("id", "IC"),
+        ("id", "IC_"),
     ],
     ids=[
         "author-missing",
@@ -379,6 +380,7 @@ MISSING = object()
         "id-empty",
         "id-arbitrary",
         "id-no-underscore",
+        "id-prefix-only",
     ],
 )
 def test_a_malformed_comment_aborts_before_any_filtering(field, value):

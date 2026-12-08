@@ -81,6 +81,8 @@ def test_a_test_that_writes_under_the_repo_data_folders_fails(folder):
     try:
         with pytest.raises(AssertionError, match="repo's data/ or manifests/"):
             probe.open("xb")
+        # Recorded too, so the autouse fixture fails a test even if the code swallowed the raise.
+        assert conftest.WRITES == [str(probe)]
     finally:
         conftest.WRITES.clear()  # the guard recorded it; this test expected that
 

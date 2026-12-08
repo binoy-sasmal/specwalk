@@ -111,7 +111,7 @@ def _well_formed(comment: object) -> bool:
         moment = None
     return (
         isinstance(comment_id, str)
-        and (comment_id.startswith("IC_") or is_legacy_id(comment_id))
+        and ((comment_id.startswith("IC_") and len(comment_id) > 3) or is_legacy_id(comment_id))
         and (author is None or (isinstance(author, dict) and isinstance(author.get("login"), str)))
         and isinstance(comment.get("body"), str)
         and moment is not None
