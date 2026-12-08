@@ -46,7 +46,8 @@ Binoy decided on 2026-12-08 (ticket #9).
   - `manifests/platform-overrides.json`, written and reviewed by the author: a JSON object of option → module name or `null`.
   - `null` means platform-unknown.
   - An entry may only fill an option that has no derived mapping, with a listed module or `null`. An entry for an already mapped option, for a key that isn't a current option or for a value that is neither a module nor null refuses with `platform_override_invalid`. So does a file that isn't a JSON object, and two keys with the same alias key.
-  - Any option still unresolved is printed by name, and setup refuses with `platform_unmapped`.
+  - A key repeated in the file refuses too, which `json.loads` alone would hide.
+  - Any option still unresolved is printed by name, quoted so it prints as one escaped line, and setup refuses with `platform_unmapped`.
 - **The manifest.** `platforms.json` holds:
   - the shared fields;
   - the form path and field id;

@@ -90,11 +90,11 @@ def alias_table(
             raise Refused(Reason.PLATFORM_OVERRIDE_INVALID)
         filled[key] = value
     unmapped = [o for o in options if derived[normalise(o)] is None and normalise(o) not in filled]
-    for option in unmapped:
-        print(f"unmapped platform option: {option}")
+    for option in unmapped:  # quoted, so corpus text prints as one escaped line (ADR-0020)
+        print(f"unmapped platform option: {option!r}")
     if unmapped:
         raise Refused(Reason.PLATFORM_UNMAPPED)
-    return {key: filled[key] if key in filled else module for key, module in derived.items()}
+    return {key: filled.get(key, module) for key, module in derived.items()}
 
 
 def platform_for(value: str, aliases: dict[str, str | None]) -> str | None:
@@ -102,13 +102,20 @@ def platform_for(value: str, aliases: dict[str, str | None]) -> str | None:
     return aliases.get(normalise(value))
 
 
+def _no_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object, refusing a repeated key that json.loads would silently collapse."""
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("repeated key")
+    return dict(pairs)
+
+
 def _overrides(path: Path) -> tuple[dict[str, object], str | None]:
     """The override entries and the SHA-256 of the bytes they were parsed from; none if absent."""
-    if not path.is_file():
+    if not path.exists():  # a folder in its place fails to read and aborts
         return {}, None
     data = path.read_bytes()
     try:
-        overrides = json.loads(data)
+        overrides = json.loads(data, object_pairs_hook=_no_repeats)
     except ValueError:
         raise Refused(Reason.PLATFORM_OVERRIDE_INVALID) from None
     if not isinstance(overrides, dict):

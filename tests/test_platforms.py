@@ -25,7 +25,7 @@ ALIASES = {
     "hubhost.com": "hubhost",
     "hubhost enterprise server": "hubhost",
     "labhost (.com or self-hosted)": "labhost",
-    "other (please specify)": None,
+    "none of these (say which)": None,
 }
 
 
@@ -37,7 +37,7 @@ ALIASES = {
         ("LabHost (.com or self-hosted)", "labhost"),
         ("  hubhost.COM \n", "hubhost"),  # case and surrounding whitespace
         ("HubHost \t Enterprise\nServer", "hubhost"),  # inner whitespace runs
-        ("Other (please specify)", None),  # an option mapped to platform-unknown
+        ("None of these (say which)", None),  # an option mapped to platform-unknown
         ("HubHostEnterprise Server", None),  # whitespace collapses, never vanishes
         ("Something else", None),  # not an option: platform-unknown
         ("", None),
@@ -48,7 +48,7 @@ def test_platform_for_is_case_and_whitespace_insensitive(value, platform):
 
 
 def test_normalise_collapses_whitespace_and_case():
-    assert normalise("  GitLab \t(.com  or\nSelf-Hosted) ") == "gitlab (.com or self-hosted)"
+    assert normalise("  LabHost \t(.com  or\nSelf-Hosted) ") == "labhost (.com or self-hosted)"
 
 
 def test_platform_list_is_the_lowercased_subfolders_only():
@@ -92,7 +92,7 @@ def dropdown(*options: str, kind: str = "dropdown", field: str = "self-hosted-pl
 
 
 GOOD_FORM = form(
-    dropdown("'HubHost.com'", "'HubHost Enterprise Server'", "'Other (please specify)'")
+    dropdown("'HubHost.com'", "'HubHost Enterprise Server'", "'None of these (say which)'")
 )
 
 
@@ -100,7 +100,7 @@ def test_form_options_reads_the_platform_dropdown():
     assert form_options(GOOD_FORM) == [
         "HubHost.com",
         "HubHost Enterprise Server",
-        "Other (please specify)",
+        "None of these (say which)",
     ]
 
 
@@ -159,27 +159,34 @@ def test_alias_table_maps_each_option_naming_exactly_one_module():
 
 
 def test_alias_table_stops_naming_every_option_without_a_mapping(capsys):
-    options = ["HubHost.com", "Bucket Server", "HubHosting", "Other (please specify)"]
+    options = [
+        "HubHost.com",
+        "Bucket Server",
+        "HubHosting",
+        "None of these (say which)",
+        "Two\nlines\x1b[2J",
+    ]
 
     with pytest.raises(Refused) as info:
         alias_table(options, PLATFORMS, {})
 
     assert info.value.reason == Reason.PLATFORM_UNMAPPED
-    assert capsys.readouterr().out.splitlines() == [
-        "unmapped platform option: Bucket Server",  # two modules match
-        "unmapped platform option: HubHosting",  # a module name must be whole words
-        "unmapped platform option: Other (please specify)",  # no module matches
+    assert capsys.readouterr().out.splitlines() == [  # quoted: one escaped line per option
+        "unmapped platform option: 'Bucket Server'",  # two modules match
+        "unmapped platform option: 'HubHosting'",  # a module name must be whole words
+        "unmapped platform option: 'None of these (say which)'",  # no module matches
+        "unmapped platform option: 'Two\\nlines\\x1b[2J'",  # no raw newline or escape code
     ]
 
 
 def test_an_override_fills_a_gap_including_with_platform_unknown():
-    options = ["HubHost.com", "Bucket Server", "Other (please specify)"]
-    overrides = {"bucket  SERVER": "bucket-server", "Other (please specify)": None}
+    options = ["HubHost.com", "Bucket Server", "None of these (say which)"]
+    overrides = {"bucket  SERVER": "bucket-server", "None of these (say which)": None}
 
     assert alias_table(options, PLATFORMS, overrides) == {
         "hubhost.com": "hubhost",
         "bucket server": "bucket-server",
-        "other (please specify)": None,
+        "none of these (say which)": None,
     }
 
 
@@ -244,7 +251,7 @@ def run(gh, manifests):
     return setup_platforms(gh, clock, manifests, code_state=clean)
 
 
-OVERRIDE = b'{\n  "Other (please specify)": null\n}\n'
+OVERRIDE = b'{\n  "None of these (say which)": null\n}\n'
 
 
 def test_setup_records_the_platform_list_alias_table_and_override_file(tmp_path):
@@ -260,7 +267,7 @@ def test_setup_records_the_platform_list_alias_table_and_override_file(tmp_path)
         "aliases": {
             "hubhost.com": "hubhost",
             "hubhost enterprise server": "hubhost",
-            "other (please specify)": None,
+            "none of these (say which)": None,
         },
         "override_file": "platform-overrides.json",
         "override_sha256": hashlib.sha256(OVERRIDE).hexdigest(),
@@ -289,11 +296,15 @@ def test_setup_records_no_override_file_when_none_exists(tmp_path):
 @pytest.mark.parametrize(
     ("override", "code"),
     [
-        (None, "platform_unmapped"),  # "Other (please specify)" has no mapping
+        (None, "platform_unmapped"),  # "None of these (say which)" has no mapping
         (b"{not json", "platform_override_invalid"),
-        (b'["Other (please specify)"]', "platform_override_invalid"),
+        (b'["None of these (say which)"]', "platform_override_invalid"),
+        (  # json.loads alone would keep the last value
+            b'{"None of these (say which)": null, "None of these (say which)": "hubhost"}',
+            "platform_override_invalid",
+        ),
     ],
-    ids=["unmapped", "not-json", "not-an-object"],
+    ids=["unmapped", "not-json", "not-an-object", "repeated-key"],
 )
 def test_setup_stops_with_nothing_written(tmp_path, override, code):
     if override is not None:
@@ -304,6 +315,16 @@ def test_setup_stops_with_nothing_written(tmp_path, override, code):
 
     assert "platforms.json" not in [p.name for p in tmp_path.iterdir()]
     assert (entries(tmp_path)[-1]["outcome"], entries(tmp_path)[-1]["reason"]) == ("refused", code)
+
+
+def test_setup_aborts_when_the_override_path_is_not_a_file(tmp_path):
+    (tmp_path / "platform-overrides.json").mkdir()
+
+    with pytest.raises(OSError):
+        run(platforms_fake(), tmp_path)
+
+    assert "platforms.json" not in [p.name for p in tmp_path.iterdir()]
+    assert entries(tmp_path)[-1]["outcome"] == "aborted"
 
 
 @pytest.mark.parametrize("with_override", [True, False])
