@@ -33,7 +33,8 @@ USER_ADDITIONS = {
     "result": "none",
     "accounts": [],
 }
-_LOGIN = re.compile(r"[A-Za-z0-9-]+")  # the roster login pattern (ADR 0020)
+# The roster login pattern (ADR 0020) with an optional literal `[bot]` suffix (ADR 0030).
+_LOGIN = re.compile(r"[A-Za-z0-9-]+(?:\[bot\])?")
 MAX_PAGES = 100  # per connection: 10,000 comments, or replies to one comment (ADR 0028)
 
 _ACTOR = "__typename login ... on User { databaseId } ... on Bot { databaseId }"
@@ -69,6 +70,66 @@ query($id: ID!, $after: String) {{
 """
 
 
+# The keys kept per level: exactly what the queries select, so the raw file has its own field
+# boundary. Each is required; an explicit null is a value. Connections are paged separately.
+_DISCUSSION_KEYS = (
+    "id",
+    "createdAt",
+    "lastEditedAt",
+    "category",
+    "locked",
+    "activeLockReason",
+    "author",
+    "answer",
+    "answerChosenAt",
+    "answerChosenBy",
+)
+_COMMENT_KEYS = ("id", "createdAt", "lastEditedAt", "isAnswer", "author")
+_POST_KEYS = ("id", "createdAt", "lastEditedAt", "author")  # an answer or a reply
+
+
+def _fields(value: object, keys: tuple[str, ...], reason: Reason, optional=()) -> dict:
+    """Only `keys` (each required) and any `optional` keys present; aborts if a key is missing."""
+    if not isinstance(value, dict) or not all(key in value for key in keys):
+        raise Aborted(reason)
+    return {key: value[key] for key in (*keys, *optional) if key in value}
+
+
+def _actor(value: object) -> dict | None:
+    if value is None:
+        return None
+    # databaseId is selected on User and Bot only, so other actor types legitimately lack it.
+    return _fields(value, ("__typename", "login"), Reason.METADATA_ACTOR_INVALID, ("databaseId",))
+
+
+def _authored(value: object, keys: tuple[str, ...]) -> dict:
+    """A node (discussion, answer, comment or reply) reduced to `keys`, its author to an actor."""
+    kept = _fields(value, keys, Reason.METADATA_NODE_INVALID)
+    return kept | {"author": _actor(kept["author"])}
+
+
+def _discussion(node: dict) -> dict:
+    """A discussion's own fields, without its comments. A category without a string ID is
+    malformed, not a genuine category mismatch."""
+    kept = _authored(node, _DISCUSSION_KEYS)
+    category, answer = kept["category"], kept["answer"]
+    if not (isinstance(category, dict) and isinstance(category.get("id"), str)):
+        raise Aborted(Reason.METADATA_NODE_INVALID)
+    return kept | {
+        "category": {"id": category["id"]},
+        "answer": None if answer is None else _authored(answer, _POST_KEYS),
+        "answerChosenBy": _actor(kept["answerChosenBy"]),
+    }
+
+
+def _comment(node: dict) -> dict:
+    return _authored(node, _COMMENT_KEYS) | {"replies": node.get("replies")}  # paged next
+
+
+def _reply(node: dict) -> dict:
+    return _authored(node, _POST_KEYS)
+
+
 def _connection(value: object) -> dict:
     """A connection page with its count and nodes; aborts on any other shape."""
     if not (
@@ -80,8 +141,14 @@ def _connection(value: object) -> dict:
     return value
 
 
-def _page_through(first: object, more: Callable[[str], object]) -> list[dict]:
-    """Every unique node of a connection; aborts unless their number equals its totalCount."""
+def _page_through(
+    first: object, more: Callable[[str], object], project: Callable[[dict], dict]
+) -> list[dict]:
+    """Every unique node of a connection, each reduced by `project`.
+
+    Aborts unless every page reports the same totalCount and the unique nodes number exactly
+    that, or if two records for one ID disagree on a kept field.
+    """
     first = _connection(first)
     nodes: dict[str, dict] = {}
     cursors: set[str] = set()
@@ -89,7 +156,9 @@ def _page_through(first: object, more: Callable[[str], object]) -> list[dict]:
     while True:
         for node in page["nodes"]:
             if node and isinstance(node.get("id"), str):  # anything else: the count check fails
-                nodes[node["id"]] = node
+                kept = project(node)
+                if nodes.setdefault(node["id"], kept) != kept:
+                    raise Aborted(Reason.METADATA_ID_CONFLICT)
         cursor = next_cursor(page.get("pageInfo"), cursors)
         if cursor is None:
             break
@@ -97,6 +166,8 @@ def _page_through(first: object, more: Callable[[str], object]) -> list[dict]:
             raise Aborted(Reason.METADATA_WORK_LIMIT)
         pages += 1
         page = _connection(more(cursor))
+        if page["totalCount"] != first["totalCount"]:  # the connection changed mid-run
+            raise Aborted(Reason.METADATA_INCOMPLETE)
     if len(nodes) != first["totalCount"]:
         raise Aborted(Reason.METADATA_INCOMPLETE)
     return list(nodes.values())
@@ -134,14 +205,22 @@ def fetch_discussion(gh: GitHub, discussion_id: str, span: Span, category_id: st
         return _requested(gh.graphql(_REPLIES_QUERY, variables), comment_id).get("replies")
 
     first = discussion_page(None)
-    if (first.get("category") or {}).get("id") != category_id:
+    kept = _discussion(first)
+    if kept["category"]["id"] != category_id:
         return None
-    comments = _page_through(first.get("comments"), lambda c: discussion_page(c).get("comments"))
+
+    def later_comments(after: str) -> object:
+        page = discussion_page(after)
+        if _discussion(page) != kept:  # the discussion comes back on every comments page
+            raise Aborted(Reason.METADATA_ID_CONFLICT)
+        return page.get("comments")
+
+    comments = _page_through(first.get("comments"), later_comments, _comment)
     for comment in comments:
         comment["replies"] = _page_through(
-            comment.get("replies"), lambda c, i=comment["id"]: replies_page(i, c)
+            comment["replies"], lambda c, i=comment["id"]: replies_page(i, c), _reply
         )
-    return first | {"comments": comments}
+    return kept | {"comments": comments}
 
 
 def _moment(value: object) -> datetime | None:
@@ -169,17 +248,27 @@ def bot_list(discussions: list[dict]) -> list[dict]:
     bots: dict[int, str] = {}
     for discussion in discussions:
         for actor, time in _actions(discussion):
+            if actor is None:  # an explicit null: a deleted account
+                continue
+            if not (isinstance(actor, dict) and isinstance(actor.get("__typename"), str)):
+                raise Aborted(Reason.METADATA_ACTOR_INVALID)  # not silently a non-bot
             moment = _moment(time)
-            if not actor or actor.get("__typename") != "Bot" or moment is None or moment >= CUTOFF:
+            if actor["__typename"] != "Bot" or moment is None or moment >= CUTOFF:
                 continue
             login, key = actor.get("login"), actor.get("databaseId")
             if type(key) is not int or not isinstance(login, str) or not _LOGIN.fullmatch(login):
                 raise Aborted(Reason.METADATA_ACTOR_INVALID)  # never shows the value
-            bots[key] = login
+            if bots.setdefault(key, login) != login:  # one account, two logins
+                raise Aborted(Reason.METADATA_ID_CONFLICT)
     return sorted(
         ({"login": login, "database_id": key} for key, login in bots.items()),
         key=lambda bot: bot["login"],
     )
+
+
+def _pinned(value: object, prefix: str) -> bool:
+    """A next-format node ID: its type prefix and more (legacy IDs are base64, ADR 0015)."""
+    return isinstance(value, str) and value.startswith(prefix) and len(value) > len(prefix)
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -200,12 +289,17 @@ def collect_metadata(
     log = manifests_dir / "attempts.jsonl"
     with attempt(log, clock, Command.COLLECT_METADATA, phase=Phase.METADATA, window=WINDOW) as run:
         specwalk_commit = code_state()
-        gate = require_frozen(
+        gate, verified = require_frozen(
             Phase.METADATA, fetch_comments(gh), manifests_dir
         )  # before any search
-        identities = json.loads((manifests_dir / "identities.json").read_bytes())
+        identities = json.loads(verified["identities.json"])  # the attested bytes, not a re-read
         if identities.get("corpus_sha") != PINNED_SHA:  # frozen at stage A; no history re-fetch
             raise Aborted(Reason.IDENTITIES_CORPUS_MISMATCH)
+        if not (
+            _pinned(identities.get("repository_node_id"), "R_")
+            and _pinned(identities.get("category_node_id"), "DIC_")
+        ):  # checked before any search, so a bad ID can't pass as an empty or off-category run
+            raise Aborted(Reason.IDENTITIES_IDS_INVALID)
         span = WINDOWS[WINDOW]
         found, slices = find_discussions(gh, span)
         kept = []
@@ -220,9 +314,11 @@ def collect_metadata(
             "in_category": len(kept),
             "bots": len(bots),
         }
+        # Provenance first: a failure here must leave no raw file behind (ADR 0030).
+        shared = shared_fields(clock, gh, specwalk_commit, identities["corpus_sha"])
+        shared["attempt"] = run.id  # binds both manifests and the raw file to this one attempt
         raw_name = f"{WINDOW}-{run.id}.json"
         _write_json(paths.RAW_DIR / "metadata" / raw_name, kept)
-        shared = shared_fields(clock, gh, specwalk_commit, identities["corpus_sha"])
         _write_json(
             manifests_dir / "bots.json", shared | {"bots": bots, "user_additions": USER_ADDITIONS}
         )
