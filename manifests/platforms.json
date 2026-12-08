@@ -1,0 +1,32 @@
+{
+  "aliases": {
+    "forgejo": "forgejo",
+    "gitea": "gitea",
+    "github enterprise server": "github",
+    "github.com": "github",
+    "gitlab (.com or self-hosted)": "gitlab",
+    "other (please specify)": null
+  },
+  "corpus_sha": "6f9411c7d48238544861baca9b6b484d73899b39",
+  "extracted_at": "2026-12-08T10:41:10Z",
+  "form": ".github/DISCUSSION_TEMPLATE/request-help.yml",
+  "form_field": "self-hosted-platform",
+  "gh_version": "2.98.0",
+  "override_file": "platform-overrides.json",
+  "override_sha256": "541456461c3b3eb5077a0cac33e2425169bfe29777d39a20815da08746547d00",
+  "platforms": [
+    "azure",
+    "bitbucket",
+    "bitbucket-server",
+    "codecommit",
+    "forgejo",
+    "gerrit",
+    "gitea",
+    "github",
+    "gitlab",
+    "local",
+    "scm-manager",
+    "utils"
+  ],
+  "specwalk_commit": "c3a69e18ab546946d348ddafb63ca99466aeb3fe"
+}
