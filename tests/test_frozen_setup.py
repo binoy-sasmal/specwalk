@@ -3,11 +3,12 @@ import hashlib
 import pytest
 from conftest import assert_no_sentinel
 
-from specwalk.attempts import Reason, Refused
+from specwalk.attempts import Aborted, Reason, Refused
 from specwalk.frozen_setup import Phase, require_frozen
 
 RUN = "https://github.com/binoy-sasmal/specwalk/actions/runs/1"
 IDENTITIES = b'{"roster": []}\n'
+LEGACY = "MDEyOklzc3VlQ29tbWVudDE="  # base64 of "012:IssueComment1": a decodable legacy ID
 EDITED = b'{"roster": [1]}\n'
 
 
@@ -220,7 +221,7 @@ def test_records_match_on_path_so_identical_files_keep_their_own_comment(tmp_pat
 
 def test_a_legacy_comment_id_is_never_recorded(tmp_path):
     write(tmp_path, {"identities.json": IDENTITIES})
-    comments = [stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, "MDEyOklzc3Vl")]
+    comments = [stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, LEGACY)]
     with pytest.raises(Refused) as info:
         require_frozen(Phase.METADATA, comments, tmp_path)
     assert info.value.reason == Reason.LEGACY_NODE_ID
@@ -230,7 +231,7 @@ def test_a_legacy_admitting_comment_id_is_never_recorded(tmp_path):
     write(tmp_path, {"identities.json": IDENTITIES})
     comments = [
         stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, "IC_1"),
-        stamp("2026-12-08T11:00:00Z", {"identities.json": IDENTITIES}, "MDEyOklzc3Vl"),
+        stamp("2026-12-08T11:00:00Z", {"identities.json": IDENTITIES}, LEGACY),
     ]
     with pytest.raises(Refused) as info:
         require_frozen(Phase.METADATA, comments, tmp_path)
@@ -271,3 +272,16 @@ def test_errors_never_quote_the_override_name_or_the_hash_line(tmp_path):
     with pytest.raises(ValueError) as info:
         require_frozen(Phase.METADATA, [broken], tmp_path)
     assert_no_sentinel("SENTINEL-freeze-3b1e", exc=info.value)
+
+
+@pytest.mark.parametrize(
+    "comment_id",
+    ["", "xyz", "IC", "IC_"],
+    ids=["empty", "arbitrary", "no-underscore", "prefix-only"],
+)
+def test_a_malformed_cited_comment_id_aborts_rather_than_counting_as_legacy(tmp_path, comment_id):
+    write(tmp_path, {"identities.json": IDENTITIES})
+    comments = [stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, comment_id)]
+    with pytest.raises(Aborted) as info:
+        require_frozen(Phase.METADATA, comments, tmp_path)
+    assert info.value.reason == Reason.TIMESTAMPS_INCOMPLETE

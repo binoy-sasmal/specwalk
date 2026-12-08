@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from specwalk import paths
-from specwalk.attempts import Reason, Refused
+from specwalk.attempts import Aborted, Reason, Refused
+from specwalk.github import is_legacy_id
 from specwalk.protocol_timestamps import Timestamp, counted_timestamps
 
 
@@ -91,7 +92,10 @@ def require_frozen(
 
 
 def _cited(timestamp: Timestamp) -> dict[str, str]:
-    # Next-format IDs carry their type prefix; legacy IDs are base64, with no "_" (ADR 0015).
-    if not timestamp.comment_id.startswith("IC_"):
-        raise Refused(Reason.LEGACY_NODE_ID)
+    # Next-format IDs carry their type prefix; only a decodable legacy ID is refused as one,
+    # anything else is malformed (ADR 0015, ADR 0032).
+    if not (timestamp.comment_id.startswith("IC_") and len(timestamp.comment_id) > 3):
+        if is_legacy_id(timestamp.comment_id):
+            raise Refused(Reason.LEGACY_NODE_ID)
+        raise Aborted(Reason.TIMESTAMPS_INCOMPLETE)
     return {"comment_id": timestamp.comment_id, "created_at": timestamp.created_at}

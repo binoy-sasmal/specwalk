@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.clock import iso_z
 from specwalk.corpus import CUTOFF, NAME, OWNER
-from specwalk.github import GitHub
+from specwalk.github import GitHub, is_legacy_id
 from specwalk.paging import next_cursor
 from specwalk.windows import Span, contains, month_slices, split, utc, window
 
@@ -95,9 +95,12 @@ def _checked(page: dict, times: dict[str, datetime]) -> list[tuple[str, str]]:
         moment, node_id = _created(node), node.get("id")
         if moment is None or not isinstance(node_id, str):
             raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
-        # Next-format IDs carry their type prefix; legacy base64 IDs have no "_" (ADR 0015).
-        if not node_id.startswith("D_"):
-            raise Refused(Reason.LEGACY_NODE_ID)
+        # Next-format IDs carry their type prefix; only a decodable legacy ID is refused as one,
+        # anything else is malformed (ADR 0015, ADR 0032).
+        if not (node_id.startswith("D_") and len(node_id) > 2):
+            if is_legacy_id(node_id):
+                raise Refused(Reason.LEGACY_NODE_ID)
+            raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
         if times.setdefault(node_id, moment) != moment:  # instants, so Z and +00:00 agree
             raise Aborted(Reason.SEARCH_ID_CONFLICT, Detail.TIME_CONFLICT)
         checked.append((node_id, node["createdAt"]))
@@ -154,6 +157,7 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
     found: dict[str, str] = {}
     times: dict[str, datetime] = {}  # every ID checked, kept or not; in memory only
     records: list[dict] = []
+    observed: set[str] = set()  # in-range IDs seen on capped pages: each must reach a leaf
     searched = 0
     while pending:
         if searched >= max_slices:
@@ -180,6 +184,7 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
         if record["reported"] >= CAP:  # never page into a capped slice
             if piece[1] - piece[0] <= timedelta(days=1):
                 raise Aborted(Reason.SEARCH_CAP_REACHED)
+            observed |= {node_id for node_id, _ in nodes if contains(piece, times[node_id])}
             records.append(record | {"split": True})
             children = split(piece)
             shared = [record["reported"], len(children)]
@@ -202,4 +207,8 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
                 "kept": len(kept),
             }
         )
+    # Leaves are disjoint and each ID has one instant, so only a leaf inside the capped parent
+    # can keep an ID seen on it: checking `found` is checking that parent's descendants.
+    if not observed <= found.keys():
+        raise Aborted(Reason.SEARCH_SPLIT_MISMATCH, Detail.ID_MISSING)
     return found, records

@@ -44,6 +44,7 @@ def fetch_repository_and_category(gh: GitHub) -> tuple[str, str]:
     if len(matches) != 1:
         raise Refused(Reason.CATEGORY_NOT_UNIQUE)
     # Next-format IDs carry their type prefix; legacy IDs are base64, which has no "_" (ADR 0015).
+    # shortcut: any unprefixed ID is refused as legacy, deferred by ADR 0032; split it if rerun.
     if not (repository_id.startswith("R_") and matches[0].startswith("DIC_")):
         raise Refused(Reason.LEGACY_NODE_ID)
     return repository_id, matches[0]

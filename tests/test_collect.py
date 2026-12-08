@@ -383,8 +383,8 @@ def test_an_identical_repeat_is_kept_once(gh):
 
 @pytest.mark.parametrize(
     "category",
-    [None, {}, {"id": None}, {"id": 7}, "missing"],
-    ids=["null", "empty", "null-id", "int-id", "missing"],
+    [None, {}, {"id": None}, {"id": 7}, "missing", {"id": ""}, {"id": "DIC_"}, {"id": "MDE4"}],
+    ids=["null", "empty", "null-id", "int-id", "missing", "empty-id", "prefix-only", "unprefixed"],
 )
 def test_a_discussion_without_a_readable_category_id_aborts(category):
     node = discussion()
@@ -539,6 +539,23 @@ def test_phase_1_refuses_before_any_discussion_call_unless_identities_is_frozen(
     assert sorted(p.name for p in manifests.iterdir()) == ["attempts.jsonl", "identities.json"]
     assert not paths.RAW_DIR.exists()
     assert entries(manifests)[-1]["reason"] == "setup_not_frozen"
+
+
+def test_a_newer_malformed_timestamp_comment_aborts_before_any_search(tmp_path):
+    older = stamp(FROZEN_AT, {"identities.json": IDENTITIES}, "IC_frozen")
+    newer = stamp("2026-12-08T11:00:00Z", {"identities.json": b"other bytes"}, "IC_newer")
+    del newer["author"]  # who wrote it can't be established, so it can't be skipped
+    page_info = {"hasNextPage": False, "endCursor": None}
+    comments = {"totalCount": 2, "pageInfo": page_info, "nodes": [older, newer]}
+    issue = {"data": {"repository": {"issue": {"id": "I_1", "comments": comments}}}}
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+    gh._respond = lambda r: issue if r.target == protocol_timestamps._COMMENTS_QUERY else respond(r)
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert info.value.reason == Reason.TIMESTAMPS_INCOMPLETE
+    assert [r.target for r in gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
+    assert entries(tmp_path / "manifests")[-1]["outcome"] == "aborted"
 
 
 def test_phase_1_writes_the_bot_list_from_in_category_discussions(tmp_path):
@@ -713,6 +730,88 @@ def _without(path: tuple, value: dict) -> dict:
         target = target[key]
     del target[path[-1]]
     return copy
+
+
+def _with(path: tuple, value: object, node: dict) -> dict:
+    """A copy of `node` with the key at `path` set to `value`."""
+    copy = json.loads(json.dumps(node))
+    target = copy
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    return copy
+
+
+BAD = "SENTINEL-scalar-64"
+C0 = ("comments", 0)
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "reason"),
+    [
+        (("locked",), {"body": BAD}, Reason.METADATA_NODE_INVALID),
+        (("locked",), "true", Reason.METADATA_NODE_INVALID),
+        (("activeLockReason",), BAD, Reason.METADATA_NODE_INVALID),
+        (("lastEditedAt",), {"body": BAD}, Reason.METADATA_NODE_INVALID),
+        (("answerChosenAt",), BAD, Reason.METADATA_NODE_INVALID),
+        ((*C0, "id"), BAD, Reason.METADATA_NODE_INVALID),
+        ((*C0, "isAnswer"), {"body": BAD}, Reason.METADATA_NODE_INVALID),
+        ((*C0, "isAnswer"), 0, Reason.METADATA_NODE_INVALID),
+        ((*C0, "createdAt"), "2026-01-01T00:00:00+02:00", Reason.METADATA_NODE_INVALID),
+        ((*C0, "createdAt"), "2026-01-01T00:00:00", Reason.METADATA_NODE_INVALID),
+        ((*C0, "replies", 0, "lastEditedAt"), {"body": BAD}, Reason.METADATA_NODE_INVALID),
+        ((*C0, "replies", 0, "id"), "DC_", Reason.METADATA_NODE_INVALID),
+        (("answer", "id"), "D_" + BAD, Reason.METADATA_NODE_INVALID),
+        (("author", "login"), {"body": BAD}, Reason.METADATA_ACTOR_INVALID),
+        (("answer", "author", "__typename"), {"body": BAD}, Reason.METADATA_ACTOR_INVALID),
+        ((*C0, "author", "databaseId"), BAD, Reason.METADATA_ACTOR_INVALID),
+        ((*C0, "author", "databaseId"), True, Reason.METADATA_ACTOR_INVALID),
+    ],
+    ids=[
+        "locked-object",
+        "locked-string",
+        "lock-reason",
+        "last-edited",
+        "answer-chosen-at",
+        "comment-id",
+        "is-answer-object",
+        "is-answer-int",
+        "comment-time-offset",
+        "comment-time-naive",
+        "reply-last-edited",
+        "reply-id-prefix-only",
+        "answer-id-prefix",
+        "login",
+        "typename",
+        "database-id",
+        "database-id-bool",
+    ],
+)
+def test_a_malformed_kept_scalar_aborts_before_anything_reaches_disk(
+    tmp_path, capsys, path, value, reason
+):
+    gh = phase1_fake([_with(path, value, full())])
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert info.value.reason == reason
+    assert not paths.RAW_DIR.exists()
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {}
+    assert_no_sentinel(BAD, exc=info.value, capsys=capsys, folder=tmp_path)
+
+
+@pytest.mark.parametrize("lock_reason", [None, "OFF_TOPIC", "RESOLVED", "SPAM", "TOO_HEATED"])
+def test_every_lock_reason_in_the_schema_is_kept(lock_reason):
+    locked = full() | {"locked": lock_reason is not None, "activeLockReason": lock_reason}
+    assert fetch(server([locked])) == locked
+
+
+def test_an_empty_category_id_aborts_rather_than_counting_as_out_of_category(tmp_path):
+    gh = phase1_fake([*WORLD, discussion(4) | {"category": {"id": ""}}])
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert info.value.reason == Reason.METADATA_NODE_INVALID
+    assert entries(tmp_path / "manifests")[-1]["outcome"] == "aborted"
+    assert not paths.RAW_DIR.exists()
 
 
 @pytest.mark.parametrize(

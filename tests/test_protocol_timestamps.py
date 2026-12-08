@@ -199,8 +199,13 @@ def test_a_repeated_header_field_is_an_error(extra):
         counted_timestamps([broken])
 
 
+def note(comment_id: object) -> dict:
+    """A well-formed issue #1 comment that isn't a timestamp."""
+    return {"id": comment_id, "author": {"login": "binoy"}, "createdAt": T, "body": "note"}
+
+
 def test_fetch_comments_pages_through_issue_1():
-    pages = [[{"id": "IC_0"}, {"id": "IC_1"}], [{"id": "IC_2"}]]
+    pages = [[note("IC_0"), note("IC_1")], [note("IC_2")]]
 
     def respond(request):
         assert request.variables["owner"] == "binoy-sasmal"
@@ -209,7 +214,7 @@ def test_fetch_comments_pages_through_issue_1():
         comments = {"totalCount": 3, "pageInfo": info, "nodes": pages[index]}
         return {"data": {"repository": {"issue": {"id": "I_1", "comments": comments}}}}
 
-    assert fetch_comments(FakeGitHub(respond)) == [{"id": "IC_0"}, {"id": "IC_1"}, {"id": "IC_2"}]
+    assert fetch_comments(FakeGitHub(respond)) == [note("IC_0"), note("IC_1"), note("IC_2")]
 
 
 def raw_comments_fake(
@@ -287,7 +292,7 @@ def comment_pages(*pages: tuple[object, list]) -> FakeGitHub:
         total, ids = pages[index]
         more = index + 1 < len(pages)
         page_info = {"hasNextPage": more, "endCursor": f"c{index + 1}" if more else None}
-        nodes = [{"id": i} if i is not None else {} for i in ids]
+        nodes = [i if isinstance(i, dict) else note(i) if i is not None else {} for i in ids]
         comments = {"totalCount": total, "pageInfo": page_info, "nodes": nodes}
         return {"data": {"repository": {"issue": {"id": "I_1", "comments": comments}}}}
 
@@ -315,6 +320,83 @@ def test_comments_pager_aborts_unless_it_gets_exactly_total_count_distinct_comme
     with pytest.raises(Aborted) as info:
         fetch_comments(comment_pages(*pages))
     assert (info.value.reason, info.value.detail) == (Reason.TIMESTAMPS_INCOMPLETE, None)
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [(2, ["IC_1"]), (2.0, ["IC_2"])],
+        [(1, ["IC_1"]), (True, [])],
+        [(True, ["IC_1"])],
+        [(-1, [])],
+    ],
+    ids=["later-float", "later-bool", "first-bool", "negative"],
+)
+def test_every_page_count_must_be_an_exact_non_negative_integer(pages):
+    with pytest.raises(Aborted) as info:
+        fetch_comments(comment_pages(*pages))
+    assert (info.value.reason, info.value.detail) == (Reason.TIMESTAMPS_INCOMPLETE, None)
+
+
+def _malformed(field: str, value: object) -> dict:
+    node = note("IC_2")
+    if value is MISSING:
+        del node[field]
+    else:
+        node[field] = value
+    return node
+
+
+MISSING = object()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("author", MISSING),
+        ("author", {}),
+        ("author", {"login": None}),
+        ("author", "github-actions"),
+        ("body", None),
+        ("body", MISSING),
+        ("createdAt", "not a time"),
+        ("createdAt", "2026-12-05T10:00:00"),
+        ("createdAt", None),
+        ("id", ""),
+        ("id", "xyz"),
+        ("id", "IC"),
+        ("id", "IC_"),
+    ],
+    ids=[
+        "author-missing",
+        "author-no-login",
+        "author-null-login",
+        "author-string",
+        "body-null",
+        "body-missing",
+        "time-unparseable",
+        "time-naive",
+        "time-null",
+        "id-empty",
+        "id-arbitrary",
+        "id-no-underscore",
+        "id-prefix-only",
+    ],
+)
+def test_a_malformed_comment_aborts_before_any_filtering(field, value):
+    gh = comment_pages((2, ["IC_1"]), (2, [_malformed(field, value)]))
+    with pytest.raises(Aborted) as info:
+        fetch_comments(gh)
+    assert (info.value.reason, info.value.detail) == (Reason.TIMESTAMPS_INCOMPLETE, None)
+
+
+LEGACY_COMMENT_ID = "MDEyOklzc3VlQ29tbWVudDE="  # base64 of "012:IssueComment1"
+
+
+@pytest.mark.parametrize("comment_id", [LEGACY_COMMENT_ID, "IC_1"], ids=["legacy", "next"])
+def test_a_null_author_and_a_legacy_id_are_well_formed(comment_id):
+    deleted = note(comment_id) | {"author": None}
+    assert fetch_comments(comment_pages((1, [deleted]))) == [deleted]
 
 
 def test_comments_pager_reads_up_to_its_page_ceiling():

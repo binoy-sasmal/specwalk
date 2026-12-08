@@ -120,6 +120,7 @@ class Detail(StrEnum):
     LEAF_OVERLAP = "leaf_overlap"
     CHILDREN_EXCEED = "children_exceed"
     CHILDREN_SHORT = "children_short"
+    ID_MISSING = "id_missing"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -160,7 +161,9 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
         }
     ),
     Reason.SEARCH_ID_CONFLICT: frozenset({Detail.TIME_CONFLICT, Detail.LEAF_OVERLAP}),
-    Reason.SEARCH_SPLIT_MISMATCH: frozenset({Detail.CHILDREN_EXCEED, Detail.CHILDREN_SHORT}),
+    Reason.SEARCH_SPLIT_MISMATCH: frozenset(
+        {Detail.CHILDREN_EXCEED, Detail.CHILDREN_SHORT, Detail.ID_MISSING}
+    ),
 }
 
 
