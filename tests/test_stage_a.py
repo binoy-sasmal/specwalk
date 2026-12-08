@@ -54,7 +54,12 @@ def timestamp_comment(commit, prereg, runner_time, created, run_id):
         f"- Run started (UTC): {runner_time}\n\n"
         f"```\n{prereg}  docs/pre-registration.md\n{'c' * 64}  docs/plan.md\n```"
     )
-    return {"author": {"login": "github-actions"}, "createdAt": created, "body": body}
+    return {
+        "id": f"IC_{run_id}",
+        "author": {"login": "github-actions"},
+        "createdAt": created,
+        "body": body,
+    }
 
 
 GOOD_COMMENTS = [

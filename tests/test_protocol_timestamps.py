@@ -14,6 +14,7 @@ from specwalk.protocol_timestamps import (
 C1, C2, C3 = "1" * 40, "2" * 40, "3" * 40
 HASH_A, HASH_B = "a" * 64, "b" * 64
 RUN = "https://github.com/binoy-sasmal/specwalk/actions/runs/"
+PLAN = "c" * 64
 
 
 def comment(commit, prereg, created, run_id=1, author="github-actions"):
@@ -24,14 +25,15 @@ def comment(commit, prereg, created, run_id=1, author="github-actions"):
         f"- Run started (UTC): {created}\n\n"
         "```\n"
         f"{prereg}  docs/pre-registration.md\n"
-        f"{'c' * 64}  docs/plan.md\n"
+        f"{PLAN}  docs/plan.md\n"
         "```"
     )
-    return {"author": {"login": author}, "createdAt": created, "body": body}
+    return {"id": f"IC_{run_id}", "author": {"login": author}, "createdAt": created, "body": body}
 
 
 def ts(commit, prereg, created, run_id=1):
-    return Timestamp(commit, f"{RUN}{run_id}", created, prereg, created)
+    hashes = {"docs/pre-registration.md": prereg, "docs/plan.md": PLAN}
+    return Timestamp(commit, f"{RUN}{run_id}", created, prereg, created, f"IC_{run_id}", hashes)
 
 
 def test_keeps_the_runner_time_and_the_comment_creation_time_apart():
@@ -127,6 +129,57 @@ def test_a_malformed_timestamp_comment_is_an_error():
     broken["body"] = broken["body"].replace("docs/pre-registration.md", "docs/other.md")
     with pytest.raises(ValueError):
         protocol_timestamps([broken])
+
+
+def test_reads_the_comment_id_and_every_hash_in_the_block():
+    stamp = comment(STAGE_A_COMMIT, HASH_A, T, run_id=7)
+    stamp["body"] = stamp["body"].replace(
+        "docs/plan.md\n", f"docs/plan.md\n{HASH_B}  manifests/identities.json\n"
+    )
+    (timestamp,) = counted_timestamps([stamp])
+    assert timestamp.comment_id == "IC_7"
+    assert timestamp.hashes == {
+        "docs/pre-registration.md": HASH_A,
+        "docs/plan.md": PLAN,
+        "manifests/identities.json": HASH_B,
+    }
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{'A' * 64}  manifests/bots.json",  # uppercase hex
+        f"{'a' * 63}  manifests/bots.json",  # short hash
+        f"{'a' * 64} manifests/bots.json",  # one space
+        f"\\{'a' * 64}  manifests/b\\\\ots.json",  # sha256sum's escaped form
+        f"{'a' * 64}  manifests/bo ts.json",  # a space in the path
+        f"{'a' * 64}  docs/plan.md",  # a repeated path
+        "",  # a blank line
+    ],
+    ids=["uppercase", "short", "one-space", "escaped", "space-in-path", "repeated", "blank"],
+)
+def test_a_malformed_hash_line_in_a_counted_comment_is_an_error(line):
+    broken = comment(STAGE_A_COMMIT, HASH_A, T)
+    broken["body"] = broken["body"].replace("docs/plan.md\n", f"docs/plan.md\n{line}\n")
+    with pytest.raises(ValueError):
+        counted_timestamps([broken])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda c: c.update(body=c["body"].replace("```\n", "", 1)),  # no opening fence
+        lambda c: c.update(body=c["body"] + "\n```\nmore\n```"),  # a second block
+        lambda c: c.pop("id"),
+        lambda c: c.update(id=None),
+    ],
+    ids=["no-fence", "two-blocks", "no-id", "null-id"],
+)
+def test_a_counted_comment_without_one_block_or_an_id_is_an_error(change):
+    broken = comment(STAGE_A_COMMIT, HASH_A, T)
+    change(broken)
+    with pytest.raises(ValueError):
+        counted_timestamps([broken])
 
 
 def test_fetch_comments_pages_through_issue_1():

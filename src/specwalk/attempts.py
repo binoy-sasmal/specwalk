@@ -53,6 +53,7 @@ class Reason(StrEnum):
     TIMESTAMP_NOT_FIRST = "timestamp_not_first"
     TIMESTAMP_HISTORY_MISMATCH = "timestamp_history_mismatch"
     LOCAL_HISTORY_INCOMPLETE = "local_history_incomplete"
+    SETUP_NOT_FROZEN = "setup_not_frozen"
     TRANSPORT_ERROR = "transport_error"
     TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"

@@ -192,7 +192,7 @@ A comment the protocol-timestamp workflow posts on issue #1 when a protocol file
 GitHub sets the comment creation time, so the author can't backdate it (ADR 0018).
 
 **Frozen setup output**:
-A setup output committed under `manifests/` on main whose current SHA-256 a protocol timestamp lists. Collection refuses a phase until that phase's required outputs are frozen, and any later change to one is a deviation (ADR 0021).
+A setup output committed under `manifests/` on main whose current SHA-256 the newest protocol timestamp lists. Collection refuses a phase until that phase's required outputs are frozen, and any later change to one is a deviation (ADR 0021, ADR 0024).
 _Avoid_: Freeze (alone; that word means the P3 freeze), committed or merged (when the timestamp is meant)
 
 **Protocol state**:
