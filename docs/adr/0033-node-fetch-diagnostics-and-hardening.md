@@ -6,7 +6,7 @@
 
 The first real phase-1 run (#57) aborted with `transport_error`. The search completed. The failing call was the first page of a discussion fetch (`collect:fetch_discussion` → `discussion_page` → `github:graphql/_call`). Its error record held `category=other` and no GraphQL error types.
 
-That leaves three causes open: a gateway error, a query-cost limit and a schema error. The discussion query also asked for up to 100 comments × 100 replies per page, which is a heavy node count. The attempt log recorded `{}` for the aborted run, so it didn't show how far the run got. Ticket #66.
+That leaves three causes open: a gateway error, a query-cost limit and a schema error. The cause of the #57 failure is still unknown. The discussion query asked for up to 100 comments × 100 replies on its first page, about 10,100 nodes. With the sizes below it is about 1,050. The attempt log recorded `{}` for the aborted run, so it didn't show how far the run got. Ticket #66.
 
 ## Decision
 
@@ -38,6 +38,7 @@ Binoy decided on 2026-12-08 (ticket #66). This amends ADR 0019, ADR 0027 and ADR
   - An aborted outcome records the counts set so far, and only if every key is allowed and every value is an integer; otherwise it records `{}`.
   - A refusal still records `{}`.
   - A completed run records the four ADR 0028 counts only, so `fetched` never reaches the manifests.
+  - Publishing (ADR 0019): `fetched` is a development-window count like `found`. It is committed with the attempt log, like the other four.
 
 ## Consequences
 
