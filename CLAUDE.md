@@ -19,6 +19,41 @@ The project owner (Binoy) makes the decisions. Your job is to propose, ask and i
 
 **Secrets.** API keys come from environment variables only. Never commit `.env`, keys or tokens; never echo them.
 
+## Working agreement
+
+### Standing approvals (no need to ask)
+- Read-only git and `gh` calls against binoy-sasmal/specwalk (issues, PRs, checks, runs).
+- `git fetch`/`pull`, creating branches, committing on feature branches.
+- Creating and commenting on issues in this repo, and linking issue dependencies.
+- Pushing feature branches and opening PRs. Never merging.
+- Running tests, ruff, pyright and `/code-review`.
+- Moving on to the next ticket within a milestone Binoy has approved.
+
+### Always ask first (stop list)
+- Any command that contacts renovatebot/renovate or Hugging Face: `specwalk collect …`, `specwalk stage-a …`, and any live probe.
+- Any edit to `docs/pre-registration.md`.
+- Any PR that adds or changes files under `manifests/` (merging it freezes them).
+- Merging, deleting (branches, files, issues), force-pushing, repository settings, secrets, and dispatching or editing workflows.
+- Anything a permission check blocks: stop and ask, never reach the same result another way.
+- Real protocol decisions: population, windows, eligibility, gates, scoring, or anything that would need a §16 row.
+
+### Decision rules (apply them; don't ask)
+1. **Refused** means a protocol rule judged complete data and said no. **Aborted** means the data or environment was incomplete or malformed.
+2. One reason code has one meaning. Sub-cases use a closed detail set in the reason→detail map.
+3. Fail closed: unknown shapes, missing keys, wrong types and count mismatches abort. Never skip silently.
+4. Output hygiene: the console, logs, error records and committed files carry only fixed text, counts, hashes and validated IDs. Never discussion text, non-bot logins or dropped IDs. Prove it with sentinel tests.
+5. TDD for integrity code: write the failing test first, including a negative control that shows the check bites. Tests use synthetic data and invented IDs only.
+6. Every query is a module-level `*_QUERY` that passes the schema and allow-list tests.
+7. Every decision gets an ADR. Accepted ADRs are never rewritten: use a new ADR, or a dated erratum for wording.
+8. §16 rows are dated the day they are written, never back-dated, and pre-registration changes go in their own PR.
+9. Don't widen scope silently: out-of-scope findings become issues, and shortcuts carry `shortcut:` comments.
+10. List the decisions you made yourself in the PR body under "Decisions to confirm".
+
+### Milestone workflow
+- One session per milestone: show the plan, implement ticket by ticket, run `/code-review`, open a PR per ticket (or one for a small milestone), then report once.
+- Stop only for stop-list items and protocol decisions.
+- One independent audit per milestone, before any live run.
+
 ## 2. How we work
 
 - **Think before coding.** State assumptions, surface ambiguity and trade-offs, ask rather than guess.
