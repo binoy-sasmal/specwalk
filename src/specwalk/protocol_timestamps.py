@@ -11,7 +11,7 @@ from typing import Any, NamedTuple, NoReturn
 
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.corpus import COMMIT_ID
-from specwalk.github import GitHub
+from specwalk.github import GitHub, is_legacy_id
 from specwalk.paging import next_cursor
 
 REPO_OWNER, REPO_NAME, ISSUE = "binoy-sasmal", "specwalk", 1
@@ -76,9 +76,12 @@ def fetch_comments(gh: GitHub) -> list[dict[str, Any]]:
         if len(issue_ids) > 1:  # comments from two issues can't be combined
             raise Aborted(Reason.PAGER_INVALID, Detail.CONNECTION_CHANGED)
         connection = issue["comments"]
+        count = connection.get("totalCount")
+        if type(count) is not int or count < 0:  # on every page: 2.0 or True would compare equal
+            raise Aborted(Reason.TIMESTAMPS_INCOMPLETE)
         if pages == 1:
-            total = connection.get("totalCount")
-        elif connection.get("totalCount") != total:  # the issue changed mid-run
+            total = count
+        elif count != total:  # the issue changed mid-run
             raise Aborted(Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
         comments += connection["nodes"]
         cursor = next_cursor(connection.get("pageInfo"), cursors)
@@ -87,10 +90,33 @@ def fetch_comments(gh: GitHub) -> list[dict[str, Any]]:
         if pages >= MAX_PAGES:
             raise Aborted(Reason.TIMESTAMPS_WORK_LIMIT)
         variables["after"] = cursor
-    ids = {c["id"] for c in comments if isinstance(c, dict) and isinstance(c.get("id"), str)}
-    if type(total) is not int or len(comments) != total or len(ids) != total:
+    if not all(_well_formed(c) for c in comments):  # before any filter can skip one
+        raise Aborted(Reason.TIMESTAMPS_INCOMPLETE)
+    ids = {c["id"] for c in comments}
+    if len(comments) != total or len(ids) != total:
         raise Aborted(Reason.TIMESTAMPS_INCOMPLETE)
     return comments
+
+
+def _well_formed(comment: object) -> bool:
+    """Every selected field present and typed: an `IC_` or legacy ID, an author that is an
+    explicit null or has a string login, a string body and an offset-aware creation time.
+    The legacy refusal is the gate's, for the comments it cites (ADR 0032)."""
+    if not (isinstance(comment, dict) and "author" in comment):
+        return False
+    author, comment_id, created = comment["author"], comment.get("id"), comment.get("createdAt")
+    try:
+        moment = datetime.fromisoformat(created) if isinstance(created, str) else None
+    except ValueError:
+        moment = None
+    return (
+        isinstance(comment_id, str)
+        and (comment_id.startswith("IC_") or is_legacy_id(comment_id))
+        and (author is None or (isinstance(author, dict) and isinstance(author.get("login"), str)))
+        and isinstance(comment.get("body"), str)
+        and moment is not None
+        and moment.utcoffset() is not None
+    )
 
 
 def _hashes(body: str) -> dict[str, str]:

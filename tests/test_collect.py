@@ -541,6 +541,23 @@ def test_phase_1_refuses_before_any_discussion_call_unless_identities_is_frozen(
     assert entries(manifests)[-1]["reason"] == "setup_not_frozen"
 
 
+def test_a_newer_malformed_timestamp_comment_aborts_before_any_search(tmp_path):
+    older = stamp(FROZEN_AT, {"identities.json": IDENTITIES}, "IC_frozen")
+    newer = stamp("2026-12-08T11:00:00Z", {"identities.json": b"other bytes"}, "IC_newer")
+    del newer["author"]  # who wrote it can't be established, so it can't be skipped
+    page_info = {"hasNextPage": False, "endCursor": None}
+    comments = {"totalCount": 2, "pageInfo": page_info, "nodes": [older, newer]}
+    issue = {"data": {"repository": {"issue": {"id": "I_1", "comments": comments}}}}
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+    gh._respond = lambda r: issue if r.target == protocol_timestamps._COMMENTS_QUERY else respond(r)
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert info.value.reason == Reason.TIMESTAMPS_INCOMPLETE
+    assert [r.target for r in gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
+    assert entries(tmp_path / "manifests")[-1]["outcome"] == "aborted"
+
+
 def test_phase_1_writes_the_bot_list_from_in_category_discussions(tmp_path):
     code, manifests = run_phase1(tmp_path, phase1_fake(WORLD))
     assert code == 0

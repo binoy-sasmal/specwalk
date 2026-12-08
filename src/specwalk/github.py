@@ -153,7 +153,7 @@ def _is_next_id(value: object) -> bool:
     return 0x90 <= decoded[0] <= 0x9F
 
 
-def _is_legacy_id(value: object) -> bool:
+def is_legacy_id(value: object) -> bool:
     if not isinstance(value, str) or len(value) > 200:
         return False
     try:
@@ -165,7 +165,7 @@ def _is_legacy_id(value: object) -> bool:
 
 # The warning types Specwalk can read, each with the data keys it may print and their checks.
 _WARNINGS: dict[str, dict[str, Callable[[object], bool]]] = {
-    "DEPRECATION": {"legacy_global_id": _is_legacy_id, "next_global_id": _is_next_id},
+    "DEPRECATION": {"legacy_global_id": is_legacy_id, "next_global_id": _is_next_id},
 }
 
 
