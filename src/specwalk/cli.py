@@ -7,7 +7,9 @@ import uuid
 
 from specwalk import paths
 from specwalk.attempts import Refused, reason_for
+from specwalk.embedding import setup_embedding
 from specwalk.github import GhTransport, TransportError
+from specwalk.hub import HubDownloader
 from specwalk.platforms import setup_platforms
 from specwalk.stage_a import setup
 
@@ -54,6 +56,9 @@ def main(argv: list[str] | None = None) -> int:
     actions = stage_a.add_subparsers(dest="action", required=True)
     actions.add_parser("setup", help="check the corpus commit and record the stage A identities")
     actions.add_parser("platforms", help="record the platform list and alias table")
+    actions.add_parser(
+        "embedding", help="download the embedding model and record its revision and digests"
+    )
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
@@ -61,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.action == "platforms":
             return setup_platforms(GhTransport())
+        if args.action == "embedding":
+            return setup_embedding(GhTransport(), HubDownloader())
         return setup(GhTransport())
     except Refused as refusal:
         print(f"refused: {refusal.reason.value}", file=sys.stderr)

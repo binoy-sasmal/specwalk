@@ -25,6 +25,11 @@ def test_real_model_download_is_blocked(tmp_path):
         HubDownloader().download("org/model", "main", tmp_path)
 
 
+def test_real_model_metadata_call_is_blocked():
+    with pytest.raises(AssertionError, match="real external service"):
+        HubDownloader().file_metadata("org/model", "c" * 40)
+
+
 def test_hugging_face_offline_mode_is_set():
     from huggingface_hub import constants
 

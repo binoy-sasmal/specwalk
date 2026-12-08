@@ -123,11 +123,16 @@ def check_complete(commits: dict[str, Commit], head: str) -> None:
         raise Aborted(_INCOMPLETE, Detail.UNREACHABLE_COMMIT)
 
 
-def _print_commit_id(label: str, sha: object) -> None:
-    """Print a commit ID only if it is one; anything else aborts without showing it (ADR-0020)."""
+def require_commit_id(sha: object) -> str:
+    """The value, if it is a full commit ID; anything else aborts without showing it (ADR-0020)."""
     if not (type(sha) is str and re.fullmatch(COMMIT_ID, sha)):
         raise Aborted(Reason.COMMIT_ID_MALFORMED)
-    print(f"{label:<22}{sha}")
+    return sha
+
+
+def _print_commit_id(label: str, sha: object) -> None:
+    """Print a commit ID only if it is one; anything else aborts without showing it (ADR-0020)."""
+    print(f"{label:<22}{require_commit_id(sha)}")
 
 
 def check_corpus_commit(gh: GitHub) -> str:
