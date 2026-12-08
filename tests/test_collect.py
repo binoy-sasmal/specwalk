@@ -46,6 +46,11 @@ def comment(number: int, created: str, author: dict | None, replies: list | None
     }
 
 
+def reply(number: int, created: str, author: dict | None) -> dict:
+    """A reply has only the keys the query selects for one: no isAnswer, no replies."""
+    return {"id": f"DC_r{number}", "createdAt": created, "lastEditedAt": None, "author": author}
+
+
 def discussion(
     number: int = 1,
     *,
@@ -183,7 +188,7 @@ def serve(
 def threaded(number: int = 1, comments: int = 5, replies: int = 5) -> dict:
     """A discussion whose first comment has `replies` replies."""
     thread = [comment(i, BEFORE, user(f"u{i}", i)) for i in range(comments)]
-    thread[0]["replies"] = [comment(100 + i, BEFORE, user("r", 1)) for i in range(replies)]
+    thread[0]["replies"] = [reply(100 + i, BEFORE, user("r", 1)) for i in range(replies)]
     return discussion(number, comments=thread)
 
 
@@ -259,9 +264,199 @@ def test_a_pager_that_never_ends_aborts_at_the_page_ceiling():
     assert len(gh.requests) == collect.MAX_PAGES
 
 
+# --- pages that disagree with one another (#51)
+
+EMPTY = {"totalCount": 0, "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
+
+
+def pages(*served: tuple[int, list]):
+    """A connection served page by page: each page is (its reported totalCount, its nodes)."""
+
+    def page(after: str | None) -> dict:
+        index = int(after or 0)
+        total, nodes = served[index]
+        more = index + 1 < len(served)
+        page_info = {"hasNextPage": more, "endCursor": str(index + 1) if more else None}
+        return {"totalCount": total, "pageInfo": page_info, "nodes": nodes}
+
+    return page
+
+
+def paged(comments, replies=None) -> FakeGitHub:
+    """Serves one discussion whose comments, and one comment's later replies, come from `pages`."""
+
+    def respond(request):
+        after = request.variables["after"]
+        if request.target == collect._DISCUSSION_QUERY:
+            return {"data": {"node": discussion() | {"comments": comments(after)}}}
+        assert replies is not None
+        return {"data": {"node": {"id": request.variables["id"], "replies": replies(after)}}}
+
+    return FakeGitHub(respond)
+
+
+def with_replies(node: dict, replies: dict = EMPTY) -> dict:
+    return node | {"replies": replies}
+
+
+A = comment(1, BEFORE, user("a", 1))
+B = comment(2, BEFORE, user("b", 2))
+
+
+def drifting_comments() -> FakeGitHub:
+    return paged(pages((2, [with_replies(A)]), (3, [with_replies(B)])))
+
+
+def drifting_replies() -> FakeGitHub:
+    replies = pages((2, [reply(1, BEFORE, user("a", 1))]), (3, [reply(2, BEFORE, user("b", 2))]))
+    return paged(pages((1, [with_replies(A, replies(None))])), replies)
+
+
+@pytest.mark.parametrize("gh", [drifting_comments, drifting_replies], ids=["comments", "replies"])
+def test_a_page_whose_total_count_differs_from_the_first_aborts(gh):
+    with pytest.raises(Aborted) as info:
+        fetch(gh())
+    assert info.value.reason == Reason.METADATA_INCOMPLETE
+
+
+def repeated_comment(again: dict) -> FakeGitHub:
+    """Comment A on page one, `again` (A's ID) on page two; both pages report one comment."""
+    return paged(pages((1, [with_replies(A)]), (1, [with_replies(again)])))
+
+
+def repeated_reply(again: dict) -> FakeGitHub:
+    first = reply(1, BEFORE, user("a", 1))
+    replies = pages((1, [first]), (1, [again]))
+    return paged(pages((1, [with_replies(A, replies(None))])), replies)
+
+
+@pytest.mark.parametrize(
+    "gh",
+    [
+        repeated_comment(A | {"author": user("other", 3)}),
+        repeated_comment(A | {"createdAt": "2026-01-02T00:00:00Z"}),
+        repeated_reply(reply(1, BEFORE, user("other", 3))),
+        repeated_reply(reply(1, "2026-01-02T00:00:00Z", user("a", 1))),
+    ],
+    ids=["comment-author", "comment-time", "reply-author", "reply-time"],
+)
+def test_two_records_for_one_id_that_disagree_abort(gh):
+    with pytest.raises(Aborted) as info:
+        fetch(gh)
+    assert info.value.reason == Reason.METADATA_ID_CONFLICT
+
+
+@pytest.mark.parametrize(
+    "gh",
+    [repeated_comment(A), repeated_reply(reply(1, BEFORE, user("a", 1)))],
+    ids=["comment", "reply"],
+)
+def test_an_identical_repeat_is_kept_once(gh):
+    fetched = fetch(gh)
+    assert fetched is not None
+    (kept,) = fetched["comments"]
+    assert kept["id"] == A["id"]
+
+
+# --- missing required fields and the raw field boundary (#51)
+
+
+@pytest.mark.parametrize(
+    "category",
+    [None, {}, {"id": None}, {"id": 7}, "missing"],
+    ids=["null", "empty", "null-id", "int-id", "missing"],
+)
+def test_a_discussion_without_a_readable_category_id_aborts(category):
+    node = discussion()
+    if category == "missing":
+        del node["category"]
+    else:
+        node["category"] = category
+    with pytest.raises(Aborted) as info:
+        fetch(server([node]))
+    assert info.value.reason == Reason.METADATA_NODE_INVALID
+
+
+@pytest.mark.parametrize("time", [BEFORE, LATER], ids=["before-cutoff", "after-cutoff"])
+@pytest.mark.parametrize(
+    "actor",
+    [{}, {"login": "typeless", "databaseId": 1}, {"__typename": None, "login": "x"}, "Bot"],
+    ids=["empty", "no-typename", "null-typename", "not-an-object"],
+)
+def test_an_actor_without_a_type_aborts_rather_than_counting_as_a_non_bot(actor, time):
+    with pytest.raises(Aborted) as info:
+        bot_list([discussion(comments=[comment(1, time, actor)])])  # type: ignore[arg-type]
+    assert info.value.reason == Reason.METADATA_ACTOR_INVALID
+
+
+ANSWER = {"id": "DC_c0", "createdAt": BEFORE, "lastEditedAt": None, "author": user("helper", 8)}
+
+
+def full() -> dict:
+    """A discussion with an answer, a comment and a reply: every level the query selects."""
+    thread = [comment(0, BEFORE, user("helper", 8), [reply(1, BEFORE, user("r", 1))])]
+    return discussion(comments=thread, answer=ANSWER)
+
+
+COMMENT0 = ("data", "node", "comments", "nodes", 0)
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        (("data", "node", "author"), Reason.METADATA_NODE_INVALID),
+        (("data", "node", "lastEditedAt"), Reason.METADATA_NODE_INVALID),
+        (("data", "node", "answer", "id"), Reason.METADATA_NODE_INVALID),
+        ((*COMMENT0, "isAnswer"), Reason.METADATA_NODE_INVALID),
+        ((*COMMENT0, "replies", "nodes", 0, "author"), Reason.METADATA_NODE_INVALID),
+        (("data", "node", "author", "login"), Reason.METADATA_ACTOR_INVALID),
+        (("data", "node", "answer", "author", "__typename"), Reason.METADATA_ACTOR_INVALID),
+    ],
+    ids=["author", "last-edited", "answer-id", "is-answer", "reply-author", "login", "typename"],
+)
+def test_a_missing_required_key_aborts_where_a_null_would_not(path, reason):
+    respond = serve([full()])
+    with pytest.raises(Aborted) as info:
+        fetch(FakeGitHub(lambda request: _without(path, respond(request))))
+    assert info.value.reason == reason
+
+
+def test_explicit_nulls_are_kept():
+    nulls = full() | {"author": None, "answer": None, "answerChosenBy": None, "lastEditedAt": None}
+    assert fetch(server([nulls])) == nulls
+
+
+def test_an_actor_without_a_database_id_is_kept_without_one():
+    mannequin = {"__typename": "Mannequin", "login": "ghost"}  # _ACTOR selects no ID on it
+    wanted = full() | {"author": mannequin}
+    assert fetch(server([wanted])) == wanted
+
+
+BODY = "SENTINEL-body-51"
+
+
+def layered(extra: dict) -> dict:
+    """`full()`, with `extra` merged into every object: discussion, category, answer, actors,
+    comment and reply."""
+    answer = ANSWER | extra | {"author": user("helper", 8) | extra}
+    replies = [reply(1, BEFORE, user("r", 1) | extra) | extra]
+    thread = [comment(0, BEFORE, bot("helper-bot", 5) | extra, replies) | extra]
+    asker = user("asker", 100) | extra
+    noisy = discussion(author=asker, comments=thread, answer=answer)
+    return noisy | extra | {"category": {"id": PINNED} | extra}
+
+
+def test_unknown_keys_at_any_depth_never_reach_the_raw_file(tmp_path, capsys):
+    run_phase1(tmp_path, phase1_fake([layered({"body": BODY})]))
+    (raw,) = (paths.RAW_DIR / "metadata").iterdir()
+    assert json.loads(raw.read_text(encoding="utf-8")) == [layered({})]
+    assert_no_sentinel(BODY, capsys=capsys, folder=tmp_path)
+
+
 # --- collect_metadata: the gate, the category drop, the raw file and the manifests
 
-IDENTITIES = json.dumps({"category_node_id": PINNED, "corpus_sha": PINNED_SHA}).encode()
+PINNED_IDS = {"repository_node_id": "R_pinned", "category_node_id": PINNED}
+IDENTITIES = json.dumps(PINNED_IDS | {"corpus_sha": PINNED_SHA}).encode()
 FROZEN_AT = "2026-12-08T10:00:00Z"
 SENTINEL = "SENTINEL-login-12"
 COUNTS = {"found": 3, "out_of_category": 1, "in_category": 2, "bots": 1}
@@ -325,6 +520,7 @@ def test_phase_1_writes_the_bot_list_from_in_category_discussions(tmp_path):
     code, manifests = run_phase1(tmp_path, phase1_fake(WORLD))
     assert code == 0
     assert json.loads((manifests / "bots.json").read_text(encoding="utf-8")) == SHARED | {
+        "attempt": entries(manifests)[-1]["attempt"],
         "bots": [{"login": "helper-bot", "database_id": 5}],
         "user_additions": {
             "path": "docs/usage/about-us.md",
@@ -340,6 +536,7 @@ def test_phase_1_records_the_gate_slices_and_counts(tmp_path):
     manifest = json.loads((manifests / "metadata-development.json").read_text(encoding="utf-8"))
     (raw,) = (paths.RAW_DIR / "metadata").iterdir()
     assert manifest == SHARED | {
+        "attempt": entries(manifests)[-1]["attempt"],
         "window": {
             "name": "development",
             "start": "2025-12-01T00:00:00Z",
@@ -368,6 +565,20 @@ def test_raw_metadata_lives_only_under_the_raw_folder_and_holds_in_category_disc
     for name in ("bots.json", "metadata-development.json"):  # no off-category ID, no user login
         text = (manifests / name).read_text(encoding="utf-8")
         assert "D_d2" not in text and SENTINEL not in text and "4242" not in text
+
+
+def test_phase_1_reads_identities_from_the_bytes_the_gate_verified(tmp_path, monkeypatch):
+    swapped = json.dumps({"category_node_id": "DIC_other", "corpus_sha": "0" * 40}).encode()
+    real_gate = collect.require_frozen
+
+    def gate_then_swap(phase, comments, manifests_dir):
+        verified = real_gate(phase, comments, manifests_dir)
+        (manifests_dir / "identities.json").write_bytes(swapped)  # changed after hashing
+        return verified
+
+    monkeypatch.setattr(collect, "require_frozen", gate_then_swap)
+    _, manifests = run_phase1(tmp_path, phase1_fake(WORLD))
+    assert entries(manifests)[-1]["counts"] == COUNTS
 
 
 def test_phase_1_sends_only_metadata_queries_besides_the_gate(tmp_path):
@@ -444,6 +655,26 @@ def test_a_counted_bot_without_an_id_or_a_well_formed_login_aborts(actor):
     assert_no_sentinel("bad login!", exc=info.value)
 
 
+@pytest.mark.parametrize("logins", [("a-bot", "b-bot"), ("b-bot", "a-bot")], ids=["ab", "ba"])
+def test_one_bot_id_seen_with_two_logins_aborts(logins):
+    seen = [comment(i, BEFORE, bot(login, 7)) for i, login in enumerate(logins)]
+    with pytest.raises(Aborted) as info:
+        bot_list([discussion(comments=seen)])
+    assert info.value.reason == Reason.METADATA_ID_CONFLICT
+
+
+def test_a_bot_login_with_a_literal_bot_suffix_is_listed_as_returned():
+    discussions = [discussion(comments=[comment(1, BEFORE, bot("helper[bot]", 5))])]
+    assert bot_list(discussions) == [{"login": "helper[bot]", "database_id": 5}]
+
+
+@pytest.mark.parametrize("login", ["[bot]", "x[bot][bot]", "x[BOT]", "x[bot", "x bot]"])
+def test_a_bot_suffix_that_is_not_one_literal_bot_after_a_stem_aborts(login):
+    with pytest.raises(Aborted) as info:
+        bot_list([discussion(comments=[comment(1, BEFORE, bot(login, 5))])])
+    assert info.value.reason == Reason.METADATA_ACTOR_INVALID
+
+
 def test_a_discussion_created_exactly_at_the_window_start_is_kept():
     first = discussion(created="2025-12-01T00:00:00Z")
     assert fetch(server([first])) == first
@@ -496,3 +727,57 @@ def test_phase_1_aborts_before_any_search_unless_identities_records_the_pinned_c
     assert info.value.reason == Reason.IDENTITIES_CORPUS_MISMATCH
     assert [r.target for r in gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
     assert not (tmp_path / "manifests" / "bots.json").exists()
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [
+        {"category_node_id": PINNED},
+        {"repository_node_id": None, "category_node_id": PINNED},
+        {"repository_node_id": "MDEwOlJlcG9zaXRvcnkx", "category_node_id": PINNED},
+        {"repository_node_id": "R_pinned"},
+        {"repository_node_id": "R_pinned", "category_node_id": 7},
+        {"repository_node_id": "R_pinned", "category_node_id": "MDE4OkRpc2N1c3Npb24="},
+        {"repository_node_id": "R_pinned", "category_node_id": "DIC_"},
+    ],
+    ids=[
+        "repo-missing",
+        "repo-null",
+        "repo-legacy",
+        "category-missing",
+        "category-int",
+        "category-legacy",
+        "category-prefix-only",
+    ],
+)
+def test_phase_1_aborts_before_any_search_unless_both_pinned_ids_are_well_formed(tmp_path, ids):
+    identities = json.dumps(ids | {"corpus_sha": PINNED_SHA}).encode()
+    gh = phase1_fake(WORLD, frozen=identities)
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh, identities)
+    assert info.value.reason == Reason.IDENTITIES_IDS_INVALID
+    assert [r.target for r in gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
+    assert not paths.RAW_DIR.exists()
+
+
+def test_provenance_is_fetched_before_any_file_is_written(tmp_path):
+    gh = phase1_fake(WORLD)
+
+    def version() -> str:
+        raise RuntimeError("gh version unavailable")
+
+    gh.version = version  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        run_phase1(tmp_path, gh)
+    assert not paths.RAW_DIR.exists()
+    manifests = tmp_path / "manifests"
+    assert sorted(p.name for p in manifests.iterdir()) == ["attempts.jsonl", "identities.json"]
+
+
+def test_both_manifests_name_the_one_attempt_that_wrote_them(tmp_path):
+    _, manifests = run_phase1(tmp_path, phase1_fake(WORLD))
+    attempt_id = entries(manifests)[-1]["attempt"]
+    (raw,) = (paths.RAW_DIR / "metadata").iterdir()
+    assert raw.name == f"development-{attempt_id}.json"
+    for name in ("bots.json", "metadata-development.json"):
+        assert json.loads((manifests / name).read_text(encoding="utf-8"))["attempt"] == attempt_id

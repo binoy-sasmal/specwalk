@@ -45,7 +45,7 @@ def assert_refused(capsys, phase, comments, folder, names):
 def test_metadata_phase_records_the_comment_that_froze_identities(tmp_path):
     write(tmp_path, {"identities.json": IDENTITIES})
     comments = [stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, "IC_a")]
-    assert require_frozen(Phase.METADATA, comments, tmp_path) == {
+    assert require_frozen(Phase.METADATA, comments, tmp_path)[0] == {
         "identities.json": {"comment_id": "IC_a", "created_at": "2026-12-08T10:00:00Z"}
     }
 
@@ -96,14 +96,14 @@ def test_a_revert_passes_and_records_the_earliest_comment_with_that_hash(tmp_pat
         stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, "IC_1"),
         stamp("2026-12-08T11:00:00Z", {"identities.json": EDITED}, "IC_2"),
     ]
-    record = require_frozen(Phase.METADATA, comments, tmp_path)
+    record, _ = require_frozen(Phase.METADATA, comments, tmp_path)
     assert record["identities.json"]["comment_id"] == "IC_1"
 
 
 def test_the_attempt_log_and_the_stage_a_summary_are_never_required(tmp_path):
     write(tmp_path, {"identities.json": IDENTITIES, "attempts.jsonl": b"new line\n"})
     comments = [stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES})]
-    assert list(require_frozen(Phase.METADATA, comments, tmp_path)) == ["identities.json"]
+    assert list(require_frozen(Phase.METADATA, comments, tmp_path)[0]) == ["identities.json"]
 
 
 BOTS = b'{"bots": []}\n'
@@ -125,9 +125,17 @@ def text_setup(platforms=NO_OVERRIDE):
 def test_text_phase_records_every_required_file_and_no_override_when_none_is_named(tmp_path):
     write(tmp_path, text_setup())
     comments = [stamp("2026-12-08T10:00:00Z", text_setup(), "IC_a")]
-    record = require_frozen(Phase.TEXT, comments, tmp_path)
+    record, _ = require_frozen(Phase.TEXT, comments, tmp_path)
     assert sorted(record) == ["bots.json", "embedding.json", "identities.json", "platforms.json"]
     assert {r["comment_id"] for r in record.values()} == {"IC_a"}
+
+
+def test_the_gate_returns_the_exact_bytes_it_verified(tmp_path):
+    files = text_setup(WITH_OVERRIDE) | {"platform-overrides.json": OVERRIDES}
+    write(tmp_path, files)
+    comments = [stamp("2026-12-08T10:00:00Z", files, "IC_a")]
+    _, verified = require_frozen(Phase.TEXT, comments, tmp_path)
+    assert verified == files
 
 
 def test_text_phase_refuses_when_the_named_override_file_is_not_frozen(tmp_path, capsys):
@@ -141,7 +149,7 @@ def test_text_phase_records_a_frozen_override_file(tmp_path):
     files = text_setup(WITH_OVERRIDE) | {"platform-overrides.json": OVERRIDES}
     write(tmp_path, files)
     comments = [stamp("2026-12-08T10:00:00Z", files, "IC_a")]
-    record = require_frozen(Phase.TEXT, comments, tmp_path)
+    record, _ = require_frozen(Phase.TEXT, comments, tmp_path)
     assert record["platform-overrides.json"]["comment_id"] == "IC_a"
 
 
@@ -153,7 +161,7 @@ def test_text_phase_refuses_a_missing_platform_list_and_the_metadata_phase_ignor
     write(tmp_path, files)
     comments = [stamp("2026-12-08T10:00:00Z", files)]
     assert_refused(capsys, Phase.TEXT, comments, tmp_path, ["platforms.json"])
-    assert list(require_frozen(Phase.METADATA, comments, tmp_path)) == ["identities.json"]
+    assert list(require_frozen(Phase.METADATA, comments, tmp_path)[0]) == ["identities.json"]
 
 
 @pytest.mark.parametrize(
@@ -200,7 +208,7 @@ def test_records_match_on_path_so_identical_files_keep_their_own_comment(tmp_pat
         stamp("2026-12-08T10:00:00Z", {"bots.json": BOTS}, "IC_1"),
         stamp("2026-12-08T11:00:00Z", files, "IC_2"),
     ]
-    record = require_frozen(Phase.TEXT, comments, tmp_path)
+    record, _ = require_frozen(Phase.TEXT, comments, tmp_path)
     assert (record["bots.json"]["comment_id"], record["embedding.json"]["comment_id"]) == (
         "IC_1",
         "IC_2",

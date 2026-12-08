@@ -49,14 +49,16 @@ def _override_name(platforms: bytes) -> str | None:
 
 def require_frozen(
     phase: Phase, comments: list[dict[str, Any]], manifests_dir: Path | None = None
-) -> dict[str, dict[str, str]]:
+) -> tuple[dict[str, dict[str, str]], dict[str, bytes]]:
     """Refuses with `setup_not_frozen`, printing each file that isn't frozen. Otherwise returns,
-    per required file, the ID and creation time of the earliest comment listing its hash.
+    per required file, the ID and creation time of the earliest comment listing its hash, and
+    the exact bytes it hashed: callers read those, never the file again (ADR 0030).
     """
     manifests_dir = paths.MANIFESTS_DIR if manifests_dir is None else manifests_dir
     counted = counted_timestamps(comments)
     newest = counted[-1].hashes if counted else {}
     digests: dict[str, str] = {}
+    verified: dict[str, bytes] = {}
     unfrozen: list[str] = []
     names = list(_REQUIRED[phase])
     for name in names:  # grows by the override file that platforms.json names
@@ -70,6 +72,7 @@ def require_frozen(
             unfrozen.append(name)
             continue
         digests[name] = digest
+        verified[name] = data
         if name == "platforms.json":  # only the frozen version names the override
             override = _override_name(data)
             if override is not None:
@@ -86,4 +89,4 @@ def require_frozen(
         if not first.comment_id.startswith("IC_"):
             raise Refused(Reason.LEGACY_NODE_ID)
         record[name] = {"comment_id": first.comment_id, "created_at": first.created_at}
-    return record
+    return record, verified
