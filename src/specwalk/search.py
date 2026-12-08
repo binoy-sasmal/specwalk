@@ -65,6 +65,8 @@ def _count(page: dict) -> int:
 
 def _boundary(page: dict) -> None:
     """Boundary pass: any parseable time at or after the cutoff aborts before anything is read."""
+    if not isinstance(page.get("nodes"), list):  # null, missing or any other shape
+        raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
     for node in page["nodes"]:
         moment = _created(node) if isinstance(node, dict) else None
         if moment is not None and moment >= CUTOFF:  # keep nothing of this node
@@ -172,8 +174,9 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
         if tally is not None:  # a split parent's count must equal the sum of its children's
             tally[0] -= record["reported"]
             tally[1] -= 1
-            if tally[1] == 0 and tally[0] != 0:
-                raise Aborted(Reason.SEARCH_SPLIT_MISMATCH)
+            if tally[1] == 0 and tally[0] != 0:  # tally[0] is the parent's count left over
+                detail = Detail.CHILDREN_EXCEED if tally[0] < 0 else Detail.CHILDREN_SHORT
+                raise Aborted(Reason.SEARCH_SPLIT_MISMATCH, detail)
         if record["reported"] >= CAP:  # never page into a capped slice
             if piece[1] - piece[0] <= timedelta(days=1):
                 raise Aborted(Reason.SEARCH_CAP_REACHED)

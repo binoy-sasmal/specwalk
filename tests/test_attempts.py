@@ -141,6 +141,8 @@ def test_detail_comes_from_a_closed_set():
         "partial_clone",
         "time_conflict",
         "leaf_overlap",
+        "children_exceed",
+        "children_short",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -179,6 +181,7 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.PARTIAL_CLONE,
         },
         Reason.SEARCH_ID_CONFLICT: {Detail.TIME_CONFLICT, Detail.LEAF_OVERLAP},
+        Reason.SEARCH_SPLIT_MISMATCH: {Detail.CHILDREN_EXCEED, Detail.CHILDREN_SHORT},
     }
 
 

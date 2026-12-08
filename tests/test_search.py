@@ -535,7 +535,10 @@ def test_a_split_parent_whose_children_report_nothing_aborts():
     with pytest.raises(Aborted) as info:
         find_discussions(gh, DECEMBER)
 
-    assert info.value.reason == Reason.SEARCH_SPLIT_MISMATCH
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_SPLIT_MISMATCH,
+        Detail.CHILDREN_SHORT,
+    )
     assert len(gh.requests) == 1 + 5  # the month, then its five weeks
 
 
@@ -667,3 +670,41 @@ def test_a_capped_page_and_its_child_disagreeing_on_a_time_aborts():
         Reason.SEARCH_ID_CONFLICT,
         Detail.TIME_CONFLICT,
     )
+
+
+def test_children_reporting_more_than_their_parent_abort():
+    last_week = (at(2025, 12, 29), at(2026, 1, 1))  # checked before its own cap branch
+    gh = counts({search_query(DECEMBER): 1000, search_query(last_week): 1001})
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_SPLIT_MISMATCH,
+        Detail.CHILDREN_EXCEED,
+    )
+
+
+@pytest.mark.parametrize(
+    "nodes", [None, {}, "SENTINEL_46", 0], ids=["null", "dict", "string", "int"]
+)
+def test_a_page_whose_nodes_are_not_a_list_aborts(nodes):
+    page = search_page(0, [])
+    page["data"]["search"]["nodes"] = nodes
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(page), DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+    assert_no_sentinel("SENTINEL_46", exc=info.value)
+
+
+def test_a_later_page_whose_nodes_are_missing_aborts():
+    first = search_page(2, [node(1, "2025-12-02T00:00:00Z")], "p1", True)
+    later = search_page(2, [])
+    del later["data"]["search"]["nodes"]
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(first, later), DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
