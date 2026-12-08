@@ -147,7 +147,7 @@ def test_cli_runs_the_embedding_command_and_reports_a_refusal_by_its_code(monkey
         called.append(type(downloader).__name__)
         raise Refused(Reason.EMBEDDING_NO_WEIGHTS)
 
-    monkeypatch.setattr(cli, "GhTransport", lambda: None)
+    monkeypatch.setattr(cli, "GhTransport", lambda **options: None)
     monkeypatch.setattr(cli, "setup", lambda gh: called.append("setup"))
     monkeypatch.setattr(cli, "setup_platforms", lambda gh: called.append("platforms"))
     monkeypatch.setattr(cli, "setup_embedding", refuse)

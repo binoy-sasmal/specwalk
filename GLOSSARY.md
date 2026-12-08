@@ -208,8 +208,14 @@ GitHub sets the comment creation time, so the author can't backdate it (ADR 0018
 A setup output committed under `manifests/` on main whose current SHA-256 the newest protocol timestamp lists. Collection refuses a phase until that phase's required outputs are frozen, and any later change to one is a deviation (ADR 0021, ADR 0024).
 _Avoid_: Freeze (alone; that word means the P3 freeze), committed or merged (when the timestamp is meant)
 
+**Admitting comment**:
+For one gate check, the newest counted protocol timestamp. It lists a frozen file's current SHA-256, so it lets the gate pass (ADR 0031).
+
+**Attesting comment**:
+For one frozen file, the earliest counted protocol timestamp that lists that path with the file's current SHA-256: the first evidence of that exact content (ADR 0024, ADR 0031).
+
 **Phase manifest**:
-The committed record of one collection phase, for example `manifests/metadata-development.json` for phase 1. It records the gate's comment per frozen file, the search slices, the phase's counts and the attempt that wrote it, never discussion text (ADR 0024, ADR 0028, ADR 0030).
+The committed record of one collection phase, for example `manifests/metadata-development.json` for phase 1. It records, for each frozen file, the gate's admitting and attesting comments. It also records the search slices, the phase's counts and the attempt that wrote it, but never discussion text (ADR 0024, ADR 0028, ADR 0030, ADR 0031).
 _Avoid_: Collection manifest
 
 **Protocol state**:

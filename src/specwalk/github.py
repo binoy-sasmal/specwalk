@@ -169,12 +169,14 @@ _WARNINGS: dict[str, dict[str, Callable[[object], bool]]] = {
 }
 
 
-def _warning_line(warning: object) -> str:
+def _warning_line(warning: object, ids: bool) -> str:
     if not isinstance(warning, dict):
         return "graphql warning: unreadable"
     kind, data = warning.get("type"), warning.get("data")
     if not isinstance(kind, str) or kind not in _WARNINGS:
         return "graphql warning: unreadable"
+    if not ids:  # collection: a warning's ID may name a node the collector hasn't checked yet
+        return f"graphql warning: {kind}"
     checks = _WARNINGS[kind]
     if not isinstance(data, dict) or any(
         key not in checks or not checks[key](value) for key, value in data.items()
@@ -183,8 +185,9 @@ def _warning_line(warning: object) -> str:
     return " ".join([f"graphql warning: {kind}", *(f"{k}={data[k]}" for k in sorted(data))])
 
 
-def _report_warnings(response: dict) -> None:
-    """Show GraphQL warnings on stderr: allow-listed types and checked IDs only (ADR-0019)."""
+def _report_warnings(response: dict, ids: bool) -> None:
+    """Show GraphQL warnings on stderr: allow-listed types, and checked IDs only if `ids`
+    (ADR-0019, ADR 0031)."""
     if "extensions" not in response:
         return
     extensions = response["extensions"]
@@ -193,7 +196,7 @@ def _report_warnings(response: dict) -> None:
         print("graphql warning: unreadable", file=sys.stderr)
         return
     for warning in warnings:
-        print(_warning_line(warning), file=sys.stderr)
+        print(_warning_line(warning, ids), file=sys.stderr)
 
 
 def _parse_version(text: str) -> str:
@@ -204,8 +207,9 @@ def _parse_version(text: str) -> str:
 
 
 class GhTransport:
-    def __init__(self, runner: Runner | None = None):
+    def __init__(self, runner: Runner | None = None, warning_ids: bool = False):
         self._runner = runner
+        self._warning_ids = warning_ids  # stage A only: collection prints warning types alone
 
     def graphql(self, query: str, variables: dict[str, Any]) -> Any:
         # The body goes on stdin as UTF-8 JSON: no argument quoting or code-page issues.
@@ -213,7 +217,7 @@ class GhTransport:
         # Next-format global IDs: legacy IDs (MDE…) are deprecated and must not be recorded.
         args = ["gh", "api", "graphql", "-H", "X-Github-Next-Global-ID: 1", "--input", "-"]
         response = self._call(args, body.encode("utf-8"), _parse_graphql)
-        _report_warnings(response)
+        _report_warnings(response, self._warning_ids)
         return response
 
     def rest_get(self, path: str) -> Any:

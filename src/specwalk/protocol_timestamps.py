@@ -25,6 +25,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
     issue(number: $number) {
       id
       comments(first: 100, after: $after) {
+        totalCount
         pageInfo { hasNextPage endCursor }
         nodes { id author { login } createdAt body }
       }
@@ -32,14 +33,19 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
   }
 }
 """
+# Each field: its line's label, then the pattern the rest of that one line must match.
 _FIELDS = {
-    "commit": rf"^- Commit: `({COMMIT_ID})`$",
-    "run_url": rf"^- Workflow run: (https://github\.com/{REPO_OWNER}/{REPO_NAME}/actions/runs/\d+)$",
-    "started": r"^- Run started \(UTC\): (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$",
+    "commit": ("- Commit:", rf" `({COMMIT_ID})`"),
+    "run_url": (
+        "- Workflow run:",
+        rf" (https://github\.com/{REPO_OWNER}/{REPO_NAME}/actions/runs/\d+)",
+    ),
+    "started": ("- Run started (UTC):", r" (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"),
 }
 _BLOCK = re.compile(r"^```\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 _HASH_LINE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9._/-]+)")  # sha256sum's output (ADR-0024)
 PREREG = "docs/pre-registration.md"
+MAX_PAGES = 10  # 1,000 comments; issue #1 gets one per protocol-timestamp run (ADR 0031)
 
 
 class Timestamp(NamedTuple):
@@ -53,21 +59,38 @@ class Timestamp(NamedTuple):
 
 
 def fetch_comments(gh: GitHub) -> list[dict[str, Any]]:
-    """Every comment on issue #1: node ID, author login, creation time and body."""
+    """Every comment on issue #1: node ID, author login, creation time and body.
+
+    Aborts unless every page reports the first page's totalCount and the comments are exactly
+    that many distinct IDs (ADR 0031).
+    """
     comments: list[dict[str, Any]] = []
     issue_ids: set[str] = set()
     cursors: set[str] = set()
     variables = {"owner": REPO_OWNER, "name": REPO_NAME, "number": ISSUE, "after": None}
+    total, pages = None, 0
     while True:
+        pages += 1
         issue = gh.graphql(_COMMENTS_QUERY, variables)["data"]["repository"]["issue"]
         issue_ids.add(issue["id"])
         if len(issue_ids) > 1:  # comments from two issues can't be combined
             raise Aborted(Reason.PAGER_INVALID, Detail.CONNECTION_CHANGED)
-        comments += issue["comments"]["nodes"]
-        cursor = next_cursor(issue["comments"].get("pageInfo"), cursors)
+        connection = issue["comments"]
+        if pages == 1:
+            total = connection.get("totalCount")
+        elif connection.get("totalCount") != total:  # the issue changed mid-run
+            raise Aborted(Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
+        comments += connection["nodes"]
+        cursor = next_cursor(connection.get("pageInfo"), cursors)
         if cursor is None:
-            return comments
+            break
+        if pages >= MAX_PAGES:
+            raise Aborted(Reason.TIMESTAMPS_WORK_LIMIT)
         variables["after"] = cursor
+    ids = {c["id"] for c in comments if isinstance(c, dict) and isinstance(c.get("id"), str)}
+    if type(total) is not int or len(comments) != total or len(ids) != total:
+        raise Aborted(Reason.TIMESTAMPS_INCOMPLETE)
+    return comments
 
 
 def _hashes(body: str) -> dict[str, str]:
@@ -86,10 +109,12 @@ def _hashes(body: str) -> dict[str, str]:
 
 def _parse(comment: dict[str, Any]) -> Timestamp:
     body = comment["body"].replace("\r\n", "\n")
+    lines = body.split("\n")
     values = {}
-    for name, pattern in _FIELDS.items():
-        match = re.search(pattern, body, re.MULTILINE)
-        if match is None:
+    for name, (label, pattern) in _FIELDS.items():
+        found = [line.removeprefix(label) for line in lines if line.startswith(label)]
+        match = re.fullmatch(pattern, found[0]) if len(found) == 1 else None
+        if match is None:  # missing, malformed or repeated (ADR 0031)
             raise ValueError("protocol timestamp comment is missing a field")
         values[name] = match[1]
     hashes = _hashes(body)
