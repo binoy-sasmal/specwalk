@@ -248,7 +248,7 @@ _Avoid_: Traceback, crash log
 The copy of GitHub's public GraphQL schema in `tests/fixtures/`, fixed by its SHA-256. Tests validate every query Specwalk sends against it, offline. Updating it is a deliberate edit (ADR 0023).
 
 **Metadata-only query**:
-A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, counts, pager fields and similar) and no text field: no title, body, commit message, blob text, author or committer. Every query is metadata only unless the tests exempt it by name, with a reason (ADR 0023).
+A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, counts, pager fields and similar) and no text field: no title, body, commit message or blob text, and no commit author or committer (a `GitActor`, which carries a name and email). A field that returns the `Actor` interface, such as `Discussion.author` or `answerChosenBy`, is an identity: it may select only `__typename`, `login` and `databaseId`. Every query is metadata only unless the tests exempt it by name, with a reason (ADR 0023, ADR 0028).
 _Avoid_: Safe query
 
 **Slice**:
