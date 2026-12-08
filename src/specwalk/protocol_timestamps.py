@@ -26,7 +26,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
       id
       comments(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { author { login } createdAt body }
+        nodes { id author { login } createdAt body }
       }
     }
   }
@@ -36,8 +36,10 @@ _FIELDS = {
     "commit": rf"^- Commit: `({COMMIT_ID})`$",
     "run_url": rf"^- Workflow run: (https://github\.com/{REPO_OWNER}/{REPO_NAME}/actions/runs/\d+)$",
     "started": r"^- Run started \(UTC\): (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$",
-    "prereg_sha256": r"^([0-9a-f]{64})  docs/pre-registration\.md$",
 }
+_BLOCK = re.compile(r"^```\n(.*?)^```$", re.MULTILINE | re.DOTALL)
+_HASH_LINE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9._/-]+)")  # sha256sum's output (ADR-0024)
+PREREG = "docs/pre-registration.md"
 
 
 class Timestamp(NamedTuple):
@@ -46,6 +48,8 @@ class Timestamp(NamedTuple):
     started: str  # the runner's clock in the hash step, labelled "Run started" (ADR-0018)
     prereg_sha256: str
     created_at: str  # the comment's creation time, set by GitHub
+    comment_id: str
+    hashes: dict[str, str]  # every file in the comment's hash block: path -> SHA-256
 
 
 def fetch_comments(gh: GitHub) -> list[dict[str, Any]]:
@@ -66,15 +70,39 @@ def fetch_comments(gh: GitHub) -> list[dict[str, Any]]:
         variables["after"] = cursor
 
 
-def _parse(body: str, created_at: str) -> Timestamp:
-    body = body.replace("\r\n", "\n")
+def _hashes(body: str) -> dict[str, str]:
+    """The one fenced block's hash lines; any other block shape or line is an error (ADR-0024)."""
+    blocks = _BLOCK.findall(body)
+    if len(blocks) != 1:
+        raise ValueError("protocol timestamp comment needs exactly one hash block")
+    hashes: dict[str, str] = {}
+    for line in blocks[0].splitlines():
+        match = _HASH_LINE.fullmatch(line)
+        if match is None or match[2] in hashes:
+            raise ValueError("protocol timestamp comment has a malformed hash line")
+        hashes[match[2]] = match[1]
+    return hashes
+
+
+def _parse(comment: dict[str, Any]) -> Timestamp:
+    body = comment["body"].replace("\r\n", "\n")
     values = {}
     for name, pattern in _FIELDS.items():
         match = re.search(pattern, body, re.MULTILINE)
         if match is None:
             raise ValueError("protocol timestamp comment is missing a field")
         values[name] = match[1]
-    return Timestamp(**values, created_at=created_at)
+    hashes = _hashes(body)
+    comment_id = comment.get("id")
+    if PREREG not in hashes or not isinstance(comment_id, str):
+        raise ValueError("protocol timestamp comment is missing a field")
+    return Timestamp(
+        **values,
+        prereg_sha256=hashes[PREREG],
+        created_at=comment["createdAt"],
+        comment_id=comment_id,
+        hashes=hashes,
+    )
 
 
 def counted_timestamps(comments: list[dict[str, Any]]) -> list[Timestamp]:
@@ -85,7 +113,7 @@ def counted_timestamps(comments: list[dict[str, Any]]) -> list[Timestamp]:
         if (c.get("author") or {}).get("login") == BOT and c["body"].startswith(HEADER)
     ]
     ours.sort(key=lambda c: datetime.fromisoformat(c["createdAt"]))
-    return [_parse(c["body"], c["createdAt"]) for c in ours]
+    return [_parse(c) for c in ours]
 
 
 def _changes(counted: list[Timestamp]) -> list[Timestamp]:
