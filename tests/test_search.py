@@ -401,15 +401,31 @@ def test_results_outside_their_slice_are_dropped_and_only_counted(capsys, caplog
         {"id": "D_kwDO000001", "createdAt": "2025-12-02T00:00:00"},
         {"id": "D_kwDO000001", "createdAt": "SENTINEL_43"},
         {"id": "D_kwDO000001", "createdAt": None},
+        "SENTINEL_43",
+        0,
+        "",
+        [],
     ],
-    ids=["no-created", "no-id", "null-id", "naive-created", "unparseable", "null-created"],
+    ids=[
+        "no-created",
+        "no-id",
+        "null-id",
+        "naive-created",
+        "unparseable",
+        "null-created",
+        "not-a-dict",
+        "zero",
+        "empty-string",
+        "empty-list",
+    ],
 )
-def test_a_malformed_node_aborts_with_a_fixed_message(bad):
+def test_a_malformed_node_aborts_as_an_invalid_response(bad):
     gh = scripted(search_page(1, [bad]))
 
-    with pytest.raises(ValueError, match="^malformed search result node$") as info:
+    with pytest.raises(Aborted) as info:
         find_discussions(gh, DECEMBER)
 
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
     assert_no_sentinel("SENTINEL_43", exc=info.value)
 
 
@@ -431,3 +447,264 @@ def test_an_empty_node_from_another_result_type_is_skipped_and_leaves_the_slice_
         find_discussions(gh, DECEMBER)
 
     assert info.value.reason == Reason.SEARCH_INCOMPLETE
+
+
+CAPPED_BOUNDARY_ID = "D_kwDOSENTINEL44"
+CAPPED_BOUNDARY_TIME = "2026-06-02T00:00:00Z"
+
+
+def test_a_capped_page_with_a_boundary_node_aborts_before_any_split(capsys, caplog, tmp_path):
+    nodes = [
+        node(1, "2025-12-02T00:00:00Z"),
+        {"id": CAPPED_BOUNDARY_ID, "createdAt": CAPPED_BOUNDARY_TIME},
+    ]
+    gh = scripted(search_page(1000, nodes, "p1", True))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, len(gh.requests)) == (Reason.SEARCH_BOUNDARY_VIOLATION, 1)
+    for sentinel in (CAPPED_BOUNDARY_ID, CAPPED_BOUNDARY_TIME, CAPPED_BOUNDARY_TIME[:19]):
+        assert_no_sentinel(sentinel, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
+
+
+def test_a_capped_day_with_a_boundary_node_is_a_boundary_violation_not_the_cap():
+    gh = scripted(search_page(1000, [node(1, "2026-06-01T00:00:00Z")]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, (at(2025, 12, 3), at(2025, 12, 4)))
+
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+
+
+def test_a_legacy_id_earlier_on_the_page_does_not_hide_a_boundary_node():
+    legacy = {"id": "MDEwOkRpc2N1c3Npb24x", "createdAt": "2025-12-02T00:00:00Z"}
+    gh = scripted(search_page(1000, [legacy, node(1, "2026-06-01T00:00:00Z")]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+
+
+def test_a_changed_count_does_not_hide_a_boundary_node_on_a_later_page():
+    a, late = node(1, "2025-12-02T00:00:00Z"), node(2, "2026-06-01T00:00:00Z")
+    gh = scripted(search_page(2, [a], "p1", True), search_page(3, [late]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+
+
+@pytest.mark.parametrize(
+    "count", [True, -1, 1.0, "1", None], ids=["bool", "negative", "float", "string", "missing"]
+)
+def test_a_count_that_is_not_an_exact_non_negative_integer_aborts(count):
+    page = search_page(1, [node(1, "2025-12-02T00:00:00Z")])
+    if count is None:
+        del page["data"]["search"]["discussionCount"]
+    else:
+        page["data"]["search"]["discussionCount"] = count
+    gh = scripted(page)
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+
+
+def test_a_later_page_reporting_true_for_one_aborts():
+    a = node(1, "2025-12-02T00:00:00Z")
+    gh = scripted(search_page(1, [a], "p1", True), search_page(True, [a]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+
+
+def test_a_split_parent_whose_children_report_nothing_aborts():
+    month = search_query(DECEMBER)
+
+    def respond(request):
+        return search_page(1000 if request.variables["query"] == month else 0, [])
+
+    gh = FakeGitHub(respond)
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_SPLIT_MISMATCH,
+        Detail.CHILDREN_SHORT,
+    )
+    assert len(gh.requests) == 1 + 5  # the month, then its five weeks
+
+
+@pytest.mark.parametrize("pages", ["one", "two"])
+def test_one_id_with_two_times_in_one_slice_aborts(pages):
+    a, a_later = node(1, "2025-12-02T00:00:00Z"), node(1, "2025-12-03T00:00:00Z")
+    if pages == "one":
+        gh = scripted(search_page(1, [a, a_later]))
+    else:
+        gh = scripted(search_page(1, [a], "p1", True), search_page(1, [a_later]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_ID_CONFLICT,
+        Detail.TIME_CONFLICT,
+    )
+
+
+def test_the_same_time_written_two_ways_is_not_a_conflict():
+    gh = scripted(
+        search_page(1, [node(1, "2025-12-02T00:00:00Z"), node(1, "2025-12-02T01:00:00+01:00")])
+    )
+
+    ids, _ = find_discussions(gh, DECEMBER)
+
+    assert list(ids) == ["D_kwDO000001"]
+
+
+CONFLICT_ID = "D_kwDOSENTINEL45"
+
+
+def test_one_id_with_two_times_across_slices_aborts_and_leaves_no_trace(capsys, caplog, tmp_path):
+    december = {"id": CONFLICT_ID, "createdAt": "2025-12-02T00:00:00Z"}
+    january = {"id": CONFLICT_ID, "createdAt": "2026-01-05T00:00:00Z"}
+    gh = world([december], extra={at(2026, 1, 1): [january]})
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DEVELOPMENT)
+
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_ID_CONFLICT,
+        Detail.TIME_CONFLICT,
+    )
+    assert_no_sentinel(CONFLICT_ID, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
+
+
+def test_a_kept_id_in_two_leaves_aborts(monkeypatch):
+    week = (at(2025, 12, 1), at(2025, 12, 8))
+    monkeypatch.setattr(
+        specwalk.search, "month_slices", lambda span: [week, week]
+    )  # injected fault
+    gh = world([node(1, "2025-12-02T00:00:00Z")])
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_ID_CONFLICT,
+        Detail.LEAF_OVERLAP,
+    )
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        search_page(
+            1000,
+            [{"id": None, "createdAt": "2025-12-02T00:00:00Z"}, node(1, "2026-06-01T00:00:00Z")],
+        ),
+        search_page(True, [node(1, "2026-06-01T00:00:00Z")]),
+    ],
+    ids=["malformed-node-first", "invalid-count"],
+)
+def test_a_bad_node_or_count_does_not_hide_a_boundary_node(first):
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(first), DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+
+
+def counts(by_query: dict[str, int]) -> FakeGitHub:
+    """Serves an empty page whose count is looked up by the query's slice, 0 otherwise."""
+
+    def respond(request):
+        return search_page(by_query.get(request.variables["query"], 0), [])
+
+    return FakeGitHub(respond)
+
+
+def test_a_mismatch_one_level_down_aborts():
+    first_week = (at(2025, 12, 1), at(2025, 12, 8))
+    gh = counts({search_query(DECEMBER): 1000, search_query(first_week): 1000})
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_SPLIT_MISMATCH
+    assert len(gh.requests) == 1 + 1 + 7  # month, its first week, that week's days
+
+
+def test_a_capped_last_day_reports_the_mismatch_before_the_cap():
+    week = (at(2025, 12, 1), at(2025, 12, 8))
+    gh = counts({search_query(week): 1500, search_query((at(2025, 12, 7), week[1])): 1000})
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, week)
+
+    assert info.value.reason == Reason.SEARCH_SPLIT_MISMATCH
+
+
+def test_a_capped_page_and_its_child_disagreeing_on_a_time_aborts():
+    first_week = (at(2025, 12, 1), at(2025, 12, 8))
+    pages = {
+        search_query(DECEMBER): search_page(1000, [node(1, "2025-12-02T00:00:00Z")]),
+        search_query(first_week): search_page(1, [node(1, "2025-12-03T00:00:00Z")]),
+    }
+
+    def respond(request):
+        return pages.get(request.variables["query"]) or search_page(0, [])
+
+    gh = FakeGitHub(respond)
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_ID_CONFLICT,
+        Detail.TIME_CONFLICT,
+    )
+
+
+def test_children_reporting_more_than_their_parent_abort():
+    last_week = (at(2025, 12, 29), at(2026, 1, 1))  # checked before its own cap branch
+    gh = counts({search_query(DECEMBER): 1000, search_query(last_week): 1001})
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_SPLIT_MISMATCH,
+        Detail.CHILDREN_EXCEED,
+    )
+
+
+@pytest.mark.parametrize(
+    "nodes", [None, {}, "SENTINEL_46", 0], ids=["null", "dict", "string", "int"]
+)
+def test_a_page_whose_nodes_are_not_a_list_aborts(nodes):
+    page = search_page(0, [])
+    page["data"]["search"]["nodes"] = nodes
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(page), DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+    assert_no_sentinel("SENTINEL_46", exc=info.value)
+
+
+def test_a_later_page_whose_nodes_are_missing_aborts():
+    first = search_page(2, [node(1, "2025-12-02T00:00:00Z")], "p1", True)
+    later = search_page(2, [])
+    del later["data"]["search"]["nodes"]
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(first, later), DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID

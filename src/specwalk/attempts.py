@@ -56,6 +56,9 @@ class Reason(StrEnum):
     SEARCH_INCOMPLETE = "search_incomplete"
     SEARCH_BOUNDARY_VIOLATION = "search_boundary_violation"
     SEARCH_WORK_LIMIT = "search_work_limit"
+    SEARCH_RESPONSE_INVALID = "search_response_invalid"
+    SEARCH_SPLIT_MISMATCH = "search_split_mismatch"
+    SEARCH_ID_CONFLICT = "search_id_conflict"
     METADATA_NODE_INVALID = "metadata_node_invalid"
     METADATA_OUT_OF_WINDOW = "metadata_out_of_window"
     METADATA_INCOMPLETE = "metadata_incomplete"
@@ -109,6 +112,10 @@ class Detail(StrEnum):
     STAGE_A_NOT_ON_FIRST_PARENT = "stage_a_not_on_first_parent"
     PREREG_MISSING = "prereg_missing"
     PARTIAL_CLONE = "partial_clone"
+    TIME_CONFLICT = "time_conflict"
+    LEAF_OVERLAP = "leaf_overlap"
+    CHILDREN_EXCEED = "children_exceed"
+    CHILDREN_SHORT = "children_short"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -148,6 +155,8 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
             Detail.PARTIAL_CLONE,
         }
     ),
+    Reason.SEARCH_ID_CONFLICT: frozenset({Detail.TIME_CONFLICT, Detail.LEAF_OVERLAP}),
+    Reason.SEARCH_SPLIT_MISMATCH: frozenset({Detail.CHILDREN_EXCEED, Detail.CHILDREN_SHORT}),
 }
 
 

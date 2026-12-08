@@ -56,6 +56,23 @@ def _created(node: dict) -> datetime | None:
     return moment if moment is not None and moment.utcoffset() is not None else None
 
 
+def _count(page: dict) -> int:
+    count = page.get("discussionCount")
+    if type(count) is not int or count < 0:  # bool, float, string, missing or negative
+        raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
+    return count
+
+
+def _boundary(page: dict) -> None:
+    """Boundary pass: any parseable time at or after the cutoff aborts before anything is read."""
+    if not isinstance(page.get("nodes"), list):  # null, missing or any other shape
+        raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
+    for node in page["nodes"]:
+        moment = _created(node) if isinstance(node, dict) else None
+        if moment is not None and moment >= CUTOFF:  # keep nothing of this node
+            raise Aborted(Reason.SEARCH_BOUNDARY_VIOLATION)
+
+
 def _ceilings(span: Span) -> tuple[int, int]:
     """(slices, requests) one call may use: every month split down to days, then doubled."""
     days = -(-(span[1] - span[0]) // timedelta(days=1))
@@ -63,43 +80,66 @@ def _ceilings(span: Span) -> tuple[int, int]:
     return slices, slices * _PAGES_PER_SLICE
 
 
+def _checked(page: dict, times: dict[str, datetime]) -> list[tuple[str, str]]:
+    """Node pass: each Discussion's (ID, createdAt), after the boundary pass found nothing.
+
+    `times` holds every ID checked in the run, so one ID with two instants is caught anywhere.
+    Raised errors carry fixed values only, and never chain a node's value.
+    """
+    checked = []
+    for node in page["nodes"]:
+        if node is None or node == {}:  # another result type: completeness catches it
+            continue
+        if not isinstance(node, dict):
+            raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
+        moment, node_id = _created(node), node.get("id")
+        if moment is None or not isinstance(node_id, str):
+            raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
+        # Next-format IDs carry their type prefix; legacy base64 IDs have no "_" (ADR 0015).
+        if not node_id.startswith("D_"):
+            raise Refused(Reason.LEGACY_NODE_ID)
+        if times.setdefault(node_id, moment) != moment:  # instants, so Z and +00:00 agree
+            raise Aborted(Reason.SEARCH_ID_CONFLICT, Detail.TIME_CONFLICT)
+        checked.append((node_id, node["createdAt"]))
+    return checked
+
+
 def _page_through(
-    fetch: Callable[[str, str | None], dict], query: str, first: dict
+    fetch: Callable[[str, str | None], dict],
+    query: str,
+    first: dict,
+    count: int,
+    nodes: list[tuple[str, str]],
+    times: dict[str, datetime],
 ) -> tuple[dict[str, str], int]:
     """Every unique Discussion on every page (ID -> createdAt) and the duplicates seen.
 
-    Raised errors carry fixed values only, and never chain a node's value.
+    The first page arrives already checked; each later page gets the boundary, count and node
+    passes, in that order.
     """
     seen: dict[str, str] = {}
     duplicates, cursors, page = 0, set(), first
     while True:
-        if page["discussionCount"] != first["discussionCount"]:
-            raise Aborted(Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
-        for node in page["nodes"]:
-            if not node:  # null, or a result type other than Discussion: completeness catches it
-                continue
-            moment, node_id = _created(node), node.get("id")
-            if moment is None or not isinstance(node_id, str):
-                raise ValueError("malformed search result node")
-            if moment >= CUTOFF:  # the server ignored the bound: keep nothing of this node
-                raise Aborted(Reason.SEARCH_BOUNDARY_VIOLATION)
-            # Next-format IDs carry their type prefix; legacy base64 IDs have no "_" (ADR 0015).
-            if not node_id.startswith("D_"):
-                raise Refused(Reason.LEGACY_NODE_ID)
+        for node_id, created in nodes:
             if node_id in seen:
                 duplicates += 1
-            seen[node_id] = node["createdAt"]
+            seen[node_id] = created
         cursor = next_cursor(page.get("pageInfo"), cursors)
         if cursor is None:
             return seen, duplicates
         page = fetch(query, cursor)
+        _boundary(page)
+        if _count(page) != count:
+            raise Aborted(Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
+        nodes = _checked(page, times)
 
 
 def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]]:
     """Every discussion created in the span (ID -> createdAt) and one record per slice searched."""
     span = window(*span)
-    pending = month_slices(span)  # UTC months of a validated window
-    for piece in pending:  # the builder's own guard also runs before the first call
+    # Each piece carries its split parent's tally, [count left, children left]; months have none.
+    pending: list[tuple[Span, list[int] | None]] = [(m, None) for m in month_slices(span)]
+    for piece, _ in pending:  # the builder's own guard also runs before the first call
         search_query(piece)
     max_slices, max_requests = _ceilings(span)
     requests = 0
@@ -112,31 +152,45 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
         return gh.graphql(_SEARCH_QUERY, {"query": query, "after": after})["data"]["search"]
 
     found: dict[str, str] = {}
+    times: dict[str, datetime] = {}  # every ID checked, kept or not; in memory only
     records: list[dict] = []
     searched = 0
     while pending:
         if searched >= max_slices:
             raise Aborted(Reason.SEARCH_WORK_LIMIT)
         searched += 1
-        piece = pending.pop(0)
+        piece, tally = pending.pop(0)
         query = search_query(piece)
         first = fetch(query, None)
+        # All three passes before the cap branch: a capped page is evidence too (ADR 0029).
+        _boundary(first)
         record = {
             "query": query,
             "start": iso_z(piece[0]),
             "end": iso_z(piece[1]),
-            "reported": first["discussionCount"],
+            "reported": _count(first),
         }
+        nodes = _checked(first, times)
+        if tally is not None:  # a split parent's count must equal the sum of its children's
+            tally[0] -= record["reported"]
+            tally[1] -= 1
+            if tally[1] == 0 and tally[0] != 0:  # tally[0] is the parent's count left over
+                detail = Detail.CHILDREN_EXCEED if tally[0] < 0 else Detail.CHILDREN_SHORT
+                raise Aborted(Reason.SEARCH_SPLIT_MISMATCH, detail)
         if record["reported"] >= CAP:  # never page into a capped slice
             if piece[1] - piece[0] <= timedelta(days=1):
                 raise Aborted(Reason.SEARCH_CAP_REACHED)
             records.append(record | {"split": True})
-            pending[:0] = split(piece)
+            children = split(piece)
+            shared = [record["reported"], len(children)]
+            pending[:0] = [(child, shared) for child in children]
             continue
-        seen, duplicates = _page_through(fetch, query, first)
+        seen, duplicates = _page_through(fetch, query, first, record["reported"], nodes, times)
         if len(seen) != record["reported"]:  # completeness before the client-side drop
             raise Aborted(Reason.SEARCH_INCOMPLETE)
         kept = {i: c for i, c in seen.items() if contains(piece, datetime.fromisoformat(c))}
+        if found.keys() & kept.keys():  # slices are disjoint, so only overlapping leaves do this
+            raise Aborted(Reason.SEARCH_ID_CONFLICT, Detail.LEAF_OVERLAP)
         found |= kept
         records.append(
             record

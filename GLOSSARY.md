@@ -252,5 +252,5 @@ A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, 
 _Avoid_: Safe query
 
 **Slice**:
-A half-open UTC piece of a collection window that one discussion search covers: a calendar month, or a 7-day or 1-day run split from a slice that reached the 1,000-result cap. Each slice is checked for completeness on its own (ADR 0027).
+A half-open UTC piece of a collection window that one discussion search covers: a calendar month, or a 7-day or 1-day run split from a slice that reached the 1,000-result cap. Each slice is checked for completeness on its own (ADR 0027). A slice that reached the cap is a split parent: its children's reported counts must add up to its own. A slice that was paged rather than split is a leaf, and only leaves keep IDs (ADR 0029).
 _Avoid_: Chunk, batch
