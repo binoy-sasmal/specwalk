@@ -542,6 +542,43 @@ def test_a_split_parent_whose_children_report_nothing_aborts():
     assert len(gh.requests) == 1 + 5  # the month, then its five weeks
 
 
+@pytest.mark.parametrize("substituted", [True, False], ids=["substituted", "present"])
+def test_an_id_seen_on_a_capped_parent_must_reach_a_leaf(monkeypatch, substituted):
+    monkeypatch.setattr(specwalk.search, "CAP", 3)
+    weeks = split(DECEMBER)
+    a, b, c = (
+        node(1, "2025-12-02T00:00:00Z"),
+        node(2, "2025-12-03T00:00:00Z"),
+        node(3, "2025-12-04T00:00:00Z"),
+    )
+    d = node(4, weeks[1][0].strftime("%Y-%m-%dT%H:%M:%SZ"))
+    # The month reports 3 and shows A; its weeks report 2 + 1 = 3, so every count reconciles.
+    served = {
+        search_query(DECEMBER): [a],
+        search_query(weeks[0]): [b, c] if substituted else [a, b],
+        search_query(weeks[1]): [d],
+    }
+
+    def respond(request):
+        query = request.variables["query"]
+        return search_page(
+            3 if query == search_query(DECEMBER) else len(served.get(query, [])),
+            served.get(query, []),
+        )
+
+    gh = FakeGitHub(respond)
+    if not substituted:
+        ids, _ = find_discussions(gh, DECEMBER)
+        assert set(ids) == {a["id"], b["id"], d["id"]}
+        return
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_SPLIT_MISMATCH,
+        Detail.ID_MISSING,
+    )
+
+
 @pytest.mark.parametrize("pages", ["one", "two"])
 def test_one_id_with_two_times_in_one_slice_aborts(pages):
     a, a_later = node(1, "2025-12-02T00:00:00Z"), node(1, "2025-12-03T00:00:00Z")

@@ -154,6 +154,7 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
     found: dict[str, str] = {}
     times: dict[str, datetime] = {}  # every ID checked, kept or not; in memory only
     records: list[dict] = []
+    observed: set[str] = set()  # in-range IDs seen on capped pages: each must reach a leaf
     searched = 0
     while pending:
         if searched >= max_slices:
@@ -180,6 +181,7 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
         if record["reported"] >= CAP:  # never page into a capped slice
             if piece[1] - piece[0] <= timedelta(days=1):
                 raise Aborted(Reason.SEARCH_CAP_REACHED)
+            observed |= {node_id for node_id, _ in nodes if contains(piece, times[node_id])}
             records.append(record | {"split": True})
             children = split(piece)
             shared = [record["reported"], len(children)]
@@ -202,4 +204,8 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
                 "kept": len(kept),
             }
         )
+    # Leaves are disjoint and each ID has one instant, so only a leaf inside the capped parent
+    # can keep an ID seen on it: checking `found` is checking that parent's descendants.
+    if not observed <= found.keys():
+        raise Aborted(Reason.SEARCH_SPLIT_MISMATCH, Detail.ID_MISSING)
     return found, records
