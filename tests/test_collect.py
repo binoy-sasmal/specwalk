@@ -493,6 +493,6 @@ def test_phase_1_aborts_before_any_search_unless_identities_records_the_pinned_c
     gh = phase1_fake(WORLD, frozen=identities)
     with pytest.raises(Aborted) as info:
         run_phase1(tmp_path, gh, identities)
-    assert info.value.reason == Reason.CORPUS_NOT_PINNED
+    assert info.value.reason == Reason.IDENTITIES_CORPUS_MISMATCH
     assert [r.target for r in gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
     assert not (tmp_path / "manifests" / "bots.json").exists()

@@ -205,7 +205,7 @@ def collect_metadata(
         )  # before any search
         identities = json.loads((manifests_dir / "identities.json").read_bytes())
         if identities.get("corpus_sha") != PINNED_SHA:  # frozen at stage A; no history re-fetch
-            raise Aborted(Reason.CORPUS_NOT_PINNED)
+            raise Aborted(Reason.IDENTITIES_CORPUS_MISMATCH)
         span = WINDOWS[WINDOW]
         found, slices = find_discussions(gh, span)
         kept = []

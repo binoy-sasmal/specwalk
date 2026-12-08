@@ -20,7 +20,7 @@ Binoy decided on 2026-12-08 (ticket #12).
   1. log the attempt as `collect-metadata`, with phase `metadata` and window `development`;
   2. refuse a dirty worktree;
   3. fetch the issue #1 comments and call the freeze gate for `Phase.METADATA`. The gate makes no search or discussion call, so a refusal is `setup_not_frozen`;
-  4. read the category node ID and the corpus SHA from the frozen `identities.json`. If the SHA isn't the pinned one, or is missing, the run aborts with `corpus_not_pinned` before any search. Stage A already checked it against history, so phase 1 doesn't fetch the history again. It is an abort, not a refusal, because a frozen file holding a wrong value is bad data (ADR 0020);
+  4. read the category node ID and the corpus SHA from the frozen `identities.json`. If the SHA isn't the pinned one, or is missing, the run aborts with a new reason, `identities_corpus_mismatch`, before any search. Stage A already checked the SHA against history, so phase 1 doesn't fetch the history again. It is an abort, not a refusal, because a frozen file holding a wrong value is bad data (ADR 0020). It doesn't reuse `corpus_not_pinned`, which stage A setup raises as a refusal, so each code means one thing in the attempt log;
   5. run `find_discussions` over the development window;
   6. fetch each found discussion by ID.
 - **Query.** Each request fetches one discussion with `node(id:)`. It selects:
@@ -37,7 +37,7 @@ Binoy decided on 2026-12-08 (ticket #12).
   - **`metadata_work_limit`.** More than 100 pages on one connection.
   - **`metadata_incomplete`.** The unique comment IDs retrieved must equal the comments' `totalCount`, and each comment's unique reply IDs must equal its replies' `totalCount`.
 
-  All five reasons, and `metadata_actor_invalid` below, are aborts and take no detail.
+  All five reasons, `metadata_actor_invalid` below and `identities_corpus_mismatch` above are aborts and take no detail.
 - **Category.** A discussion is checked on its first page, against the pinned category node ID. If it is in another category, it is dropped and counted as `out_of_category` before any paging. Its actors never reach the list or the raw file.
 - **Bot list.** `manifests/bots.json` holds the shared provenance fields, plus:
   - `bots`: one `{login, database_id}` per `Bot`-typed actor, deduplicated by database ID and sorted by login. An actor counts only for an action dated before 2026-06-01T00:00:00Z:
