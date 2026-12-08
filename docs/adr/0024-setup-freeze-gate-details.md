@@ -35,4 +35,4 @@ Binoy decided on 2026-12-08 (ticket #37). This amends ADR 0014 (the parser) and 
 - A delayed workflow run that stamps an older commit last (the ADR 0022 incident) can make the gate refuse until a fresh run records main's current state. This fails safe.
 - Any new file under `manifests/` must have a name the hash-line grammar accepts; otherwise every gate and stage A setup aborts until it is renamed or the grammar changes.
 - #9 must write `override_file` into `platforms.json`; without it, the text phase aborts.
-- The `IC_` prefix was taken from GitHub's next-format ID scheme without a live check. If it is wrong, the first real gate run refuses with `legacy_node_id` rather than recording a bad ID.
+- A read-only check on 2026-12-08 parsed all 8 counted issue #1 comments with the strict parser, and every comment ID had the `IC_` prefix. The newest comment listed `manifests/attempts.jsonl`, `identities.json` and `stage-a.md`.
