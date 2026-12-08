@@ -566,11 +566,13 @@ def test_the_same_time_written_two_ways_is_not_a_conflict():
     assert list(ids) == ["D_kwDO000001"]
 
 
-def test_one_id_with_two_times_across_slices_aborts():
-    january = at(2026, 1, 1)
-    gh = world(
-        [node(1, "2025-12-02T00:00:00Z")], extra={january: [node(1, "2026-01-05T00:00:00Z")]}
-    )
+CONFLICT_ID = "D_kwDOSENTINEL45"
+
+
+def test_one_id_with_two_times_across_slices_aborts_and_leaves_no_trace(capsys, caplog, tmp_path):
+    december = {"id": CONFLICT_ID, "createdAt": "2025-12-02T00:00:00Z"}
+    january = {"id": CONFLICT_ID, "createdAt": "2026-01-05T00:00:00Z"}
+    gh = world([december], extra={at(2026, 1, 1): [january]})
 
     with pytest.raises(Aborted) as info:
         find_discussions(gh, DEVELOPMENT)
@@ -579,6 +581,7 @@ def test_one_id_with_two_times_across_slices_aborts():
         Reason.SEARCH_ID_CONFLICT,
         Detail.TIME_CONFLICT,
     )
+    assert_no_sentinel(CONFLICT_ID, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
 
 
 def test_a_kept_id_in_two_leaves_aborts(monkeypatch):
