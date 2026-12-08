@@ -124,14 +124,14 @@ def test_setup_aborts_on_a_revision_that_is_not_a_full_commit_id(tmp_path, commi
     ],
     ids=["tampered-weight", "tampered-config", "only-on-disk", "only-on-hub"],
 )
-def test_setup_refuses_files_that_differ_from_the_hub_metadata(tmp_path, served):
+def test_setup_aborts_on_files_that_differ_from_the_hub_metadata(tmp_path, served):
     manifests = tmp_path / "manifests"
 
-    with pytest.raises(Refused) as info:
+    with pytest.raises(Aborted) as info:  # bad data, not a protocol rule (ADR 0020)
         run(FakeDownloader(FILES, commit=COMMIT, lfs=LFS, served=served), manifests)
 
     assert info.value.reason == Reason.EMBEDDING_DIGEST_MISMATCH
-    assert_stopped(manifests, "refused", "embedding_digest_mismatch")
+    assert_stopped(manifests, "aborted", "embedding_digest_mismatch")
 
 
 def test_an_empty_model_folder_is_fine(tmp_path):
@@ -145,7 +145,7 @@ def test_cli_runs_the_embedding_command_and_reports_a_refusal_by_its_code(monkey
 
     def refuse(gh, downloader):
         called.append(type(downloader).__name__)
-        raise Refused(Reason.EMBEDDING_DIGEST_MISMATCH)
+        raise Refused(Reason.EMBEDDING_NO_WEIGHTS)
 
     monkeypatch.setattr(cli, "GhTransport", lambda: None)
     monkeypatch.setattr(cli, "setup", lambda gh: called.append("setup"))
@@ -154,4 +154,4 @@ def test_cli_runs_the_embedding_command_and_reports_a_refusal_by_its_code(monkey
 
     assert cli.main(["stage-a", "embedding"]) == 1
     assert called == ["HubDownloader"]
-    assert capsys.readouterr().err.strip() == "refused: embedding_digest_mismatch"
+    assert capsys.readouterr().err.strip() == "refused: embedding_no_weights"

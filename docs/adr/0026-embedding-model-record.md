@@ -24,7 +24,7 @@ Binoy decided on 2026-12-08 (ticket #10).
   - writes `manifests/embedding.json` only once every check has passed.
 - **Files.** Every file under the model folder except the top-level `.cache/`, keyed by POSIX path relative to the folder.
 - **Weight files.** A file is marked as weights when its suffix is one of `.safetensors`, `.bin`, `.onnx`, `.onnx_data`, `.pt`, `.pth`, `.h5`, `.msgpack`, `.gguf`. Setup refuses with `embedding_no_weights` if no file is marked, since section 10's record is about weight digests.
-- **Verification against the Hub.** After hashing, one call reads the repository's file metadata at the resolved commit (`model_info(..., files_metadata=True)`). Setup refuses with `embedding_digest_mismatch` if:
+- **Verification against the Hub.** After hashing, one call reads the repository's file metadata at the resolved commit (`model_info(..., files_metadata=True)`). Setup aborts with `embedding_digest_mismatch` if any of the following holds. It is an abort, not a refusal: a mismatched download is bad data, and no protocol rule fired (ADR 0020).
   - the file sets differ (a file on one side only);
   - an LFS file's SHA-256 differs from the Hub's `lfs.sha256`;
   - a non-LFS file's git blob SHA-1 differs from the Hub's `blob_id`.
@@ -34,6 +34,8 @@ Binoy decided on 2026-12-08 (ticket #10).
 ## Consequences
 
 - Every recorded digest is checked against the Hub's own hashes at the recorded commit, so the record describes the published model, not just what landed on disk.
+- The check trusts the same Hub the files came from. It catches corruption in transit or on disk, not a compromised Hub; pinning the commit is the protection.
+- The commit is resolved inside the download, so a malformed commit ID aborts only after files have landed. The next run then refuses with `model_dir_not_empty` until the author deletes the folder.
 - The whole repository is downloaded, including the weights in every format it carries. That is larger than one format, but no file-selection policy has to be defended.
 - Code that later loads the model (duplicate tuning, retrieval) should verify the files against `embedding.json` before use. That belongs to those tickets.
 - The real run calls GitHub (the corpus check) and Hugging Face. It is made deliberately by the author, and its output is committed separately, as for #9.

@@ -3,16 +3,15 @@ section 10, ADR 0026)."""
 
 import hashlib
 import json
-import re
 from collections.abc import Callable
 from pathlib import Path
 
 from specwalk import paths
 from specwalk.attempts import Aborted, Command, Reason, Refused, attempt
 from specwalk.clock import Clock, utc_now
-from specwalk.corpus import COMMIT_ID, check_corpus_commit
+from specwalk.corpus import check_corpus_commit, require_commit_id
 from specwalk.github import GitHub
-from specwalk.hub import FileMetadata, HubDownloader
+from specwalk.hub import FileMetadata, HubDownloader, git_blob_id
 from specwalk.manifests import shared_fields, write_atomic
 from specwalk.worktree import clean_head
 
@@ -42,9 +41,8 @@ def file_digests(folder: Path) -> dict[str, dict]:
 
 
 def _git_blob_id(path: Path) -> str:
-    seeded = hashlib.sha1(b"blob %d\0" % path.stat().st_size)  # git's blob header
     with path.open("rb") as f:
-        return hashlib.file_digest(f, lambda: seeded).hexdigest()
+        return git_blob_id(f, path.stat().st_size)
 
 
 def matches_hub(folder: Path, files: dict[str, dict], metadata: FileMetadata) -> bool:
@@ -52,11 +50,11 @@ def matches_hub(folder: Path, files: dict[str, dict], metadata: FileMetadata) ->
     its git blob ID."""
     if set(files) != set(metadata):
         return False
-    for name, (lfs_sha256, blob_id) in metadata.items():
-        if lfs_sha256 is not None:
-            expected, ours = lfs_sha256, files[name]["sha256"]
+    for name, hub in metadata.items():
+        if hub.lfs_sha256 is not None:
+            expected, ours = hub.lfs_sha256, files[name]["sha256"]
         else:
-            expected, ours = blob_id, _git_blob_id(folder / name)
+            expected, ours = hub.blob_id, _git_blob_id(folder / name)
         if ours != expected:
             return False
     return True
@@ -77,14 +75,12 @@ def setup_embedding(
         if dest.exists() and any(dest.iterdir()):  # "on first download": no stale files hashed
             raise Refused(Reason.MODEL_DIR_NOT_EMPTY)
         corpus_sha = check_corpus_commit(gh)
-        commit = downloader.download(MODEL, REQUESTED_REVISION, dest)
-        if not (type(commit) is str and re.fullmatch(COMMIT_ID, commit)):
-            raise Aborted(Reason.COMMIT_ID_MALFORMED)
+        commit = require_commit_id(downloader.download(MODEL, REQUESTED_REVISION, dest))
         files = file_digests(dest)
         if not any(f["weights"] for f in files.values()):  # section 10 records weight digests
             raise Refused(Reason.EMBEDDING_NO_WEIGHTS)
         if not matches_hub(dest, files, downloader.file_metadata(MODEL, commit)):
-            raise Refused(Reason.EMBEDDING_DIGEST_MISMATCH)
+            raise Aborted(Reason.EMBEDDING_DIGEST_MISMATCH)  # bad data, not a rule (ADR 0020)
         manifest = shared_fields(clock, gh, specwalk_commit, corpus_sha) | {
             "model": MODEL,
             "requested_revision": REQUESTED_REVISION,
