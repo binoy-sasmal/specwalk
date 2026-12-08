@@ -795,7 +795,7 @@ def test_a_malformed_kept_scalar_aborts_before_anything_reaches_disk(
         run_phase1(tmp_path, gh)
     assert info.value.reason == reason
     assert not paths.RAW_DIR.exists()
-    assert entries(tmp_path / "manifests")[-1]["counts"] == {}
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 0}  # #66
     assert_no_sentinel(BAD, exc=info.value, capsys=capsys, folder=tmp_path)
 
 
@@ -803,6 +803,39 @@ def test_a_malformed_kept_scalar_aborts_before_anything_reaches_disk(
 def test_every_lock_reason_in_the_schema_is_kept(lock_reason):
     locked = full() | {"locked": lock_reason is not None, "activeLockReason": lock_reason}
     assert fetch(server([locked])) == locked
+
+
+def test_the_discussion_query_asks_for_50_comments_and_20_replies_per_page():
+    # Lighter node query (#66); the follow-up replies query still pages 100 at a time.
+    assert "comments(first: 50, after: $after)" in collect._DISCUSSION_QUERY
+    assert "replies(first: 20)" in collect._DISCUSSION_QUERY
+    assert "first: 100" not in collect._DISCUSSION_QUERY
+    assert "replies(first: 100, after: $after)" in collect._REPLIES_QUERY
+
+
+def test_an_aborted_fetch_records_how_many_discussions_were_fetched(tmp_path):
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+
+    def fail_on_d3(request):
+        if request.target == collect._DISCUSSION_QUERY and request.variables["id"] == "D_d3":
+            raise specwalk.github.TransportError(1, category="server_error")
+        return respond(request)
+
+    gh._respond = fail_on_d3
+    with pytest.raises(specwalk.github.TransportError):
+        run_phase1(tmp_path, gh)
+    outcome = entries(tmp_path / "manifests")[-1]
+    # d1 kept and d2 off-category both count: fetched is every discussion fetched in full.
+    assert (outcome["reason"], outcome["counts"]) == ("transport_error", {"fetched": 2})
+    assert not paths.RAW_DIR.exists()
+
+
+def test_a_run_refused_before_fetching_records_no_counts(tmp_path):
+    gh = phase1_fake(WORLD, frozen=b"an older identities.json")
+    with pytest.raises(Refused):
+        run_phase1(tmp_path, gh)
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {}
 
 
 def test_an_empty_category_id_aborts_rather_than_counting_as_out_of_category(tmp_path):

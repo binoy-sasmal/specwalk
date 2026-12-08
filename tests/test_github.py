@@ -295,6 +295,9 @@ def test_fake_passes_injected_failures_through():
         (1, "error connecting to api.github.com", "network"),
         (1, "dial tcp: lookup api.github.com: no such host", "network"),
         (1, "gh: something else broke", "other"),
+        (1, "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)", "server_error"),
+        (1, "gh: HTTP 500: Internal Server Error", "server_error"),
+        (1, "gh: HTTP 504: Gateway Timeout", "server_error"),
     ],
 )
 def test_failure_is_classified_into_a_fixed_category(
@@ -383,3 +386,142 @@ def test_transport_error_accepts_only_its_closed_sets(fields):
     with pytest.raises(ValueError) as info:
         TransportError(1, **fields)
     assert_no_sentinel(SENTINEL, exc=info.value)
+
+
+# --- #66: server errors, extensions codes, bounded retry
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"<html><h1>502 Bad Gateway</h1></html>", b"<html>504 Gateway Time-out</html>"],
+    ids=["502", "504"],
+)
+def test_a_gateway_body_is_a_server_error_when_stderr_said_nothing(body, caplog, capsys, tmp_path):
+    runner = StubRunner(1, SENTINEL.encode() + body, f"gh: {SENTINEL}".encode())
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert (info.value.category, info.value.graphql_errors) == ("server_error", ())
+    assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
+
+
+def test_a_gateway_body_on_exit_0_is_not_read_as_a_server_error():
+    runner = StubRunner(0, b"<html>502 Bad Gateway</html>", b"")
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert info.value.category == "other"
+
+
+def test_an_untyped_graphql_error_keeps_only_an_allow_listed_extensions_code(
+    caplog, capsys, tmp_path
+):
+    body = {
+        "errors": [
+            {"message": SENTINEL, "extensions": {"code": "undefinedField"}},
+            {"extensions": {"code": "argumentLiteralsIncompatible"}},
+            {"extensions": {"code": "MAX_NODE_LIMIT_EXCEEDED"}},
+            {"extensions": {"code": SENTINEL}},
+            {"extensions": {"code": 7}},
+            {"extensions": SENTINEL},
+            {"type": "NOT_FOUND", "extensions": {"code": "undefinedField"}},  # the type wins
+        ]
+    }
+    runner = StubRunner(1, json.dumps(body).encode(), b"")
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert info.value.graphql_errors == (
+        "MAX_NODE_LIMIT_EXCEEDED",
+        "NOT_FOUND",
+        "argumentLiteralsIncompatible",
+        "undefinedField",
+        "unknown",
+    )
+    assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
+
+
+def test_an_unknown_type_is_unknown_even_with_an_allow_listed_code():
+    body = {"errors": [{"type": SENTINEL, "extensions": {"code": "undefinedField"}}]}
+    runner = StubRunner(1, json.dumps(body).encode(), b"")
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert info.value.graphql_errors == ("unknown",)
+
+
+class SequenceRunner:
+    """Serves one canned (returncode, stdout, stderr) or exception per call, in order."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def __call__(self, args, input=None):
+        outcome = self.outcomes[self.calls]
+        self.calls += 1
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return subprocess.CompletedProcess(args, *outcome)
+
+
+BAD_GATEWAY = (1, b"", b"gh: HTTP 502: Bad Gateway")
+OK = (0, json.dumps({"data": {"x": 1}}).encode(), b"")
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    slept = []
+    monkeypatch.setattr(specwalk.github, "_sleep", slept.append)
+    return slept
+
+
+def test_a_transient_502_is_retried_and_the_retry_passes(sleeps):
+    runner = SequenceRunner(BAD_GATEWAY, OK)
+    assert GhTransport(runner=runner).graphql("{ x }", {}) == {"data": {"x": 1}}
+    assert (runner.calls, sleeps) == (2, [2])
+
+
+def test_three_502s_abort_with_server_error_after_three_attempts(tmp_path, sleeps):
+    runner = SequenceRunner(BAD_GATEWAY, BAD_GATEWAY, BAD_GATEWAY)
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(TransportError) as info:
+        with attempt(log, lambda: datetime(2026, 1, 1, tzinfo=UTC), Command.STAGE_A_SETUP):
+            GhTransport(runner=runner).graphql("{ x }", {})
+    assert info.value.category == "server_error"
+    assert (runner.calls, sleeps) == (3, [2, 4])
+    outcome = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+    assert (outcome["outcome"], outcome["reason"]) == ("aborted", "transport_error")
+
+
+def test_a_timeout_is_retried_and_three_timeouts_stay_a_timeout(sleeps):
+    timeout = subprocess.TimeoutExpired(["gh"], 120)
+    assert GhTransport(runner=SequenceRunner(timeout, OK)).graphql("{ x }", {}) == {
+        "data": {"x": 1}
+    }
+    runner = SequenceRunner(timeout, timeout, timeout)
+    with pytest.raises(TransportTimeout):
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert runner.calls == 3
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        (1, b"", b"gh: HTTP 401: Bad credentials"),
+        (1, b"", b"gh: API rate limit exceeded"),
+        (1, b"", b"gh: something else broke"),
+        (0, b"not json", b""),
+        FileNotFoundError(2, "not found", "gh"),
+    ],
+    ids=["auth", "rate-limit", "other", "unreadable", "gh-missing"],
+)
+def test_only_server_errors_and_timeouts_are_retried(sleeps, outcome):
+    runner = SequenceRunner(outcome, OK)
+    with pytest.raises(TransportError):
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert (runner.calls, sleeps) == (1, [])
+
+
+def test_the_retried_response_still_goes_through_every_check(sleeps):
+    partial = (0, json.dumps({"data": {"x": 1}, "errors": [{"type": "NOT_FOUND"}]}).encode(), b"")
+    runner = SequenceRunner(BAD_GATEWAY, partial)
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert (info.value.category, info.value.graphql_errors) == ("not_found", ("NOT_FOUND",))

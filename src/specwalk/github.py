@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -25,6 +26,10 @@ class GitHub(Protocol):
 
 
 GH_TIMEOUT_SECONDS = 120
+# Seconds before the second and third tries: at most 3 attempts per call, only for these (#66).
+RETRY_DELAYS = (2, 4)
+_RETRIED = frozenset({"server_error", "timeout"})
+_sleep = time.sleep  # looked up at call time so tests can replace it
 
 
 class TransportError(Exception):
@@ -40,7 +45,7 @@ class TransportError(Exception):
         # Closed sets, checked with fixed messages: these values reach the error record.
         if category not in _CATEGORIES:
             raise ValueError("unknown transport failure category")
-        if any(kind not in _GRAPHQL_ERROR_TYPES | {"unknown"} for kind in graphql_errors):
+        if any(kind not in _GRAPHQL_ERROR_TYPES | _GRAPHQL_ERROR_CODES for kind in graphql_errors):
             raise ValueError("unknown GraphQL error type")
         super().__init__(f"{message}: {category} (exit status {returncode})")
         self.returncode = returncode
@@ -53,7 +58,11 @@ class TransportTimeout(TransportError):
         super().__init__(None, f"gh call timed out after {GH_TIMEOUT_SECONDS}s", "timeout")
 
 
-_CATEGORIES = frozenset({"auth", "rate_limit", "network", "not_found", "timeout", "other"})
+_CATEGORIES = frozenset(
+    {"auth", "rate_limit", "network", "not_found", "timeout", "server_error", "other"}
+)
+_HTTP_5XX = re.compile(r"\bhttp 5\d\d\b")  # gh's stderr status line, e.g. "HTTP 502: Bad Gateway"
+_GATEWAY_BODIES = ("502 bad gateway", "504 gateway time")  # proxy error pages, read on failure only
 # First match wins. Only the category name is kept, never the text it matched.
 _STDERR_CATEGORIES = [
     ("rate_limit", ("rate limit", "http 429")),
@@ -82,6 +91,10 @@ _GRAPHQL_ERROR_TYPES = frozenset(
         "UNPROCESSABLE",
     }
 )
+# An untyped error's extensions.code (schema validation and query-cost errors), plus "unknown".
+_GRAPHQL_ERROR_CODES = frozenset(
+    {"undefinedField", "argumentLiteralsIncompatible", "MAX_NODE_LIMIT_EXCEEDED", "unknown"}
+)
 _GRAPHQL_CATEGORIES = [
     ("RATE_LIMITED", "rate_limit"),
     ("FORBIDDEN", "auth"),
@@ -89,8 +102,21 @@ _GRAPHQL_CATEGORIES = [
 ]
 
 
+def _graphql_error_kind(error: object) -> str:
+    """An error's allow-listed type; without a type, its allow-listed extensions.code."""
+    if not isinstance(error, dict):
+        return "unknown"
+    if error.get("type") is not None:
+        kind, allowed = error["type"], _GRAPHQL_ERROR_TYPES
+    else:
+        extensions = error.get("extensions")
+        kind = extensions.get("code") if isinstance(extensions, dict) else None
+        allowed = _GRAPHQL_ERROR_CODES
+    return kind if isinstance(kind, str) and kind in allowed else "unknown"
+
+
 def _graphql_error_types(stdout: bytes) -> tuple[str, ...]:
-    """GitHub's error types from a GraphQL body: allow-listed names, anything else "unknown"."""
+    """GitHub's error types or codes from a GraphQL body: allow-listed, anything else "unknown"."""
     try:
         body = json.loads(stdout)
     except (ValueError, RecursionError):
@@ -98,19 +124,25 @@ def _graphql_error_types(stdout: bytes) -> tuple[str, ...]:
     errors = body.get("errors") if isinstance(body, dict) else None
     if not isinstance(errors, list):
         return ()
-    types = {
-        kind if isinstance(kind, str) and kind in _GRAPHQL_ERROR_TYPES else "unknown"
-        for kind in (e.get("type") if isinstance(e, dict) else None for e in errors)
-    }
-    return tuple(sorted(types))
+    return tuple(sorted({_graphql_error_kind(e) for e in errors}))
 
 
-def _category(returncode: int, stderr: bytes, graphql_errors: tuple[str, ...]) -> str:
-    # gh exits 0 on success, so only a failed exit's stderr describes the failure.
-    text = stderr.decode("utf-8", errors="replace").lower() if returncode != 0 else ""
+def _category(
+    returncode: int, stdout: bytes, stderr: bytes, graphql_errors: tuple[str, ...]
+) -> str:
+    # gh exits 0 on success, so only a failed exit's stderr and body describe the failure.
+    if returncode == 0:
+        text = body = ""
+    else:
+        text = stderr.decode("utf-8", errors="replace").lower()
+        body = stdout.decode("utf-8", errors="replace").lower()
+    if _HTTP_5XX.search(text):
+        return "server_error"
     for name, needles in _STDERR_CATEGORIES:
         if any(needle in text for needle in needles):
             return name
+    if any(needle in body for needle in _GATEWAY_BODIES):
+        return "server_error"
     for kind, name in _GRAPHQL_CATEGORIES:
         if kind in graphql_errors:
             return name
@@ -119,7 +151,7 @@ def _category(returncode: int, stderr: bytes, graphql_errors: tuple[str, ...]) -
 
 def _failure(returncode: int, stdout: bytes, stderr: bytes) -> TransportError:
     graphql_errors = _graphql_error_types(stdout)
-    category = _category(returncode, stderr, graphql_errors)
+    category = _category(returncode, stdout, stderr, graphql_errors)
     return TransportError(returncode, category=category, graphql_errors=graphql_errors)
 
 
@@ -231,19 +263,27 @@ class GhTransport:
     ) -> Any:
         # Every failure is raised outside an except block, so no exception holding
         # gh output is chained onto the TransportError.
+        for delay in (*RETRY_DELAYS, None):
+            value, error = self._once(args, stdin, parse)
+            if error is None:
+                return value
+            if delay is None or error.category not in _RETRIED:
+                raise error
+            _sleep(delay)
+
+    def _once(
+        self, args: list[str], stdin: bytes | None, parse: Callable[[str], Any]
+    ) -> tuple[Any, TransportError | None]:
+        """One gh call, parsed: (value, None), or (None, the failure)."""
         result = self._run(args, stdin)
         if isinstance(result, TransportError):
-            raise result
-        value, ok = None, False
+            return None, result
         if result.returncode == 0:
             try:
-                value = parse(result.stdout.decode("utf-8"))
-                ok = True
+                return parse(result.stdout.decode("utf-8")), None
             except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
                 pass
-        if not ok:
-            raise _failure(result.returncode, result.stdout or b"", result.stderr or b"")
-        return value
+        return None, _failure(result.returncode, result.stdout or b"", result.stderr or b"")
 
     def _run(
         self, args: list[str], stdin: bytes | None
