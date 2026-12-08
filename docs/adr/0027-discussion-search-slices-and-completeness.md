@@ -23,7 +23,7 @@ Binoy decided on 2026-12-08 (ticket #11).
   - Bounds must be whole seconds, so the last included second is exact.
   - The builder refuses with `window_guard` unless both the start and the last included second are before the cutoff.
   - There is no category qualifier: #12 checks the category client-side by node ID.
-- **Guards before any call.** `find_discussions` builds the query for every month slice before its first request. A forbidden span therefore makes zero transport calls. Split pieces are sub-ranges of a checked slice and are checked again when built.
+- **Guards before any call.** `find_discussions` first passes its span through `window()`. An empty or reversed span is therefore an error, not an empty result, and the slices are UTC months whatever offset the span was given in. It then builds the query for every month slice before its first request. A forbidden span therefore makes zero transport calls. Split pieces are sub-ranges of a checked slice and are checked again when built.
 - **Slices and split.**
   - The first slices are calendar months in UTC.
   - If a slice's first page reports a count at or above 1,000, that page is discarded and the slice is never paged. It is recorded with `split: true` and replaced, in order, by smaller pieces.
@@ -52,3 +52,4 @@ Binoy decided on 2026-12-08 (ticket #11).
 - **What the checks can't see.** The completeness check can't detect a server-side shift of a boundary, because a shifted slice can still be complete. Only `out_of_window` hints at a shift, and `search_boundary_violation` catches the one that matters: a result past the cutoff.
 - A slice whose count changes mid-run fails the whole run. On a closed past window this should be rare: a discussion deleted or transferred during the run.
 - Each slice of 1,000 results or more costs one discarded request before it splits.
+- A `search_boundary_violation` traceback's frame locals still hold the offending node. Error handling must never record locals: the CLI's error record lists frames only (ADR 0019), and #12 must keep it that way.

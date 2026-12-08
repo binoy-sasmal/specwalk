@@ -11,7 +11,7 @@ from specwalk.clock import iso_z
 from specwalk.corpus import CUTOFF, NAME, OWNER
 from specwalk.github import GitHub
 from specwalk.paging import next_cursor
-from specwalk.windows import Span, contains, month_slices, split, utc
+from specwalk.windows import Span, contains, month_slices, split, utc, window
 
 CAP = 1000  # GitHub search returns at most 1,000 results per query
 _SECOND = timedelta(seconds=1)
@@ -90,8 +90,8 @@ def _page_through(gh: GitHub, query: str, first: dict) -> tuple[dict[str, str], 
 
 def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]]:
     """Every discussion created in the span (ID -> createdAt) and one record per slice searched."""
-    pending = month_slices(span)
-    for piece in pending:  # every guard runs before the first call
+    pending = month_slices(window(*span))  # UTC months of a validated window
+    for piece in pending:  # the builder's own guard also runs before the first call
         search_query(piece)
     found: dict[str, str] = {}
     records: list[dict] = []

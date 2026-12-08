@@ -175,6 +175,32 @@ def test_a_forbidden_span_makes_zero_transport_calls(span):
     assert (info.value.reason, gh.requests) == (Reason.WINDOW_GUARD, [])
 
 
+@pytest.mark.parametrize(
+    "span",
+    [(at(2026, 1, 1), at(2025, 12, 1)), (at(2026, 1, 1), at(2026, 1, 1))],
+    ids=["reversed", "empty"],
+)
+def test_a_reversed_or_empty_span_is_rejected_not_returned_as_complete(span):
+    gh = world([])
+
+    with pytest.raises(ValueError, match="window start must be before its end"):
+        find_discussions(gh, span)
+
+    assert gh.requests == []
+
+
+def test_a_span_given_with_an_offset_is_still_sliced_by_utc_calendar_month():
+    plus_one = timezone(timedelta(hours=1))
+    span = (at(2025, 12, 1).astimezone(plus_one), at(2026, 2, 1).astimezone(plus_one))
+
+    _, records = find_discussions(world([]), span)
+
+    assert [(r["start"], r["end"]) for r in records] == [
+        ("2025-12-01T00:00:00Z", "2026-01-01T00:00:00Z"),
+        ("2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"),
+    ]
+
+
 def spread(count: int, first_day: int, days: int) -> list[dict]:
     """`count` December discussions spread evenly over `days` days from `first_day`."""
     step = timedelta(days=days) / count
