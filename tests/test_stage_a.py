@@ -118,7 +118,11 @@ def setup_fake(
             owner = account and {"__typename": "User", "databaseId": account}
             return {"data": {"repositoryOwner": owner}}
         if "issue(" in query:
-            page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": comments}
+            page = {
+                "totalCount": len(comments),
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": comments,
+            }
             return {"data": {"repository": {"issue": {"id": "I_1", "comments": page}}}}
         raise AssertionError("unexpected query")
 
@@ -520,7 +524,7 @@ def test_cli_keeps_a_malformed_value_out_of_the_console_and_every_file(
     if where == "login":
         monkeypatch.setattr(stage_a, "parse_roster", lambda text: ["maint-a", WORD])
     gh = setup_fake(head=WORD if where == "head" else HEAD)
-    monkeypatch.setattr(cli, "GhTransport", lambda: gh)
+    monkeypatch.setattr(cli, "GhTransport", lambda **options: gh)
     monkeypatch.setattr(cli, "setup", lambda gh: run_setup(gh, tmp_path / "manifests"))
     monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path / "errors")
 

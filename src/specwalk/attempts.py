@@ -78,6 +78,8 @@ class Reason(StrEnum):
     TIMESTAMP_MISSING = "timestamp_missing"
     TIMESTAMP_NOT_FIRST = "timestamp_not_first"
     TIMESTAMP_HISTORY_MISMATCH = "timestamp_history_mismatch"
+    TIMESTAMPS_INCOMPLETE = "timestamps_incomplete"
+    TIMESTAMPS_WORK_LIMIT = "timestamps_work_limit"
     LOCAL_HISTORY_INCOMPLETE = "local_history_incomplete"
     SETUP_NOT_FROZEN = "setup_not_frozen"
     PLATFORM_FORM_UNPARSEABLE = "platform_form_unparseable"

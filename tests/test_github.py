@@ -52,9 +52,11 @@ NEXT_ID = "DIC_kwDOAAAAAM4AAAAA"  # invented
 WORD = "SyntheticSentinel"  # one token: valid base64 characters, no spaces
 
 
-def warnings_printed(capsys, extensions):
+def warnings_printed(capsys, extensions, warning_ids=True):
+    """Stage A's output by default; warning_ids=False is every other command's (ADR 0031)."""
     response = {"data": {"x": 1}, "extensions": extensions}
-    gh = GhTransport(runner=StubRunner(stdout=json.dumps(response).encode()))
+    runner = StubRunner(stdout=json.dumps(response).encode())
+    gh = GhTransport(runner=runner, warning_ids=warning_ids)
     assert gh.graphql("{ x }", {}) == response  # a warning is not fatal
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -66,13 +68,29 @@ def deprecation(**data):
     return {"type": "DEPRECATION", "message": f"legacy ID used {SENTINEL}", "data": data}
 
 
-def test_graphql_warning_prints_its_fixed_type_and_checked_ids(capsys):
+def test_stage_a_graphql_warning_prints_its_fixed_type_and_checked_ids(capsys):
     warning = deprecation(next_global_id=NEXT_ID, legacy_global_id=LEGACY_ID)
     warning["link"] = f"https://example.invalid/{SENTINEL}"
 
     assert warnings_printed(capsys, {"warnings": [warning]}) == [
         f"graphql warning: DEPRECATION legacy_global_id={LEGACY_ID} next_global_id={NEXT_ID}"
     ]
+
+
+@pytest.mark.parametrize(
+    ("warning", "line"),
+    [
+        (deprecation(next_global_id=NEXT_ID, legacy_global_id=LEGACY_ID), "DEPRECATION"),
+        (deprecation(next_global_id=WORD), "DEPRECATION"),
+        ({"type": "NOTICE", "data": {"note": WORD}}, "unreadable"),
+        (WORD, "unreadable"),
+    ],
+    ids=["checked-ids", "unreadable-data", "unknown-type", "not-object"],
+)
+def test_by_default_a_graphql_warning_prints_only_its_fixed_type(capsys, warning, line):
+    printed = warnings_printed(capsys, {"warnings": [warning]}, warning_ids=False)
+    assert printed == [f"graphql warning: {line}"]
+    assert NEXT_ID not in printed[0] and LEGACY_ID not in printed[0]
 
 
 @pytest.mark.parametrize("next_id", ["R_kgDOAAAAAA", NEXT_ID])

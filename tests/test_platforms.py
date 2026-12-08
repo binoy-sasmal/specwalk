@@ -347,7 +347,7 @@ def test_cli_runs_the_platforms_command_and_reports_a_refusal_by_its_code(monkey
         called.append("platforms")
         raise Refused(Reason.PLATFORM_UNMAPPED)
 
-    monkeypatch.setattr(cli, "GhTransport", lambda: None)
+    monkeypatch.setattr(cli, "GhTransport", lambda **options: None)
     monkeypatch.setattr(cli, "setup", lambda gh: called.append("setup"))
     monkeypatch.setattr(cli, "setup_platforms", refuse)
 

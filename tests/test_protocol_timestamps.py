@@ -182,17 +182,34 @@ def test_a_counted_comment_without_one_block_or_an_id_is_an_error(change):
         counted_timestamps([broken])
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        f"- Commit: `{C1}`",  # a second well-formed value
+        "- Commit: not-a-commit",  # a second, malformed value
+        f"- Workflow run: {RUN}2",
+        "- Run started (UTC): 2026-12-05T11:00:00Z",
+    ],
+    ids=["commit", "malformed-commit", "run-url", "started"],
+)
+def test_a_repeated_header_field_is_an_error(extra):
+    broken = comment(STAGE_A_COMMIT, HASH_A, T)
+    broken["body"] = broken["body"].replace("\n\n```", f"\n{extra}\n\n```", 1)
+    with pytest.raises(ValueError):
+        counted_timestamps([broken])
+
+
 def test_fetch_comments_pages_through_issue_1():
-    pages = [[{"n": 0}, {"n": 1}], [{"n": 2}]]
+    pages = [[{"id": "IC_0"}, {"id": "IC_1"}], [{"id": "IC_2"}]]
 
     def respond(request):
         assert request.variables["owner"] == "binoy-sasmal"
         index = int(request.variables["after"] or 0)
         info = {"hasNextPage": index + 1 < len(pages), "endCursor": str(index + 1)}
-        comments = {"pageInfo": info, "nodes": pages[index]}
+        comments = {"totalCount": 3, "pageInfo": info, "nodes": pages[index]}
         return {"data": {"repository": {"issue": {"id": "I_1", "comments": comments}}}}
 
-    assert fetch_comments(FakeGitHub(respond)) == [{"n": 0}, {"n": 1}, {"n": 2}]
+    assert fetch_comments(FakeGitHub(respond)) == [{"id": "IC_0"}, {"id": "IC_1"}, {"id": "IC_2"}]
 
 
 def raw_comments_fake(
@@ -206,7 +223,8 @@ def raw_comments_fake(
         if afters is not None:  # recorded now: the variables dict is reused across calls
             afters.append(request.variables["after"])
         issue_id, has_next, cursor = pages[len(gh.requests) - 1]
-        comments = {"pageInfo": {"hasNextPage": has_next, "endCursor": cursor}, "nodes": []}
+        page_info = {"hasNextPage": has_next, "endCursor": cursor}
+        comments = {"totalCount": 0, "pageInfo": page_info, "nodes": []}
         return {"data": {"repository": {"issue": {"id": issue_id, "comments": comments}}}}
 
     gh = FakeGitHub(respond)
@@ -243,7 +261,8 @@ def test_comments_pager_aborts_on_a_cursor_cycle():
 
 def test_comments_pager_aborts_on_missing_page_info():
     def respond(request):
-        return {"data": {"repository": {"issue": {"id": "I_1", "comments": {"nodes": []}}}}}
+        comments = {"totalCount": 0, "nodes": []}
+        return {"data": {"repository": {"issue": {"id": "I_1", "comments": comments}}}}
 
     assert_comments_abort(FakeGitHub(respond), Detail.BAD_HAS_NEXT_PAGE)
 
@@ -258,6 +277,57 @@ def test_comments_pager_sends_each_fresh_cursor_in_order():
     pages = [("I_1", True, "c1"), ("I_1", True, "c2"), ("I_1", False, None)]
     assert fetch_comments(raw_comments_fake(*pages, afters=afters)) == []
     assert afters == [None, "c1", "c2"]
+
+
+def comment_pages(*pages: tuple[object, list]) -> FakeGitHub:
+    """Serves (totalCount, node IDs) pages in call order; every page but the last has a next."""
+
+    def respond(request):
+        index = len(gh.requests) - 1
+        total, ids = pages[index]
+        more = index + 1 < len(pages)
+        page_info = {"hasNextPage": more, "endCursor": f"c{index + 1}" if more else None}
+        nodes = [{"id": i} if i is not None else {} for i in ids]
+        comments = {"totalCount": total, "pageInfo": page_info, "nodes": nodes}
+        return {"data": {"repository": {"issue": {"id": "I_1", "comments": comments}}}}
+
+    gh = FakeGitHub(respond)
+    return gh
+
+
+def test_comments_pager_aborts_if_the_total_count_changes_between_pages():
+    gh = comment_pages((2, ["IC_1"]), (3, ["IC_2"]))
+    assert_comments_abort(gh, Detail.COUNT_CHANGED)
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [(3, ["IC_1"]), (3, ["IC_2"])],  # one never arrives
+        [(2, ["IC_1"]), (2, ["IC_1"])],  # a repeat stands in for the missing one
+        [(2, ["IC_1"]), (2, [None])],  # a node without an ID
+        [(None, ["IC_1"]), (None, [])],
+        [("1", ["IC_1"])],
+    ],
+    ids=["short", "repeated-id", "no-id", "null-count", "string-count"],
+)
+def test_comments_pager_aborts_unless_it_gets_exactly_total_count_distinct_comments(pages):
+    with pytest.raises(Aborted) as info:
+        fetch_comments(comment_pages(*pages))
+    assert (info.value.reason, info.value.detail) == (Reason.TIMESTAMPS_INCOMPLETE, None)
+
+
+def test_comments_pager_reads_up_to_its_page_ceiling():
+    pages = [(10, [f"IC_{n}"]) for n in range(10)]
+    assert len(fetch_comments(comment_pages(*pages))) == 10
+
+
+def test_comments_pager_aborts_rather_than_read_past_its_page_ceiling():
+    gh = comment_pages(*[(11, [f"IC_{n}"]) for n in range(11)])
+    with pytest.raises(Aborted) as info:
+        fetch_comments(gh)
+    assert info.value.reason == Reason.TIMESTAMPS_WORK_LIMIT
+    assert len(gh.requests) == 10
 
 
 C4 = "4" * 40

@@ -13,7 +13,7 @@ from typing import Any
 
 from specwalk import paths
 from specwalk.attempts import Reason, Refused
-from specwalk.protocol_timestamps import counted_timestamps
+from specwalk.protocol_timestamps import Timestamp, counted_timestamps
 
 
 class Phase(StrEnum):
@@ -49,10 +49,11 @@ def _override_name(platforms: bytes) -> str | None:
 
 def require_frozen(
     phase: Phase, comments: list[dict[str, Any]], manifests_dir: Path | None = None
-) -> tuple[dict[str, dict[str, str]], dict[str, bytes]]:
+) -> tuple[dict[str, dict[str, dict[str, str]]], dict[str, bytes]]:
     """Refuses with `setup_not_frozen`, printing each file that isn't frozen. Otherwise returns,
-    per required file, the ID and creation time of the earliest comment listing its hash, and
-    the exact bytes it hashed: callers read those, never the file again (ADR 0030).
+    per required file, the ID and creation time of its admitting comment (the newest counted
+    comment) and its attesting comment (the earliest listing that path and hash), and the exact
+    bytes it hashed: callers read those, never the file again (ADR 0030, ADR 0031).
     """
     manifests_dir = paths.MANIFESTS_DIR if manifests_dir is None else manifests_dir
     counted = counted_timestamps(comments)
@@ -85,8 +86,12 @@ def require_frozen(
     for name, digest in digests.items():
         # The newest comment lists this hash, so an earliest one always exists.
         first = next(t for t in counted if t.hashes.get(f"manifests/{name}") == digest)
-        # Next-format IDs carry their type prefix; legacy IDs are base64, with no "_" (ADR 0015).
-        if not first.comment_id.startswith("IC_"):
-            raise Refused(Reason.LEGACY_NODE_ID)
-        record[name] = {"comment_id": first.comment_id, "created_at": first.created_at}
+        record[name] = {"admitting": _cited(counted[-1]), "attesting": _cited(first)}
     return record, verified
+
+
+def _cited(timestamp: Timestamp) -> dict[str, str]:
+    # Next-format IDs carry their type prefix; legacy IDs are base64, with no "_" (ADR 0015).
+    if not timestamp.comment_id.startswith("IC_"):
+        raise Refused(Reason.LEGACY_NODE_ID)
+    return {"comment_id": timestamp.comment_id, "created_at": timestamp.created_at}

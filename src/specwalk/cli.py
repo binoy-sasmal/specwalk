@@ -72,10 +72,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "collect":
             return collect_metadata(GhTransport())
         if args.action == "platforms":
-            return setup_platforms(GhTransport())
+            return setup_platforms(GhTransport(warning_ids=True))
         if args.action == "embedding":
-            return setup_embedding(GhTransport(), HubDownloader())
-        return setup(GhTransport())
+            return setup_embedding(GhTransport(warning_ids=True), HubDownloader())
+        return setup(GhTransport(warning_ids=True))
     except Refused as refusal:
         print(f"refused: {refusal.reason.value}", file=sys.stderr)
         return 1

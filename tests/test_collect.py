@@ -4,6 +4,7 @@ Synthetic logins, IDs and times only.
 """
 
 import json
+import subprocess
 from datetime import datetime
 
 import pytest
@@ -12,6 +13,7 @@ from test_frozen_setup import stamp
 from test_search import search_page
 from test_stage_a import SHARED, clean, clock, entries
 
+import specwalk.github
 from specwalk import cli, collect, paths, protocol_timestamps, search
 from specwalk.attempts import Aborted, Reason, Refused
 from specwalk.collect import bot_list, collect_metadata, fetch_discussion
@@ -476,6 +478,7 @@ def test_unknown_keys_at_any_depth_never_reach_the_raw_file(tmp_path, capsys):
 PINNED_IDS = {"repository_node_id": "R_pinned", "category_node_id": PINNED}
 IDENTITIES = json.dumps(PINNED_IDS | {"corpus_sha": PINNED_SHA}).encode()
 FROZEN_AT = "2026-12-08T10:00:00Z"
+FROZEN_BY = {"comment_id": "IC_frozen", "created_at": FROZEN_AT}
 SENTINEL = "SENTINEL-login-12"
 COUNTS = {"found": 3, "out_of_category": 1, "in_category": 2, "bots": 1}
 
@@ -485,7 +488,11 @@ def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) 
     stamped = stamp(FROZEN_AT, {"identities.json": frozen}, "IC_frozen")
     issue = {
         "id": "I_1",
-        "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [stamped]},
+        "comments": {
+            "totalCount": 1,
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [stamped],
+        },
     }
     nodes = serve(discussions, **options)
 
@@ -560,7 +567,7 @@ def test_phase_1_records_the_gate_slices_and_counts(tmp_path):
             "start": "2025-12-01T00:00:00Z",
             "end": "2026-06-01T00:00:00Z",
         },
-        "gate": {"identities.json": {"comment_id": "IC_frozen", "created_at": FROZEN_AT}},
+        "gate": {"identities.json": {"admitting": FROZEN_BY, "attesting": FROZEN_BY}},
         "slices": manifest["slices"],
         "counts": COUNTS,
         "raw_file": raw.name,
@@ -803,3 +810,59 @@ def test_both_manifests_name_the_one_attempt_that_wrote_them(tmp_path):
     assert raw.name == f"development-{attempt_id}.json"
     for name in ("bots.json", "metadata-development.json"):
         assert json.loads((manifests / name).read_text(encoding="utf-8"))["attempt"] == attempt_id
+
+
+# --- #52: GraphQL warnings while collecting print only their type (ADR 0031)
+
+HOLDOUT_ID = "D_kwDOAAAAAM4AAAAA"  # invented, but a valid next-format ID: today's printer shows it
+
+
+def warned_boundary_runner(fake: FakeGitHub):
+    """gh as a subprocess: serves `fake`, but every search page also carries a result at the cutoff
+    and a DEPRECATION warning naming that same result's ID."""
+
+    def run(args, stdin):
+        body = json.loads(stdin.decode("utf-8"))
+        response = fake.graphql(body["query"], body["variables"])
+        if body["query"] == search._SEARCH_QUERY:
+            response["data"]["search"]["nodes"].append({"id": HOLDOUT_ID, "createdAt": AT_CUTOFF})
+            warning = {"type": "DEPRECATION", "data": {"next_global_id": HOLDOUT_ID}}
+            response["extensions"] = {"warnings": [warning]}
+        return subprocess.CompletedProcess(args, 0, json.dumps(response).encode(), b"")
+
+    return run
+
+
+def test_a_warning_naming_a_boundary_result_never_shows_its_id(monkeypatch, tmp_path, capsys):
+    # The CLI builds its own GhTransport; only gh itself and the git check are stood in for.
+    monkeypatch.setattr(specwalk.github, "_run_gh", warned_boundary_runner(phase1_fake(WORLD)))
+    monkeypatch.setattr(cli, "collect_metadata", lambda gh: run_phase1(tmp_path, gh)[0])
+    assert cli.main(["collect", "metadata"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = captured.err.splitlines()
+    assert err[0] == "graphql warning: DEPRECATION"  # the first slice aborts
+    assert err[1].startswith("aborted: search_boundary_violation (error record: ")
+    assert any(paths.ERRORS_DIR.iterdir())  # the error record is among the files checked
+    assert all(HOLDOUT_ID not in line for line in err)
+    assert_no_sentinel(HOLDOUT_ID, folder=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("argv", "kwargs"),
+    [
+        (["collect", "metadata"], {}),
+        (["stage-a", "setup"], {"warning_ids": True}),
+        (["stage-a", "platforms"], {"warning_ids": True}),
+        (["stage-a", "embedding"], {"warning_ids": True}),
+    ],
+)
+def test_only_stage_a_commands_print_warning_ids(monkeypatch, argv, kwargs):
+    made = []
+    monkeypatch.setattr(cli, "GhTransport", lambda **options: made.append(options))
+    for name in ("collect_metadata", "setup", "setup_platforms"):
+        monkeypatch.setattr(cli, name, lambda gh: 0)
+    monkeypatch.setattr(cli, "setup_embedding", lambda gh, hub: 0)
+    monkeypatch.setattr(cli, "HubDownloader", lambda: None)
+    assert cli.main(argv) == 0
+    assert made == [kwargs]

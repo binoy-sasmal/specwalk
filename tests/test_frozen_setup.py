@@ -45,8 +45,9 @@ def assert_refused(capsys, phase, comments, folder, names):
 def test_metadata_phase_records_the_comment_that_froze_identities(tmp_path):
     write(tmp_path, {"identities.json": IDENTITIES})
     comments = [stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, "IC_a")]
+    one = {"comment_id": "IC_a", "created_at": "2026-12-08T10:00:00Z"}
     assert require_frozen(Phase.METADATA, comments, tmp_path)[0] == {
-        "identities.json": {"comment_id": "IC_a", "created_at": "2026-12-08T10:00:00Z"}
+        "identities.json": {"admitting": one, "attesting": one}
     }
 
 
@@ -89,7 +90,7 @@ def test_a_missing_file_is_not_frozen(tmp_path, capsys):
     assert_refused(capsys, Phase.METADATA, comments, tmp_path, ["identities.json"])
 
 
-def test_a_revert_passes_and_records_the_earliest_comment_with_that_hash(tmp_path):
+def test_a_revert_passes_and_records_the_newest_and_the_earliest_comment_with_that_hash(tmp_path):
     write(tmp_path, {"identities.json": IDENTITIES})
     comments = [
         stamp("2026-12-08T12:00:00Z", {"identities.json": IDENTITIES}, "IC_3"),
@@ -97,7 +98,10 @@ def test_a_revert_passes_and_records_the_earliest_comment_with_that_hash(tmp_pat
         stamp("2026-12-08T11:00:00Z", {"identities.json": EDITED}, "IC_2"),
     ]
     record, _ = require_frozen(Phase.METADATA, comments, tmp_path)
-    assert record["identities.json"]["comment_id"] == "IC_1"
+    assert record["identities.json"] == {
+        "admitting": {"comment_id": "IC_3", "created_at": "2026-12-08T12:00:00Z"},
+        "attesting": {"comment_id": "IC_1", "created_at": "2026-12-08T10:00:00Z"},
+    }
 
 
 def test_the_attempt_log_and_the_stage_a_summary_are_never_required(tmp_path):
@@ -127,7 +131,7 @@ def test_text_phase_records_every_required_file_and_no_override_when_none_is_nam
     comments = [stamp("2026-12-08T10:00:00Z", text_setup(), "IC_a")]
     record, _ = require_frozen(Phase.TEXT, comments, tmp_path)
     assert sorted(record) == ["bots.json", "embedding.json", "identities.json", "platforms.json"]
-    assert {r["comment_id"] for r in record.values()} == {"IC_a"}
+    assert {r[role]["comment_id"] for r in record.values() for role in r} == {"IC_a"}
 
 
 def test_the_gate_returns_the_exact_bytes_it_verified(tmp_path):
@@ -150,7 +154,7 @@ def test_text_phase_records_a_frozen_override_file(tmp_path):
     write(tmp_path, files)
     comments = [stamp("2026-12-08T10:00:00Z", files, "IC_a")]
     record, _ = require_frozen(Phase.TEXT, comments, tmp_path)
-    assert record["platform-overrides.json"]["comment_id"] == "IC_a"
+    assert record["platform-overrides.json"]["attesting"]["comment_id"] == "IC_a"
 
 
 def test_text_phase_refuses_a_missing_platform_list_and_the_metadata_phase_ignores_it(
@@ -209,15 +213,25 @@ def test_records_match_on_path_so_identical_files_keep_their_own_comment(tmp_pat
         stamp("2026-12-08T11:00:00Z", files, "IC_2"),
     ]
     record, _ = require_frozen(Phase.TEXT, comments, tmp_path)
-    assert (record["bots.json"]["comment_id"], record["embedding.json"]["comment_id"]) == (
-        "IC_1",
-        "IC_2",
-    )
+    attesting = {name: record[name]["attesting"]["comment_id"] for name in record}
+    assert (attesting["bots.json"], attesting["embedding.json"]) == ("IC_1", "IC_2")
+    assert {r["admitting"]["comment_id"] for r in record.values()} == {"IC_2"}
 
 
 def test_a_legacy_comment_id_is_never_recorded(tmp_path):
     write(tmp_path, {"identities.json": IDENTITIES})
     comments = [stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, "MDEyOklzc3Vl")]
+    with pytest.raises(Refused) as info:
+        require_frozen(Phase.METADATA, comments, tmp_path)
+    assert info.value.reason == Reason.LEGACY_NODE_ID
+
+
+def test_a_legacy_admitting_comment_id_is_never_recorded(tmp_path):
+    write(tmp_path, {"identities.json": IDENTITIES})
+    comments = [
+        stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES}, "IC_1"),
+        stamp("2026-12-08T11:00:00Z", {"identities.json": IDENTITIES}, "MDEyOklzc3Vl"),
+    ]
     with pytest.raises(Refused) as info:
         require_frozen(Phase.METADATA, comments, tmp_path)
     assert info.value.reason == Reason.LEGACY_NODE_ID
