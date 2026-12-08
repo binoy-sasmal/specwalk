@@ -246,3 +246,7 @@ The copy of GitHub's public GraphQL schema in `tests/fixtures/`, fixed by its SH
 **Metadata-only query**:
 A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, counts, pager fields and similar) and no text field: no title, body, commit message, blob text, author or committer. Every query is metadata only unless the tests exempt it by name, with a reason (ADR 0023).
 _Avoid_: Safe query
+
+**Slice**:
+A half-open UTC piece of a collection window that one discussion search covers: a calendar month, or a 7-day or 1-day run split from a slice that reached the 1,000-result cap. Each slice is checked for completeness on its own (ADR 0027).
+_Avoid_: Chunk, batch

@@ -129,6 +129,7 @@ def test_detail_comes_from_a_closed_set():
         "bad_has_next_page",
         "bad_cursor",
         "connection_changed",
+        "count_changed",
         "missing_row",
         "extra_row",
         "digest_mismatch",
@@ -160,6 +161,7 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.BAD_HAS_NEXT_PAGE,
             Detail.BAD_CURSOR,
             Detail.CONNECTION_CHANGED,
+            Detail.COUNT_CHANGED,
         },
         Reason.TIMESTAMP_HISTORY_MISMATCH: {
             Detail.MISSING_ROW,

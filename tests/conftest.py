@@ -1,5 +1,7 @@
 import os
+import re
 import traceback
+from datetime import UTC, datetime
 from pathlib import Path
 
 # huggingface_hub reads this when first imported, so set it before anything imports it.
@@ -10,6 +12,7 @@ import pytest  # noqa: E402
 import specwalk.github  # noqa: E402
 import specwalk.hub  # noqa: E402
 import specwalk.paths  # noqa: E402
+import specwalk.search  # noqa: E402
 from specwalk.paths import REPO_ROOT  # noqa: E402
 
 # The repo's real data folders, fixed before any test redirects specwalk.paths.
@@ -40,6 +43,43 @@ def isolated_data_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(specwalk.paths, "ERRORS_DIR", root / "data" / "raw" / "errors")
     monkeypatch.setattr(specwalk.paths, "MODELS_DIR", root / "models")
     monkeypatch.setattr(specwalk.paths, "MANIFESTS_DIR", root / "manifests")
+
+
+CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)
+_CREATED = re.compile(r"created:(\S+)\.\.(\S+)")
+
+
+def search_bounds(query: str) -> tuple[datetime, datetime]:
+    """The one inclusive `created:` range of a search string, as aware datetimes."""
+    ranges = _CREATED.findall(query)
+    assert len(ranges) == 1, "a search must carry exactly one created: range"
+    start, last = (datetime.fromisoformat(bound) for bound in ranges[0])
+    assert start.utcoffset() is not None and last.utcoffset() is not None, "naive search bound"
+    return start, last
+
+
+def assert_search_before_cutoff(query: str) -> None:
+    start, last = search_bounds(query)
+    assert start < CUTOFF and last < CUTOFF, "a search bound reaches the cutoff"
+
+
+@pytest.fixture(autouse=True)
+def no_search_reaches_the_cutoff(monkeypatch):
+    """After every test, no recorded search request has a date bound at or after the cutoff."""
+    fakes: list[specwalk.github.FakeGitHub] = []
+    init = specwalk.github.FakeGitHub.__init__
+
+    def recording(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        fakes.append(self)
+
+    monkeypatch.setattr(specwalk.github.FakeGitHub, "__init__", recording)
+    yield
+    for fake in fakes:
+        for request in fake.requests:
+            if request.target == specwalk.search._SEARCH_QUERY:
+                assert request.variables is not None
+                assert_search_before_cutoff(request.variables["query"])
 
 
 def _blocked(*args, **kwargs):

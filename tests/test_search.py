@@ -1,0 +1,376 @@
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
+from conftest import assert_no_sentinel, assert_search_before_cutoff, search_bounds
+
+from specwalk.attempts import Aborted, Detail, Reason, Refused
+from specwalk.github import FakeGitHub
+from specwalk.search import find_discussions, search_query
+from specwalk.windows import WINDOWS, split
+
+SECOND = timedelta(seconds=1)
+CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)
+
+
+def at(*parts: int) -> datetime:
+    return datetime(*parts, tzinfo=UTC)  # type: ignore[misc]
+
+
+def test_the_half_open_end_becomes_the_last_included_second():
+    assert search_query((at(2026, 5, 1), CUTOFF)) == (
+        "repo:renovatebot/renovate created:2026-05-01T00:00:00+00:00..2026-05-31T23:59:59+00:00"
+    )
+
+
+def test_bounds_with_an_offset_are_written_in_utc():
+    plus_two = datetime(2025, 12, 1, 2, tzinfo=timezone(timedelta(hours=2)))
+    assert search_query((plus_two, at(2025, 12, 2))).endswith(
+        "created:2025-12-01T00:00:00+00:00..2025-12-01T23:59:59+00:00"
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (at(2026, 5, 1), CUTOFF + SECOND),  # last included second is the cutoff itself
+        (at(2026, 5, 1), at(2026, 7, 1)),
+        (CUTOFF, CUTOFF + SECOND),
+        (at(2026, 6, 1), at(2026, 12, 5)),
+    ],
+    ids=["bound-at-cutoff", "bound-after", "start-at-cutoff", "holdout"],
+)
+def test_the_builder_refuses_a_span_that_bypassed_the_window_function(start, end):
+    with pytest.raises(Refused) as info:
+        search_query((start, end))
+    assert info.value.reason == Reason.WINDOW_GUARD
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "message"),
+    [
+        (datetime(2026, 5, 1), CUTOFF, "naive datetime"),
+        (at(2026, 5, 1), datetime(2026, 6, 1), "naive datetime"),
+        (at(2026, 5, 1), CUTOFF.replace(microsecond=1) - SECOND, "whole seconds"),
+        (at(2026, 5, 1).replace(microsecond=500), at(2026, 5, 2), "whole seconds"),
+        (at(2026, 5, 2), at(2026, 5, 2), "start must be before"),
+    ],
+    ids=["naive-start", "naive-end", "fractional-end", "fractional-start", "empty"],
+)
+def test_the_builder_rejects_bounds_it_cannot_write_exactly(start, end, message):
+    with pytest.raises(ValueError, match=message):
+        search_query((start, end))
+
+
+def test_the_bound_checker_catches_a_bound_at_the_cutoff():
+    assert_search_before_cutoff(search_query((at(2026, 5, 1), CUTOFF)))
+    with pytest.raises(AssertionError, match="reaches the cutoff"):
+        assert_search_before_cutoff("created:2026-05-01T00:00:00+00:00..2026-06-01T00:00:00+00:00")
+    with pytest.raises(AssertionError, match="exactly one"):
+        assert_search_before_cutoff("repo:renovatebot/renovate")
+
+
+# --- find_discussions, against synthetic discussions served by the query's created: range
+
+
+def node(number: int, created: str) -> dict:
+    return {"id": f"D_kwDO{number:06d}", "createdAt": created}
+
+
+def world(nodes: list[dict], *, page: int = 100, extra: dict | None = None) -> FakeGitHub:
+    """Serves `nodes` whose createdAt falls in the query's range, `page` per page.
+
+    `extra` maps a slice's start to nodes the server wrongly adds to that slice (and counts).
+    """
+
+    def respond(request):
+        start, last = search_bounds(request.variables["query"])
+        hits = [n for n in nodes if start <= datetime.fromisoformat(n["createdAt"]) <= last]
+        hits += (extra or {}).get(start, [])
+        offset = int(request.variables["after"] or 0)
+        more = offset + page < len(hits)
+        return search_page(len(hits), hits[offset : offset + page], str(offset + page), more)
+
+    return FakeGitHub(respond)
+
+
+def search_page(count: int, nodes: list, cursor: str | None = None, more: bool = False) -> dict:
+    page_info = {"hasNextPage": more, "endCursor": cursor if more else None}
+    return {"data": {"search": {"discussionCount": count, "pageInfo": page_info, "nodes": nodes}}}
+
+
+def scripted(*pages: dict) -> FakeGitHub:
+    """Serves the given pages in order, whatever the query."""
+    queue = list(pages)
+    return FakeGitHub(lambda request: queue.pop(0))
+
+
+DEVELOPMENT = WINDOWS["development"]
+DECEMBER = (at(2025, 12, 1), at(2026, 1, 1))
+
+
+def test_finds_every_discussion_in_the_window_across_pages():
+    nodes = [
+        node(1, "2025-12-01T00:00:00Z"),
+        node(2, "2025-12-15T08:30:00Z"),
+        node(3, "2025-12-31T23:59:59Z"),
+        node(4, "2026-03-03T03:03:03Z"),
+        node(5, "2026-05-31T23:59:59Z"),
+    ]
+    gh = world(nodes, page=2)
+
+    ids, records = find_discussions(gh, DEVELOPMENT)
+
+    assert ids == {n["id"]: n["createdAt"] for n in nodes}
+    assert [r["start"] for r in records] == [
+        "2025-12-01T00:00:00Z",
+        "2026-01-01T00:00:00Z",
+        "2026-02-01T00:00:00Z",
+        "2026-03-01T00:00:00Z",
+        "2026-04-01T00:00:00Z",
+        "2026-05-01T00:00:00Z",
+    ]
+    assert records[0] == {
+        "query": (
+            "repo:renovatebot/renovate created:2025-12-01T00:00:00+00:00..2025-12-31T23:59:59+00:00"
+        ),
+        "start": "2025-12-01T00:00:00Z",
+        "end": "2026-01-01T00:00:00Z",
+        "reported": 3,
+        "split": False,
+        "unique": 3,
+        "duplicates": 0,
+        "out_of_window": 0,
+        "kept": 3,
+    }
+    assert [r["kept"] for r in records] == [3, 0, 0, 1, 0, 1]
+    assert len(gh.requests) == 7  # December takes two pages
+
+
+def test_the_pre_window_is_searched_by_the_same_path():
+    gh = world([node(1, "2025-06-01T00:00:00Z"), node(2, "2025-11-30T23:59:59Z")])
+
+    ids, records = find_discussions(gh, WINDOWS["pre-window"])
+
+    assert sorted(ids) == ["D_kwDO000001", "D_kwDO000002"]
+    assert records[-1]["query"].endswith(
+        "created:2025-11-01T00:00:00+00:00..2025-11-30T23:59:59+00:00"
+    )
+
+
+@pytest.mark.parametrize(
+    "span",
+    [
+        (at(2026, 5, 1), at(2026, 7, 1)),
+        (at(2026, 5, 31), CUTOFF + SECOND),
+        (CUTOFF, at(2026, 12, 5)),
+    ],
+    ids=["month-past-cutoff", "second-past-cutoff", "holdout"],
+)
+def test_a_forbidden_span_makes_zero_transport_calls(span):
+    gh = world([node(1, "2026-05-02T00:00:00Z")])
+
+    with pytest.raises(Refused) as info:
+        find_discussions(gh, span)
+
+    assert (info.value.reason, gh.requests) == (Reason.WINDOW_GUARD, [])
+
+
+def spread(count: int, first_day: int, days: int) -> list[dict]:
+    """`count` December discussions spread evenly over `days` days from `first_day`."""
+    step = timedelta(days=days) / count
+    return [
+        node(i, (at(2025, 12, first_day) + i * step).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        for i in range(count)
+    ]
+
+
+def test_a_month_just_under_the_cap_is_paged_not_split():
+    gh = world(spread(999, 1, 31))
+
+    ids, records = find_discussions(gh, DECEMBER)
+
+    assert len(ids) == 999
+    assert [(r["reported"], r["split"], r["unique"]) for r in records] == [(999, False, 999)]
+    assert len(gh.requests) == 10
+
+
+def completed(records: list[dict]) -> list[tuple[datetime, datetime]]:
+    return [
+        (datetime.fromisoformat(r["start"]), datetime.fromisoformat(r["end"]))
+        for r in records
+        if not r["split"]
+    ]
+
+
+def test_a_month_at_the_cap_splits_into_weeks():
+    gh = world(spread(1000, 1, 31))
+
+    ids, records = find_discussions(gh, DECEMBER)
+
+    assert len(ids) == 1000
+    assert (records[0]["reported"], records[0]["split"]) == (1000, True)
+    assert "unique" not in records[0]
+    assert completed(records) == split(DECEMBER)
+    assert sum(r["kept"] for r in records if not r["split"]) == 1000
+
+
+def test_a_week_at_the_cap_splits_into_days_and_the_slices_cover_the_window_once():
+    nodes = spread(1000, 8, 7) + spread(10, 1, 7)  # week 2 at the cap, week 1 light
+    nodes = [node(i, n["createdAt"]) for i, n in enumerate(nodes)]  # distinct IDs
+    gh = world(nodes)
+
+    ids, records = find_discussions(gh, DECEMBER)
+
+    assert len(ids) == 1010
+    assert [r["split"] for r in records][:3] == [True, False, True]
+    slices = sorted(completed(records))
+    assert slices[0][0] == DECEMBER[0] and slices[-1][1] == DECEMBER[1]
+    assert all(a[1] == b[0] for a, b in zip(slices, slices[1:], strict=False))
+    assert sum(1 for s, e in slices if e - s == timedelta(days=1)) == 7
+
+
+def test_a_single_day_at_the_cap_stops_the_run():
+    gh = world(spread(1000, 3, 1))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_CAP_REACHED
+
+
+def test_a_missing_id_fails_the_completeness_check():
+    gh = scripted(
+        search_page(3, [node(1, "2025-12-02T00:00:00Z"), node(2, "2025-12-03T00:00:00Z")])
+    )
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_INCOMPLETE
+
+
+def test_a_duplicate_that_takes_a_missing_ids_place_fails_the_completeness_check():
+    a, b = node(1, "2025-12-02T00:00:00Z"), node(2, "2025-12-03T00:00:00Z")
+    gh = scripted(search_page(3, [a, b], "p1", True), search_page(3, [b]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_INCOMPLETE
+
+
+def test_duplicates_across_pages_are_deduplicated_and_counted():
+    a, b, c = (node(i, f"2025-12-0{i + 1}T00:00:00Z") for i in (1, 2, 3))
+    gh = scripted(search_page(3, [a, b], "p1", True), search_page(3, [b, c]))
+
+    ids, records = find_discussions(gh, DECEMBER)
+
+    assert sorted(ids) == [a["id"], b["id"], c["id"]]
+    assert (records[0]["unique"], records[0]["duplicates"], records[0]["kept"]) == (3, 1, 3)
+
+
+def test_a_null_node_leaves_the_slice_short():
+    gh = scripted(search_page(2, [node(1, "2025-12-02T00:00:00Z"), None]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_INCOMPLETE
+
+
+def test_a_count_that_changes_between_pages_aborts():
+    a, b = node(1, "2025-12-02T00:00:00Z"), node(2, "2025-12-03T00:00:00Z")
+    gh = scripted(search_page(2, [a], "p1", True), search_page(1, [b]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, info.value.detail) == (Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
+
+
+BOUNDARY_ID = "D_kwDOSENTINEL41"
+BOUNDARY_TIME = "2026-06-01T00:00:07Z"
+
+
+def test_a_result_at_or_after_the_cutoff_aborts_and_leaves_no_trace(capsys, caplog, tmp_path):
+    may = at(2026, 5, 1)
+    leak = {may: [node(1, "2026-05-31T23:59:59Z"), {"id": BOUNDARY_ID, "createdAt": BOUNDARY_TIME}]}
+    gh = world([node(2, "2025-12-02T00:00:00Z")], extra=leak)
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DEVELOPMENT)
+
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+    for sentinel in (BOUNDARY_ID, BOUNDARY_TIME, BOUNDARY_TIME[:19]):
+        assert_no_sentinel(sentinel, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
+
+
+@pytest.mark.parametrize("created", ["2026-06-01T00:00:00Z", "2026-06-01T01:00:00+01:00"])
+def test_a_result_exactly_at_the_cutoff_is_a_boundary_violation(created):
+    gh = world([], extra={at(2026, 5, 1): [node(1, created)]})
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DEVELOPMENT)
+
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+
+
+DROPPED_ID = "D_kwDOSENTINEL42"
+
+
+def test_results_outside_their_slice_are_dropped_and_only_counted(capsys, caplog, tmp_path):
+    december = at(2025, 12, 1)
+    wrong = [
+        {"id": DROPPED_ID, "createdAt": "2025-11-30T23:59:59Z"},  # before the window
+        {"id": DROPPED_ID + "B", "createdAt": "2026-01-01T00:00:00Z"},  # in a later slice
+    ]
+    gh = world([node(1, "2025-12-01T00:00:00Z")], extra={december: wrong})
+
+    ids, records = find_discussions(gh, DEVELOPMENT)
+
+    assert list(ids) == ["D_kwDO000001"]
+    assert (records[0]["reported"], records[0]["unique"]) == (3, 3)
+    assert (records[0]["out_of_window"], records[0]["kept"]) == (2, 1)
+    assert DROPPED_ID not in repr((ids, records))
+    assert_no_sentinel(DROPPED_ID, caplog=caplog, capsys=capsys, folder=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"id": "D_kwDO000001"},
+        {"createdAt": "2025-12-02T00:00:00Z"},
+        {"id": None, "createdAt": "2025-12-02T00:00:00Z"},
+        {"id": "D_kwDO000001", "createdAt": "2025-12-02T00:00:00"},
+        {"id": "D_kwDO000001", "createdAt": "SENTINEL_43"},
+        {"id": "D_kwDO000001", "createdAt": None},
+    ],
+    ids=["no-created", "no-id", "null-id", "naive-created", "unparseable", "null-created"],
+)
+def test_a_malformed_node_aborts_with_a_fixed_message(bad):
+    gh = scripted(search_page(1, [bad]))
+
+    with pytest.raises(ValueError, match="^malformed search result node$") as info:
+        find_discussions(gh, DECEMBER)
+
+    assert_no_sentinel("SENTINEL_43", exc=info.value)
+
+
+def test_a_legacy_discussion_id_is_refused():
+    gh = scripted(
+        search_page(1, [{"id": "MDEwOkRpc2N1c3Npb24x", "createdAt": "2025-12-02T00:00:00Z"}])
+    )
+
+    with pytest.raises(Refused) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.LEGACY_NODE_ID
+
+
+def test_an_empty_node_from_another_result_type_is_skipped_and_leaves_the_slice_short():
+    gh = scripted(search_page(2, [node(1, "2025-12-02T00:00:00Z"), {}]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_INCOMPLETE

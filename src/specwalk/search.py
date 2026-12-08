@@ -1,0 +1,129 @@
+"""Complete discussion-ID search over a window by server-side creation date (ADR 0027).
+
+Metadata only: IDs and creation times. A result outside its slice is kept only as a count; one at
+or after the cutoff aborts the run before its ID or time is stored anywhere.
+"""
+
+from datetime import datetime, timedelta
+
+from specwalk.attempts import Aborted, Detail, Reason, Refused
+from specwalk.clock import iso_z
+from specwalk.corpus import CUTOFF, NAME, OWNER
+from specwalk.github import GitHub
+from specwalk.paging import next_cursor
+from specwalk.windows import Span, contains, month_slices, split, utc
+
+CAP = 1000  # GitHub search returns at most 1,000 results per query
+_SECOND = timedelta(seconds=1)
+
+# No category qualifier: the category is checked client-side by node ID (#12).
+_SEARCH_QUERY = """
+query($query: String!, $after: String) {
+  search(type: DISCUSSION, query: $query, first: 100, after: $after) {
+    discussionCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on Discussion { id createdAt } }
+  }
+}
+"""
+
+
+def _bound(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def search_query(span: Span) -> str:
+    """The search string for a slice; refuses, on its own, any bound reaching the cutoff."""
+    start, end = utc(span[0]), utc(span[1])
+    if start.microsecond or end.microsecond:  # "last included second" must be exact
+        raise ValueError("slice bounds must be whole seconds")
+    if not start < end:
+        raise ValueError("slice start must be before its end")
+    last = end - _SECOND  # search ranges are inclusive
+    if not (start < CUTOFF and last < CUTOFF):
+        raise Refused(Reason.WINDOW_GUARD)
+    return f"repo:{OWNER}/{NAME} created:{_bound(start)}..{_bound(last)}"
+
+
+def _created(node: dict) -> datetime | None:
+    value = node.get("createdAt")
+    try:
+        moment = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        moment = None
+    return moment if moment is not None and moment.utcoffset() is not None else None
+
+
+def _search(gh: GitHub, query: str, after: str | None) -> dict:
+    return gh.graphql(_SEARCH_QUERY, {"query": query, "after": after})["data"]["search"]
+
+
+def _page_through(gh: GitHub, query: str, first: dict) -> tuple[dict[str, str], int]:
+    """Every unique Discussion on every page (ID -> createdAt) and the duplicates seen.
+
+    Raised errors carry fixed values only, and never chain a node's value.
+    """
+    seen: dict[str, str] = {}
+    duplicates, cursors, page = 0, set(), first
+    while True:
+        if page["discussionCount"] != first["discussionCount"]:
+            raise Aborted(Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
+        for node in page["nodes"]:
+            if not node:  # null, or a result type other than Discussion: completeness catches it
+                continue
+            moment, node_id = _created(node), node.get("id")
+            if moment is None or not isinstance(node_id, str):
+                raise ValueError("malformed search result node")
+            if moment >= CUTOFF:  # the server ignored the bound: keep nothing of this node
+                raise Aborted(Reason.SEARCH_BOUNDARY_VIOLATION)
+            # Next-format IDs carry their type prefix; legacy base64 IDs have no "_" (ADR 0015).
+            if not node_id.startswith("D_"):
+                raise Refused(Reason.LEGACY_NODE_ID)
+            if node_id in seen:
+                duplicates += 1
+            seen[node_id] = node["createdAt"]
+        cursor = next_cursor(page.get("pageInfo"), cursors)
+        if cursor is None:
+            return seen, duplicates
+        page = _search(gh, query, cursor)
+
+
+def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]]:
+    """Every discussion created in the span (ID -> createdAt) and one record per slice searched."""
+    pending = month_slices(span)
+    for piece in pending:  # every guard runs before the first call
+        search_query(piece)
+    found: dict[str, str] = {}
+    records: list[dict] = []
+    while pending:
+        piece = pending.pop(0)
+        query = search_query(piece)
+        first = _search(gh, query, None)
+        record = {
+            "query": query,
+            "start": iso_z(piece[0]),
+            "end": iso_z(piece[1]),
+            "reported": first["discussionCount"],
+        }
+        if record["reported"] >= CAP:  # never page into a capped slice
+            if piece[1] - piece[0] <= timedelta(days=1):
+                raise Aborted(Reason.SEARCH_CAP_REACHED)
+            records.append(record | {"split": True})
+            pending[:0] = split(piece)
+            continue
+        seen, duplicates = _page_through(gh, query, first)
+        if len(seen) != record["reported"]:  # completeness before the client-side drop
+            raise Aborted(Reason.SEARCH_INCOMPLETE)
+        kept = {i: c for i, c in seen.items() if contains(piece, datetime.fromisoformat(c))}
+        found |= kept
+        records.append(
+            record
+            | {
+                "split": False,
+                "unique": len(seen),
+                "duplicates": duplicates,
+                "out_of_window": len(seen) - len(kept),
+                "kept": len(kept),
+            }
+        )
+    return found, records

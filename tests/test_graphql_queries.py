@@ -134,6 +134,7 @@ KNOWN = {
     "identities._CATEGORIES_QUERY",
     "identities._OWNER_QUERY",
     "protocol_timestamps._COMMENTS_QUERY",
+    "search._SEARCH_QUERY",
 }
 
 
@@ -229,6 +230,13 @@ ALLOWED = frozenset(
         # Roster account IDs (ADR-0014).
         ("RepositoryOwner", "__typename"),
         ("User", "databaseId"),
+        # Discussion-ID search: counts, IDs and creation times only (ADR 0027).
+        ("Query", "search"),
+        ("SearchResultItemConnection", "discussionCount"),
+        ("SearchResultItemConnection", "pageInfo"),
+        ("SearchResultItemConnection", "nodes"),
+        ("Discussion", "id"),
+        ("Discussion", "createdAt"),
     }
 )
 

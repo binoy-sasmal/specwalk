@@ -46,6 +46,9 @@ class Reason(StrEnum):
     CORPUS_HISTORY_INCOMPLETE = "corpus_history_incomplete"
     COMMIT_ID_MALFORMED = "commit_id_malformed"
     PAGER_INVALID = "pager_invalid"
+    SEARCH_CAP_REACHED = "search_cap_reached"
+    SEARCH_INCOMPLETE = "search_incomplete"
+    SEARCH_BOUNDARY_VIOLATION = "search_boundary_violation"
     WORKTREE_DIRTY = "worktree_dirty"
     CATEGORY_NOT_UNIQUE = "category_not_unique"
     LEGACY_NODE_ID = "legacy_node_id"
@@ -82,6 +85,7 @@ class Detail(StrEnum):
     BAD_HAS_NEXT_PAGE = "bad_has_next_page"
     BAD_CURSOR = "bad_cursor"
     CONNECTION_CHANGED = "connection_changed"
+    COUNT_CHANGED = "count_changed"
     MISSING_ROW = "missing_row"
     EXTRA_ROW = "extra_row"
     DIGEST_MISMATCH = "digest_mismatch"
@@ -106,7 +110,12 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
         }
     ),
     Reason.PAGER_INVALID: frozenset(
-        {Detail.BAD_HAS_NEXT_PAGE, Detail.BAD_CURSOR, Detail.CONNECTION_CHANGED}
+        {
+            Detail.BAD_HAS_NEXT_PAGE,
+            Detail.BAD_CURSOR,
+            Detail.CONNECTION_CHANGED,
+            Detail.COUNT_CHANGED,
+        }
     ),
     Reason.TIMESTAMP_HISTORY_MISMATCH: frozenset(
         {
