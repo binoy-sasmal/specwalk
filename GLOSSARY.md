@@ -192,6 +192,9 @@ _Avoid_: Platform mapping (alone)
 **Platform override file**:
 `manifests/platform-overrides.json`: the author's reviewed entries that resolve form options with no derived mapping, to a module or to null. It may only fill gaps, never overrule a derived mapping (ADR 0025).
 
+**Embedding record**:
+`manifests/embedding.json`: the resolved Hugging Face commit of `BAAI/bge-base-en-v1.5` and the SHA-256 of every downloaded file, with weight files marked, each checked against the Hub's own hashes at that commit (pre-registration section 10, ADR 0026).
+
 **Protocol timestamp**:
 A comment the protocol-timestamp workflow posts on issue #1 when a protocol file or manifest changes on main. It records:
 - the commit (the pushed tip);
