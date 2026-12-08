@@ -35,7 +35,7 @@ USER_ADDITIONS = {
 }
 # The roster login pattern (ADR 0020) with an optional literal `[bot]` suffix (ADR 0030).
 _LOGIN = re.compile(r"[A-Za-z0-9-]+(?:\[bot\])?")
-MAX_PAGES = 100  # per connection: 10,000 comments, or replies to one comment (ADR 0028)
+MAX_PAGES = 100  # per connection: 5,000 comments, or 20 + 99 × 100 = 9,920 replies (ADR 0033)
 
 _ACTOR = "__typename login ... on User { databaseId } ... on Bot { databaseId }"
 _REPLY = f"id createdAt lastEditedAt author {{ {_ACTOR} }}"
@@ -49,12 +49,12 @@ query($id: ID!, $after: String) {{
       author {{ {_ACTOR} }}
       answer {{ id createdAt lastEditedAt author {{ {_ACTOR} }} }}
       answerChosenAt answerChosenBy {{ {_ACTOR} }}
-      comments(first: 100, after: $after) {{
+      comments(first: 50, after: $after) {{
         totalCount
         pageInfo {{ hasNextPage endCursor }}
         nodes {{
           id createdAt lastEditedAt isAnswer author {{ {_ACTOR} }}
-          replies(first: 100) {{ {_REPLIES} }}
+          replies(first: 20) {{ {_REPLIES} }}
         }}
       }}
     }}
@@ -333,8 +333,10 @@ def collect_metadata(
         span = WINDOWS[WINDOW]
         found, slices = find_discussions(gh, span)
         kept = []
+        run.counts = {"fetched": 0}  # what an abort records; replaced by the final counts
         for discussion_id in found:
             fetched = fetch_discussion(gh, discussion_id, span, identities["category_node_id"])
+            run.counts["fetched"] += 1
             if fetched is not None:
                 kept.append(fetched)
         bots = bot_list(kept)

@@ -115,6 +115,7 @@ def no_real_services(monkeypatch):
     """Real gh and Hugging Face calls fail in every test; tests use the fakes."""
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(specwalk.github, "_run_gh", _blocked)
+    monkeypatch.setattr(specwalk.github, "_sleep", lambda seconds: None)  # no real retry backoff
     monkeypatch.setattr(specwalk.hub, "_hf_download", _blocked)
     monkeypatch.setattr(specwalk.hub, "_hf_files", _blocked)
 

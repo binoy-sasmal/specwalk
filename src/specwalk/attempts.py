@@ -38,7 +38,7 @@ COMMANDS: dict[Command, Allowed] = {
     Command.COLLECT_METADATA: Allowed(
         frozenset({"metadata"}),
         frozenset({"development"}),
-        frozenset({"found", "out_of_category", "in_category", "bots"}),
+        frozenset({"found", "out_of_category", "in_category", "bots", "fetched"}),
     ),
 }
 
@@ -253,11 +253,8 @@ def attempt(
     outcome, reason, detail = "aborted", Reason.UNEXPECTED_ERROR, None
     try:
         yield run
-        for key, count in run.counts.items():
-            if key not in allowed.counts:
-                raise ValueError("count key not allowed for this command")
-            if type(count) is not int:
-                raise ValueError("attempt log counts must be integers")
+        if not _counts_allowed(run.counts, allowed):
+            raise ValueError("attempt log counts must be the command's keys, with integer values")
         outcome, reason = "completed", None
     except Refused as refusal:
         outcome, reason, detail = "refused", refusal.reason, refusal.detail
@@ -276,6 +273,16 @@ def attempt(
                 "outcome": outcome,
                 "reason": reason,
                 "detail": detail,
-                "counts": run.counts if outcome == "completed" else {},
+                # An aborted run keeps its counts so far (#66), only if every one is allowed.
+                "counts": run.counts
+                if outcome != "refused" and _counts_allowed(run.counts, allowed)
+                else {},
             },
         )
+
+
+def _counts_allowed(counts: object, allowed: Allowed) -> bool:
+    # Runs in the finally block too, so it must not raise: the outcome line is always written.
+    return isinstance(counts, dict) and all(
+        key in allowed.counts and type(n) is int for key, n in counts.items()
+    )

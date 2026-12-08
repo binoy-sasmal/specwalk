@@ -238,9 +238,57 @@ def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its
         Command.COLLECT_METADATA: Allowed(
             frozenset({"metadata"}),
             frozenset({"development"}),
-            frozenset({"found", "out_of_category", "in_category", "bots"}),
+            frozenset({"found", "out_of_category", "in_category", "bots", "fetched"}),
         ),
     }
+
+
+def test_an_aborted_run_records_its_counts_so_far(tmp_path, synthetic_rules):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(TransportError):
+        with attempt(log, clock, SETUP) as run:
+            run.counts["n"] = 2
+            raise TransportError(1, category="server_error")
+    outcome = read_entries(log)[-1]
+    assert (outcome["outcome"], outcome["reason"], outcome["counts"]) == (
+        "aborted",
+        "transport_error",
+        {"n": 2},
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [(SENTINEL, 1), ("n", SENTINEL)], ids=["sentinel-key", "sentinel-value"]
+)
+def test_an_aborted_run_records_no_counts_unless_every_count_is_allowed(
+    tmp_path, synthetic_rules, key, value
+):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(TransportError):
+        with attempt(log, clock, SETUP) as run:
+            run.counts |= {"n": 2, key: value}
+            raise TransportError(1)
+    assert read_entries(log)[-1]["counts"] == {}
+    assert_no_sentinel(SENTINEL, folder=tmp_path)
+
+
+def test_an_aborted_run_with_counts_that_are_not_a_dict_still_records_its_outcome(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(TransportError):
+        with attempt(log, clock, SETUP) as run:
+            run.counts = None  # type: ignore[assignment]
+            raise TransportError(1)
+    outcome = read_entries(log)[-1]
+    assert (outcome["reason"], outcome["counts"]) == ("transport_error", {})
+
+
+def test_a_refused_run_records_no_counts(tmp_path, synthetic_rules):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(Refused):
+        with attempt(log, clock, SETUP) as run:
+            run.counts["n"] = 2
+            raise Refused(Reason.WINDOW_GUARD)
+    assert read_entries(log)[-1]["counts"] == {}
 
 
 @pytest.mark.parametrize(
