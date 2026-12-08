@@ -14,6 +14,7 @@ from graphql import (
     TypeInfoVisitor,
     Visitor,
     build_schema,
+    get_named_type,
     parse,
     validate,
     visit,
@@ -96,12 +97,19 @@ def _unlisted(schema: GraphQLSchema, query: str) -> list[tuple[str, str]]:
     return [(p, f) for p, f, _ in _selected(schema, query) if (p, f) not in ALLOWED]
 
 
+def _git_actor(field: GraphQLField | None) -> bool:
+    """A commit's author or committer (name, email), unlike an `Actor` identity (ADR 0028)."""
+    return field is None or get_named_type(field.type).name == "GitActor"
+
+
 def _text_fields(schema: GraphQLSchema, query: str) -> list[str]:
-    """Selected fields that carry text: titles, bodies, commit messages, blob text, authors."""
+    """Selected fields that carry text: titles, bodies, commit messages, blob text, git authors."""
     return [
         f
-        for _, f, _ in _selected(schema, query)
-        if f.startswith(("title", "body", "message")) or f in {"text", "author", "committer"}
+        for _, f, d in _selected(schema, query)
+        if f.startswith(("title", "body", "message"))
+        or f == "text"
+        or (f in {"author", "committer"} and _git_actor(d))
     ]
 
 
@@ -128,6 +136,8 @@ def test_schema_copy_matches_its_pinned_sha256():
 
 
 KNOWN = {
+    "collect._DISCUSSION_QUERY",
+    "collect._REPLIES_QUERY",
     "corpus._HEAD_QUERY",
     "corpus._HISTORY_QUERY",
     "corpus._OBJECT_QUERY",
@@ -237,6 +247,29 @@ ALLOWED = frozenset(
         ("SearchResultItemConnection", "nodes"),
         ("Discussion", "id"),
         ("Discussion", "createdAt"),
+        # Phase 1 metadata: IDs, times, category, lock state and actor identities (ADR 0028).
+        ("Query", "node"),
+        ("Discussion", "lastEditedAt"),
+        ("Discussion", "category"),
+        ("Discussion", "locked"),
+        ("Discussion", "activeLockReason"),
+        ("Discussion", "author"),
+        ("Discussion", "answer"),
+        ("Discussion", "answerChosenAt"),
+        ("Discussion", "answerChosenBy"),
+        ("Discussion", "comments"),
+        ("DiscussionCommentConnection", "totalCount"),
+        ("DiscussionCommentConnection", "pageInfo"),
+        ("DiscussionCommentConnection", "nodes"),
+        ("DiscussionComment", "id"),
+        ("DiscussionComment", "createdAt"),
+        ("DiscussionComment", "lastEditedAt"),
+        ("DiscussionComment", "isAnswer"),
+        ("DiscussionComment", "author"),
+        ("DiscussionComment", "replies"),
+        ("Actor", "__typename"),
+        ("Actor", "login"),
+        ("Bot", "databaseId"),
     }
 )
 
@@ -290,6 +323,22 @@ BLOB_TEXT = (
 def test_a_text_field_in_a_metadata_query_is_caught(schema, query, field):
     assert validate(schema, parse(query)) == []
     assert field in _text_fields(schema, query)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "author { login }",
+        "answerChosenBy { __typename login }",
+        "comments(first: 1) { nodes { author { login } } }",
+    ],
+    ids=["discussion-author", "chooser", "comment-author"],
+)
+def test_an_actor_identity_is_not_a_text_field(schema, selection):
+    """`author` returning the Actor interface is an identity, not commit text (ADR 0028)."""
+    query = _discussion_with(selection)
+    assert validate(schema, parse(query)) == []
+    assert _text_fields(schema, query) == []
 
 
 @pytest.mark.parametrize("name", sorted(QUERIES))

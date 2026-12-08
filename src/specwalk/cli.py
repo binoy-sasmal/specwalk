@@ -7,6 +7,7 @@ import uuid
 
 from specwalk import paths
 from specwalk.attempts import Refused, reason_for
+from specwalk.collect import collect_metadata
 from specwalk.embedding import setup_embedding
 from specwalk.github import GhTransport, TransportError
 from specwalk.hub import HubDownloader
@@ -59,11 +60,16 @@ def main(argv: list[str] | None = None) -> int:
     actions.add_parser(
         "embedding", help="download the embedding model and record its revision and digests"
     )
+    collect = commands.add_parser("collect", help="date-safe collection")
+    phases = collect.add_subparsers(dest="action", required=True)
+    phases.add_parser("metadata", help="phase 1: development metadata and the bot list")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 0
     try:
+        if args.command == "collect":  # its only action today is metadata
+            return collect_metadata(GhTransport())
         if args.action == "platforms":
             return setup_platforms(GhTransport())
         if args.action == "embedding":
