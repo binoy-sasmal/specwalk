@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,22 +18,45 @@ from specwalk.paths import REPO_ROOT  # noqa: E402
 
 # The repo's real data folders, fixed before any test redirects specwalk.paths.
 GUARDED = [REPO_ROOT / "data", REPO_ROOT / "manifests"]
+WRITES: list[str] = []  # guarded paths a test wrote to, even if the code swallowed the error
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+# The path argument of each guarded audit event; os.replace raises "os.rename".
+_PATH_EVENTS = {"os.mkdir": (0,), "os.rename": (0, 1), "os.remove": (0,)}
 
 
-def _snapshot():
-    return {
-        str(path): (path.stat().st_size, path.stat().st_mtime_ns) if path.is_file() else None
-        for folder in GUARDED
-        for path in ([folder, *folder.rglob("*")] if folder.exists() else [])
-    }
+def _guarded(path: object) -> bool:
+    if not isinstance(path, (str, bytes, os.PathLike)):  # an int file descriptor
+        return False
+    # Pure path arithmetic: no I/O inside an audit hook, and no commonpath across drives.
+    full = Path(os.path.abspath(os.fsdecode(path)))
+    return any(full.is_relative_to(folder) for folder in GUARDED)
 
 
-@pytest.fixture(scope="session", autouse=True)
+def _write_guard(event: str, args: tuple) -> None:
+    """Fails any write under the repo's data/ or manifests/, without listing either folder.
+
+    shortcut: sees this process's Python file APIs only, not subprocesses or other deletes
+    (shutil.rmtree); widen it if a test ever spawns a writer.
+    """
+    if event == "open":
+        targets = [args[0]] if isinstance(args[2], int) and args[2] & _WRITE_FLAGS else []
+    else:
+        targets = [args[i] for i in _PATH_EVENTS.get(event, ())]
+    hits = [os.fsdecode(t) for t in targets if _guarded(t)]
+    if hits:
+        WRITES.extend(hits)
+        raise AssertionError("a test wrote under the repo's data/ or manifests/")
+
+
+sys.addaudithook(_write_guard)  # once per session: an audit hook can't be removed
+
+
+@pytest.fixture(autouse=True)
 def repo_data_untouched():
-    """Fails the run if any test created, changed or removed anything in the repo's data folders."""
-    before = _snapshot()
+    """Fails a test that wrote under the repo's data folders, even if the code caught the error."""
+    WRITES.clear()
     yield
-    assert _snapshot() == before, "a test touched the repo's data/ or manifests/"
+    assert not WRITES, "a test wrote under the repo's data/ or manifests/"
 
 
 @pytest.fixture(autouse=True)

@@ -4,6 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import conftest
 import pytest
 
 from specwalk import cli, paths
@@ -71,6 +72,17 @@ def test_stage_a_setup_logs_under_the_test_folder(tmp_path):
         setup(FakeGitHub(lambda request: None), code_state=dirty)
     assert (paths.MANIFESTS_DIR / "attempts.jsonl").is_relative_to(tmp_path)
     assert (paths.MANIFESTS_DIR / "attempts.jsonl").is_file()
+
+
+@pytest.mark.parametrize("folder", ["data", "manifests"])
+def test_a_test_that_writes_under_the_repo_data_folders_fails(folder):
+    # The parent doesn't exist, so without the guard this raises FileNotFoundError, writing nothing.
+    probe = REPO_ROOT / folder / "__guard_probe__" / "x"
+    try:
+        with pytest.raises(AssertionError, match="repo's data/ or manifests/"):
+            probe.open("xb")
+    finally:
+        conftest.WRITES.clear()  # the guard recorded it; this test expected that
 
 
 def test_cli_help_exits_cleanly(capsys):
