@@ -19,6 +19,7 @@ class Command(StrEnum):
     STAGE_A_SETUP = "stage-a-setup"
     STAGE_A_PLATFORMS = "stage-a-platforms"
     STAGE_A_EMBEDDING = "stage-a-embedding"
+    COLLECT_METADATA = "collect-metadata"
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,11 @@ COMMANDS: dict[Command, Allowed] = {
     Command.STAGE_A_SETUP: Allowed(frozenset(), frozenset(), frozenset()),
     Command.STAGE_A_PLATFORMS: Allowed(frozenset(), frozenset(), frozenset()),
     Command.STAGE_A_EMBEDDING: Allowed(frozenset(), frozenset(), frozenset()),
+    Command.COLLECT_METADATA: Allowed(
+        frozenset({"metadata"}),
+        frozenset({"development"}),
+        frozenset({"found", "out_of_category", "in_category", "bots"}),
+    ),
 }
 
 
@@ -50,6 +56,13 @@ class Reason(StrEnum):
     SEARCH_INCOMPLETE = "search_incomplete"
     SEARCH_BOUNDARY_VIOLATION = "search_boundary_violation"
     SEARCH_WORK_LIMIT = "search_work_limit"
+    METADATA_NODE_INVALID = "metadata_node_invalid"
+    METADATA_OUT_OF_WINDOW = "metadata_out_of_window"
+    METADATA_INCOMPLETE = "metadata_incomplete"
+    METADATA_WORK_LIMIT = "metadata_work_limit"
+    METADATA_RESPONSE_INVALID = "metadata_response_invalid"
+    METADATA_ACTOR_INVALID = "metadata_actor_invalid"
+    IDENTITIES_CORPUS_MISMATCH = "identities_corpus_mismatch"
     WORKTREE_DIRTY = "worktree_dirty"
     CATEGORY_NOT_UNIQUE = "category_not_unique"
     LEGACY_NODE_ID = "legacy_node_id"

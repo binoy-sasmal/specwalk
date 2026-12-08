@@ -218,12 +218,17 @@ def test_earlier_entries_stay_byte_identical(tmp_path):
     assert b"\r\n" not in after
 
 
-def test_stage_a_commands_allow_no_phase_window_or_counts():
+def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its_own():
     nothing = Allowed(frozenset(), frozenset(), frozenset())
     assert attempts.COMMANDS == {
         SETUP: nothing,
         Command.STAGE_A_PLATFORMS: nothing,
         Command.STAGE_A_EMBEDDING: nothing,
+        Command.COLLECT_METADATA: Allowed(
+            frozenset({"metadata"}),
+            frozenset({"development"}),
+            frozenset({"found", "out_of_category", "in_category", "bots"}),
+        ),
     }
 
 
