@@ -24,12 +24,14 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+timeout = 60  # a hang fails the run instead of stalling it (ADR 0027)
 
 [dependency-groups]
 dev = [
     "graphql-core>=3.3.2",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
+    "pytest-timeout>=2.4.0",
     "ruff>=0.17.6",
 ]
 
