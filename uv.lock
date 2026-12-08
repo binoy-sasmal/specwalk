@@ -330,6 +330,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "huggingface-hub" },
+    { name = "pyyaml" },
 ]
 
 [package.dev-dependencies]
@@ -341,7 +342,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "huggingface-hub", specifier = ">=2.6.0" }]
+requires-dist = [
+    { name = "huggingface-hub", specifier = ">=2.6.0" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
+]
 
 [package.metadata.requires-dev]
 dev = [

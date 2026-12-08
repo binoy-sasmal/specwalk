@@ -1,0 +1,153 @@
+"""The platform list and alias table (pre-registration section 6, ADR 0025)."""
+
+import hashlib
+import json
+import re
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from specwalk import paths
+from specwalk.attempts import Command, Reason, Refused, attempt
+from specwalk.clock import Clock, utc_now
+from specwalk.corpus import check_corpus_commit, read_at_pinned
+from specwalk.github import GitHub
+from specwalk.manifests import shared_fields, write_atomic
+from specwalk.worktree import clean_head
+
+PLATFORM_DIR = "lib/modules/platform"
+FORM = ".github/DISCUSSION_TEMPLATE/request-help.yml"
+FORM_FIELD = "self-hosted-platform"
+OVERRIDE_FILE = "platform-overrides.json"  # in manifests/, written and reviewed by the author
+
+
+def normalise(text: str) -> str:
+    """The alias key for a platform value: case folded, whitespace runs collapsed to one space."""
+    return " ".join(text.split()).casefold()
+
+
+def platform_list(entries: dict[str, str]) -> list[str]:
+    """The platform module names: every subfolder of the directory listing, lowercased, sorted."""
+    return sorted({name.lower() for name, kind in entries.items() if kind == "tree"})
+
+
+def form_options(text: str) -> list[str]:
+    """The options of the form's one platform dropdown; refuses any other shape."""
+    unreadable = Refused(Reason.PLATFORM_FORM_UNPARSEABLE)
+    try:
+        form = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise unreadable from None
+    body = form.get("body") if isinstance(form, dict) else None
+    items = [i for i in body or [] if isinstance(i, dict) and i.get("id") == FORM_FIELD]
+    if not isinstance(body, list) or len(items) != 1 or items[0].get("type") != "dropdown":
+        raise unreadable
+    attributes = items[0].get("attributes")
+    options = attributes.get("options") if isinstance(attributes, dict) else None
+    # Each option must be text with its own alias key; YAML 1.1 reads a bare `yes` as a boolean.
+    if not (
+        isinstance(options, list)
+        and options
+        and all(isinstance(o, str) and normalise(o) for o in options)
+        and len({normalise(o) for o in options}) == len(options)
+    ):
+        raise unreadable
+    return options
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", normalise(text))
+
+
+def _derive(option: str, platforms: list[str]) -> str | None:
+    """The one module whose name appears in the option as whole words, in order; else None."""
+    words = _words(option)
+
+    def named(module: str) -> bool:
+        name = _words(module)
+        return any(words[i : i + len(name)] == name for i in range(len(words) - len(name) + 1))
+
+    matches = [module for module in platforms if named(module)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def alias_table(
+    options: list[str], platforms: list[str], overrides: Mapping[str, object]
+) -> dict[str, str | None]:
+    """Each option's alias key and module (None: platform-unknown).
+
+    A derived mapping needs exactly one module named in the option. An override may only fill
+    an option with no derived mapping, with a listed module or null (ADR 0025).
+    """
+    derived = {normalise(o): _derive(o, platforms) for o in options}
+    filled: dict[str, str | None] = {}
+    for raw_key, value in overrides.items():
+        key = normalise(raw_key)
+        gap = key in derived and derived[key] is None and key not in filled
+        if not (gap and (value is None or (isinstance(value, str) and value in platforms))):
+            raise Refused(Reason.PLATFORM_OVERRIDE_INVALID)
+        filled[key] = value
+    unmapped = [o for o in options if derived[normalise(o)] is None and normalise(o) not in filled]
+    for option in unmapped:
+        print(f"unmapped platform option: {option}")
+    if unmapped:
+        raise Refused(Reason.PLATFORM_UNMAPPED)
+    return {key: filled[key] if key in filled else module for key, module in derived.items()}
+
+
+def platform_for(value: str, aliases: dict[str, str | None]) -> str | None:
+    """The platform module a form value names, or None for platform-unknown."""
+    return aliases.get(normalise(value))
+
+
+def _overrides(path: Path) -> tuple[dict[str, object], str | None]:
+    """The override entries and the SHA-256 of the bytes they were parsed from; none if absent."""
+    if not path.is_file():
+        return {}, None
+    data = path.read_bytes()
+    try:
+        overrides = json.loads(data)
+    except ValueError:
+        raise Refused(Reason.PLATFORM_OVERRIDE_INVALID) from None
+    if not isinstance(overrides, dict):
+        raise Refused(Reason.PLATFORM_OVERRIDE_INVALID)
+    return overrides, hashlib.sha256(data).hexdigest()
+
+
+def _read(gh: GitHub, path: str, kind: type) -> Any:
+    value = read_at_pinned(gh, path)
+    if not isinstance(value, kind):
+        raise ValueError("unexpected object type at the pinned commit")
+    return value
+
+
+def setup_platforms(
+    gh: GitHub,
+    clock: Clock = utc_now,
+    manifests_dir: Path | None = None,
+    code_state: Callable[[], str] = clean_head,
+) -> int:
+    """`specwalk stage-a platforms`: writes platforms.json only once every check has passed."""
+    manifests_dir = paths.MANIFESTS_DIR if manifests_dir is None else manifests_dir
+    with attempt(manifests_dir / "attempts.jsonl", clock, Command.STAGE_A_PLATFORMS):
+        specwalk_commit = code_state()
+        corpus_sha = check_corpus_commit(gh)
+        platforms = platform_list(_read(gh, PLATFORM_DIR, dict))
+        options = form_options(_read(gh, FORM, str))
+        overrides, override_sha256 = _overrides(manifests_dir / OVERRIDE_FILE)
+        aliases = alias_table(options, platforms, overrides)
+        manifest = shared_fields(clock, gh, specwalk_commit, corpus_sha) | {
+            "form": FORM,
+            "form_field": FORM_FIELD,
+            "platforms": platforms,
+            "aliases": aliases,
+            "override_file": OVERRIDE_FILE if override_sha256 else None,
+            "override_sha256": override_sha256,  # the freeze gate never reads it (ADR 0024)
+        }
+        write_atomic(
+            manifests_dir / "platforms.json",
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        )
+    return 0
