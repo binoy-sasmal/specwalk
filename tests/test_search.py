@@ -440,6 +440,20 @@ def test_a_legacy_discussion_id_is_refused():
     assert info.value.reason == Reason.LEGACY_NODE_ID
 
 
+@pytest.mark.parametrize(
+    "node_id",
+    ["", "xyz", "DC_kwDO1", "MDEy"],
+    ids=["empty", "arbitrary", "other-type", "undecodable"],
+)
+def test_a_malformed_discussion_id_aborts_rather_than_counting_as_legacy(node_id):
+    gh = scripted(search_page(1, [{"id": node_id, "createdAt": "2025-12-02T00:00:00Z"}]))
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+
+
 def test_an_empty_node_from_another_result_type_is_skipped_and_leaves_the_slice_short():
     gh = scripted(search_page(2, [node(1, "2025-12-02T00:00:00Z"), {}]))
 
