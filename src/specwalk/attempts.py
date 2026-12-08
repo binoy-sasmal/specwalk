@@ -17,6 +17,7 @@ from specwalk.github import TransportError, TransportTimeout
 
 class Command(StrEnum):
     STAGE_A_SETUP = "stage-a-setup"
+    STAGE_A_PLATFORMS = "stage-a-platforms"
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class Allowed:
 
 COMMANDS: dict[Command, Allowed] = {
     Command.STAGE_A_SETUP: Allowed(frozenset(), frozenset(), frozenset()),
+    Command.STAGE_A_PLATFORMS: Allowed(frozenset(), frozenset(), frozenset()),
 }
 
 
@@ -54,6 +56,9 @@ class Reason(StrEnum):
     TIMESTAMP_HISTORY_MISMATCH = "timestamp_history_mismatch"
     LOCAL_HISTORY_INCOMPLETE = "local_history_incomplete"
     SETUP_NOT_FROZEN = "setup_not_frozen"
+    PLATFORM_FORM_UNPARSEABLE = "platform_form_unparseable"
+    PLATFORM_OVERRIDE_INVALID = "platform_override_invalid"
+    PLATFORM_UNMAPPED = "platform_unmapped"
     TRANSPORT_ERROR = "transport_error"
     TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"

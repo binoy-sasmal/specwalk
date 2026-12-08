@@ -182,6 +182,16 @@ _Avoid_: Core team, maintainers (for anyone listed under another heading)
 An account whose GitHub actor type is `Bot`, whose login ends in `[bot]`, or that is on the bot list, `manifests/bots.json` (pre-registration section 4). A case whose question author is a bot is not eligible. The test applies only to the question author; answer authors and choosers are covered by the roster. The list holds the `Bot`-typed actors of development-window discussions, counted only for actions before the cutoff, plus User-type accounts that `docs/usage/about-us.md` at the authoritative corpus commit names as automation (none). The same rule applies in every window (ADR 0021).
 _Avoid_: Automation account (for a User-type account not on the list)
 
+**Platform list**:
+The normalisation target for a case's platform: every subfolder of `lib/modules/platform/` at the authoritative corpus commit, lowercased (pre-registration section 6, ADR 0025). Recorded in `manifests/platforms.json`.
+
+**Platform alias table**:
+The map from each option of the Request Help form's platform dropdown, by alias key (case folded, whitespace collapsed), to one module on the platform list, or to null for platform-unknown. A value not in the table is platform-unknown (ADR 0025).
+_Avoid_: Platform mapping (alone)
+
+**Platform override file**:
+`manifests/platform-overrides.json`: the author's reviewed entries that resolve form options with no derived mapping, to a module or to null. It may only fill gaps, never overrule a derived mapping (ADR 0025).
+
 **Protocol timestamp**:
 A comment the protocol-timestamp workflow posts on issue #1 when a protocol file or manifest changes on main. It records:
 - the commit (the pushed tip);

@@ -216,8 +216,9 @@ def test_earlier_entries_stay_byte_identical(tmp_path):
     assert b"\r\n" not in after
 
 
-def test_stage_a_setup_allows_no_phase_window_or_counts():
-    assert attempts.COMMANDS == {SETUP: Allowed(frozenset(), frozenset(), frozenset())}
+def test_stage_a_commands_allow_no_phase_window_or_counts():
+    nothing = Allowed(frozenset(), frozenset(), frozenset())
+    assert attempts.COMMANDS == {SETUP: nothing, Command.STAGE_A_PLATFORMS: nothing}
 
 
 @pytest.mark.parametrize(

@@ -8,6 +8,7 @@ import uuid
 from specwalk import paths
 from specwalk.attempts import Refused, reason_for
 from specwalk.github import GhTransport, TransportError
+from specwalk.platforms import setup_platforms
 from specwalk.stage_a import setup
 
 
@@ -50,14 +51,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(dest="command")
     stage_a = commands.add_parser("stage-a", help="stage A setup")
-    stage_a.add_subparsers(dest="action", required=True).add_parser(
-        "setup", help="check the corpus commit and record the stage A identities"
-    )
+    actions = stage_a.add_subparsers(dest="action", required=True)
+    actions.add_parser("setup", help="check the corpus commit and record the stage A identities")
+    actions.add_parser("platforms", help="record the platform list and alias table")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 0
     try:
+        if args.action == "platforms":
+            return setup_platforms(GhTransport())
         return setup(GhTransport())
     except Refused as refusal:
         print(f"refused: {refusal.reason.value}", file=sys.stderr)
