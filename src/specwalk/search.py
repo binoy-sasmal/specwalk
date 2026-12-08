@@ -64,7 +64,7 @@ def _count(page: dict) -> int:
 
 
 def _boundary(page: dict) -> None:
-    """Pass (a): any parseable time at or after the cutoff aborts before anything else is read."""
+    """Boundary pass: any parseable time at or after the cutoff aborts before anything is read."""
     for node in page["nodes"]:
         moment = _created(node) if isinstance(node, dict) else None
         if moment is not None and moment >= CUTOFF:  # keep nothing of this node
@@ -79,17 +79,18 @@ def _ceilings(span: Span) -> tuple[int, int]:
 
 
 def _checked(page: dict, times: dict[str, datetime]) -> list[tuple[str, str]]:
-    """Pass (c): each Discussion's (ID, createdAt), after pass (a) found no boundary node.
+    """Node pass: each Discussion's (ID, createdAt), after the boundary pass found nothing.
 
     `times` holds every ID checked in the run, so one ID with two instants is caught anywhere.
     Raised errors carry fixed values only, and never chain a node's value.
     """
     checked = []
     for node in page["nodes"]:
-        if not node:  # null, or a result type other than Discussion: completeness catches it
+        if node is None or node == {}:  # another result type: completeness catches it
             continue
-        moment = _created(node) if isinstance(node, dict) else None
-        node_id = node.get("id") if isinstance(node, dict) else None
+        if not isinstance(node, dict):
+            raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
+        moment, node_id = _created(node), node.get("id")
         if moment is None or not isinstance(node_id, str):
             raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
         # Next-format IDs carry their type prefix; legacy base64 IDs have no "_" (ADR 0015).
@@ -111,7 +112,8 @@ def _page_through(
 ) -> tuple[dict[str, str], int]:
     """Every unique Discussion on every page (ID -> createdAt) and the duplicates seen.
 
-    The first page arrives already checked; each later page gets passes (a), (b), (c) in order.
+    The first page arrives already checked; each later page gets the boundary, count and node
+    passes, in that order.
     """
     seen: dict[str, str] = {}
     duplicates, cursors, page = 0, set(), first

@@ -17,7 +17,7 @@ Binoy decided on 2026-12-08 (ticket #50). This amends ADR 0027 and extends the A
 - **Three ordered passes on every returned page:** the first page, a capped page that will be discarded, and every later page.
   - **Boundary.** Every node whose `createdAt` parses is checked against the cutoff. At or after it, the run aborts with `search_boundary_violation`. Only the time is read, so a missing or legacy ID, a malformed node or a changed count elsewhere on the page can't hide the boundary evidence. Nothing from the page has been stored yet.
   - **Count.** `discussionCount` must be an exact non-negative `int`. A `bool`, a negative number, a float, a string or a missing count aborts with a new reason, `search_response_invalid`. A later page's count is then compared with the first page's, as before (`pager_invalid` / `count_changed`).
-  - **Nodes.** A null or empty node is skipped, as before. A malformed node (a non-dict, a missing or non-string `id`, a missing, naive or unparseable `createdAt`) now aborts with `search_response_invalid`. Before this ADR it raised a fixed-message `ValueError`, which the attempt log recorded as `unexpected_error`. An ID without the `D_` prefix is still refused with `legacy_node_id`.
+  - **Nodes.** A null node or an empty object `{}` is skipped, as before. A malformed node (any other non-dict, such as `0`, `""` or `[]`; a missing or non-string `id`; a missing, naive or unparseable `createdAt`) now aborts with `search_response_invalid`. Before this ADR it raised a fixed-message `ValueError`, which the attempt log recorded as `unexpected_error`. An ID without the `D_` prefix is still refused with `legacy_node_id`.
 - **Before the cap branch.** All three passes run on a slice's first page before the split decision. A capped page that holds a boundary node therefore makes exactly one request and aborts with `search_boundary_violation`. A capped one-day slice with such a node aborts the same way, not with `search_cap_reached`.
 - **Split reconciliation.** When a slice splits, the sum of its children's reported counts must equal its own reported count. The check runs once the last child's first page has arrived, before that child's own cap branch, and it holds at every level of nesting. A mismatch aborts with a new reason, `search_split_mismatch`.
 - **ID conflicts.** A new reason, `search_id_conflict`, takes a detail from a closed set:
@@ -35,5 +35,10 @@ Binoy decided on 2026-12-08 (ticket #50). This amends ADR 0027 and extends the A
 
   If either is false, every split aborts with `search_split_mismatch`. That failure is safe, and the first live run shows which assumption holds.
 - **IDs held in memory.** For the whole call, the run-wide time map holds every checked ID: kept ones, dropped `out_of_window` ones and those on capped pages. They are used for the conflict check only and are never written to a record, message or file. ADR 0027's rule now covers this map too: error handling never records frame locals.
-- **Malformed-node outcome.** A malformed node is now recorded as `search_response_invalid` rather than `unexpected_error`.
+- **Changed outcomes.**
+  - A malformed node is now recorded as `search_response_invalid` rather than `unexpected_error`.
+  - A capped page with a legacy ID used to split. It is now refused with `legacy_node_id`, because the node pass runs before the split.
+  - Conflicts compare parsed instants, not raw strings: `2025-12-02T00:00:00Z` and `2025-12-02T01:00:00+01:00` are the same time.
+- **Naive times.** A naive `createdAt` is malformed, even one that would read as past the cutoff: it aborts with `search_response_invalid`, not `search_boundary_violation`. Either way the run stops before anything is stored.
+- **Reason precedence.** Reconciliation runs when the last child's first page arrives, so an earlier child can abort first with `search_cap_reached` or `search_incomplete`. The run aborts either way.
 - **Cost.** One more pass over each page's nodes, which is negligible next to the requests.

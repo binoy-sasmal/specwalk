@@ -402,6 +402,9 @@ def test_results_outside_their_slice_are_dropped_and_only_counted(capsys, caplog
         {"id": "D_kwDO000001", "createdAt": "SENTINEL_43"},
         {"id": "D_kwDO000001", "createdAt": None},
         "SENTINEL_43",
+        0,
+        "",
+        [],
     ],
     ids=[
         "no-created",
@@ -411,6 +414,9 @@ def test_results_outside_their_slice_are_dropped_and_only_counted(capsys, caplog
         "unparseable",
         "null-created",
         "not-a-dict",
+        "zero",
+        "empty-string",
+        "empty-list",
     ],
 )
 def test_a_malformed_node_aborts_as_an_invalid_response(bad):
@@ -588,4 +594,73 @@ def test_a_kept_id_in_two_leaves_aborts(monkeypatch):
     assert (info.value.reason, info.value.detail) == (
         Reason.SEARCH_ID_CONFLICT,
         Detail.LEAF_OVERLAP,
+    )
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        search_page(
+            1000,
+            [{"id": None, "createdAt": "2025-12-02T00:00:00Z"}, node(1, "2026-06-01T00:00:00Z")],
+        ),
+        search_page(True, [node(1, "2026-06-01T00:00:00Z")]),
+    ],
+    ids=["malformed-node-first", "invalid-count"],
+)
+def test_a_bad_node_or_count_does_not_hide_a_boundary_node(first):
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(first), DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+
+
+def counts(by_query: dict[str, int]) -> FakeGitHub:
+    """Serves an empty page whose count is looked up by the query's slice, 0 otherwise."""
+
+    def respond(request):
+        return search_page(by_query.get(request.variables["query"], 0), [])
+
+    return FakeGitHub(respond)
+
+
+def test_a_mismatch_one_level_down_aborts():
+    first_week = (at(2025, 12, 1), at(2025, 12, 8))
+    gh = counts({search_query(DECEMBER): 1000, search_query(first_week): 1000})
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert info.value.reason == Reason.SEARCH_SPLIT_MISMATCH
+    assert len(gh.requests) == 1 + 1 + 7  # month, its first week, that week's days
+
+
+def test_a_capped_last_day_reports_the_mismatch_before_the_cap():
+    week = (at(2025, 12, 1), at(2025, 12, 8))
+    gh = counts({search_query(week): 1500, search_query((at(2025, 12, 7), week[1])): 1000})
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, week)
+
+    assert info.value.reason == Reason.SEARCH_SPLIT_MISMATCH
+
+
+def test_a_capped_page_and_its_child_disagreeing_on_a_time_aborts():
+    first_week = (at(2025, 12, 1), at(2025, 12, 8))
+    pages = {
+        search_query(DECEMBER): search_page(1000, [node(1, "2025-12-02T00:00:00Z")]),
+        search_query(first_week): search_page(1, [node(1, "2025-12-03T00:00:00Z")]),
+    }
+
+    def respond(request):
+        return pages.get(request.variables["query"]) or search_page(0, [])
+
+    gh = FakeGitHub(respond)
+
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+
+    assert (info.value.reason, info.value.detail) == (
+        Reason.SEARCH_ID_CONFLICT,
+        Detail.TIME_CONFLICT,
     )
