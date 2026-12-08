@@ -26,7 +26,12 @@ def _error_lines(error: BaseException) -> list[str]:
         lines.append(f"exception {kind.__module__}.{kind.__qualname__}")
         if isinstance(current, TransportError):
             errors = ",".join(current.graphql_errors)
-            lines.append(f"  category={current.category} graphql_errors={errors}")
+            status = "null" if current.exit_status is None else current.exit_status
+            kind = current.failure_kind or "null"
+            lines.append(
+                f"  category={current.category} graphql_errors={errors}"
+                f" exit_status={status} failure_kind={kind}"
+            )
         lines += [
             f"  frame {frame.f_globals.get('__name__')}:{frame.f_code.co_name}:{line}"
             for frame, line in traceback.walk_tb(current.__traceback__)

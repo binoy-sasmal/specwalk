@@ -33,31 +33,44 @@ _sleep = time.sleep  # looked up at call time so tests can replace it
 
 
 class TransportError(Exception):
-    """A failed GitHub call. Carries only fixed values: exit status, category, error types."""
+    """A failed GitHub call. Carries only fixed values: exit status, failure kind, category and
+    error types. exit_status and failure_kind are None when gh never ran or never exited."""
 
     def __init__(
         self,
-        returncode: int | None,
+        exit_status: int | None,
         message: str = "gh call failed",
         category: str = "other",
         graphql_errors: tuple[str, ...] = (),
+        failure_kind: str | None = None,
     ):
         # Closed sets, checked with fixed messages: these values reach the error record.
         if category not in _CATEGORIES:
             raise ValueError("unknown transport failure category")
         if any(kind not in _GRAPHQL_ERROR_TYPES | _GRAPHQL_ERROR_CODES for kind in graphql_errors):
             raise ValueError("unknown GraphQL error type")
-        super().__init__(f"{message}: {category} (exit status {returncode})")
-        self.returncode = returncode
+        if failure_kind is not None and failure_kind not in _FAILURE_KINDS:
+            raise ValueError("unknown transport failure kind")
+        if exit_status is not None and type(exit_status) is not int:
+            raise ValueError("exit status must be an integer")
+        super().__init__(f"{message}: {category} (exit status {exit_status})")
+        self.exit_status = exit_status
         self.category = category
         self.graphql_errors = graphql_errors
+        self.failure_kind = failure_kind
 
 
 class TransportTimeout(TransportError):
     def __init__(self):
-        super().__init__(None, f"gh call timed out after {GH_TIMEOUT_SECONDS}s", "timeout")
+        message = f"gh call timed out after {GH_TIMEOUT_SECONDS}s"
+        super().__init__(None, message, "timeout", failure_kind="timeout")
 
 
+# What went wrong with gh's result (ADR 0033): it failed, its output didn't decode or parse,
+# or GitHub reported GraphQL errors on exit 0.
+_FAILURE_KINDS = frozenset(
+    {"nonzero_exit", "invalid_json", "invalid_utf8", "graphql_errors", "timeout"}
+)
 _CATEGORIES = frozenset(
     {"auth", "rate_limit", "network", "not_found", "timeout", "server_error", "other"}
 )
@@ -149,10 +162,12 @@ def _category(
     return "other"
 
 
-def _failure(returncode: int, stdout: bytes, stderr: bytes) -> TransportError:
+def _failure(returncode: int, kind: str, stdout: bytes, stderr: bytes) -> TransportError:
     graphql_errors = _graphql_error_types(stdout)
     category = _category(returncode, stdout, stderr, graphql_errors)
-    return TransportError(returncode, category=category, graphql_errors=graphql_errors)
+    return TransportError(
+        returncode, category=category, graphql_errors=graphql_errors, failure_kind=kind
+    )
 
 
 def _run_gh(args: list[str], stdin: bytes | None) -> subprocess.CompletedProcess:
@@ -161,10 +176,16 @@ def _run_gh(args: list[str], stdin: bytes | None) -> subprocess.CompletedProcess
     )
 
 
+class _GraphQLErrors(ValueError):
+    """A GraphQL body that reports errors, even an empty list or alongside a partial result."""
+
+
 def _parse_graphql(text: str) -> Any:
     data = json.loads(text)
-    if not isinstance(data, dict) or "errors" in data:  # GraphQL errors or a partial result
-        raise ValueError("GraphQL response reported errors")
+    if not isinstance(data, dict):
+        raise ValueError("not a GraphQL response")
+    if "errors" in data:
+        raise _GraphQLErrors("GraphQL response reported errors")
     return data
 
 
@@ -278,12 +299,18 @@ class GhTransport:
         result = self._run(args, stdin)
         if isinstance(result, TransportError):
             return None, result
+        kind = "nonzero_exit"
         if result.returncode == 0:
             try:
                 return parse(result.stdout.decode("utf-8")), None
-            except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
-                pass
-        return None, _failure(result.returncode, result.stdout or b"", result.stderr or b"")
+            except UnicodeDecodeError:
+                kind = "invalid_utf8"
+            except _GraphQLErrors:
+                kind = "graphql_errors"
+            except ValueError:  # JSONDecodeError, or output not in the expected shape
+                kind = "invalid_json"
+        stdout, stderr = result.stdout or b"", result.stderr or b""
+        return None, _failure(result.returncode, kind, stdout, stderr)
 
     def _run(
         self, args: list[str], stdin: bytes | None

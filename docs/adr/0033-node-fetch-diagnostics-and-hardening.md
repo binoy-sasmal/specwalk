@@ -22,6 +22,16 @@ Binoy decided on 2026-12-08 (ticket #66). This amends ADR 0019, ADR 0027 and ADR
   - A GraphQL error that carries no `type` contributes its `extensions.code`, if that code is on the list `undefinedField`, `argumentLiteralsIncompatible`, `MAX_NODE_LIMIT_EXCEEDED`. Any other code, or none, gives `unknown`.
   - An error that has a `type` is read as before: the type decides, and an unknown type is `unknown` whatever its code.
   - Codes go into the same `graphql_errors` tuple, so the error record shows them with no change. `TransportError` rejects any value outside the two lists.
+- **Exit status and failure kind (amends ADR 0019).** `TransportError` and the error record also carry two fixed values:
+  - `exit_status`: gh's integer exit code, or null when gh never ran or never exited (a timeout).
+  - `failure_kind`, from the closed set:
+    - `nonzero_exit`: gh exited nonzero.
+    - `invalid_utf8`: exit 0, but the output isn't UTF-8.
+    - `invalid_json`: exit 0, but the output doesn't parse into the expected shape. This includes JSON that isn't an object, and `gh --version` output that can't be read.
+    - `graphql_errors`: exit 0, and the body has an `errors` key, even an empty list or one beside partial data.
+    - `timeout`.
+  - When gh can't be run at all, `failure_kind` is null.
+  - The record line reads `category=… graphql_errors=… exit_status=… failure_kind=…`, with `null` for a missing value. So a repeat `category=other` with no error types now shows which of these happened.
 - **Lighter node query (amends ADR 0028).**
   - The discussion query asks for `comments(first: 50)`, and for `replies(first: 20)` on each comment.
   - The follow-up replies query still pages 100 at a time.

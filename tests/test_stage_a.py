@@ -574,7 +574,12 @@ def test_cli_reports_an_aborted_run_by_its_code_and_keeps_the_traceback_out_of_t
 
 def test_cli_error_record_keeps_a_transport_failure_category(monkeypatch, capsys, tmp_path):
     def fail(*args):
-        raise TransportError(1, category="rate_limit", graphql_errors=("RATE_LIMITED", "unknown"))
+        raise TransportError(
+            1,
+            category="rate_limit",
+            graphql_errors=("RATE_LIMITED", "unknown"),
+            failure_kind="nonzero_exit",
+        )
 
     monkeypatch.setattr(cli, "setup", fail)
     monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path)
@@ -584,8 +589,22 @@ def test_cli_error_record_keeps_a_transport_failure_category(monkeypatch, capsys
     (record,) = tmp_path.iterdir()
     assert record.read_text(encoding="utf-8").splitlines()[:2] == [
         "exception specwalk.github.TransportError",
-        "  category=rate_limit graphql_errors=RATE_LIMITED,unknown",
+        "  category=rate_limit graphql_errors=RATE_LIMITED,unknown"
+        " exit_status=1 failure_kind=nonzero_exit",
     ]
+
+
+def test_cli_error_record_shows_null_for_a_missing_exit_status_and_kind(monkeypatch, tmp_path):
+    def fail(*args):
+        raise TransportError(None)
+
+    monkeypatch.setattr(cli, "setup", fail)
+    monkeypatch.setattr(paths, "ERRORS_DIR", tmp_path)
+    cli.main(["stage-a", "setup"])
+    (record,) = tmp_path.iterdir()
+    assert record.read_text(encoding="utf-8").splitlines()[1] == (
+        "  category=other graphql_errors= exit_status=null failure_kind=null"
+    )
 
 
 def test_cli_prints_a_fixed_line_when_the_error_record_cannot_be_written(

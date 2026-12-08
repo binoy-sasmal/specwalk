@@ -170,17 +170,37 @@ def test_version_reads_gh_version_line():
 
 
 @pytest.mark.parametrize(
-    ("returncode", "stdout"),
+    ("returncode", "stdout", "kind"),
     [
-        (1, f'{{"errors": [{{"message": "{SENTINEL}"}}]}}'.encode()),
-        (0, f"not json {SENTINEL}".encode()),
-        (0, SENTINEL.encode() + b"\xff\xfe"),
-        (0, f'{{"data": null, "errors": [{{"message": "{SENTINEL}"}}]}}'.encode()),
-        (0, f'{{"data": {{"x": 1}}, "errors": [{{"message": "{SENTINEL}"}}]}}'.encode()),
+        (1, f'{{"errors": [{{"message": "{SENTINEL}"}}]}}'.encode(), "nonzero_exit"),
+        (0, f"not json {SENTINEL}".encode(), "invalid_json"),
+        (0, SENTINEL.encode() + b"\xff\xfe", "invalid_utf8"),
+        (
+            0,
+            f'{{"data": null, "errors": [{{"message": "{SENTINEL}"}}]}}'.encode(),
+            "graphql_errors",
+        ),
+        (
+            0,
+            f'{{"data": {{"x": 1}}, "errors": [{{"message": "{SENTINEL}"}}]}}'.encode(),
+            "graphql_errors",
+        ),
+        (0, f'{{"data": null, "errors": []}} {SENTINEL}'.encode(), "invalid_json"),
+        (0, f'["{SENTINEL}"]'.encode(), "invalid_json"),  # JSON, but not a GraphQL response
     ],
-    ids=["nonzero-exit", "invalid-json", "invalid-utf8", "graphql-errors", "partial-result"],
+    ids=[
+        "nonzero-exit",
+        "invalid-json",
+        "invalid-utf8",
+        "graphql-errors",
+        "partial-result",
+        "trailing-text",
+        "not-an-object",
+    ],
 )
-def test_failure_carries_only_status_and_fixed_message(caplog, capsys, returncode, stdout):
+def test_failure_carries_only_exit_status_kind_and_fixed_message(
+    caplog, capsys, returncode, stdout, kind
+):
     runner = StubRunner(returncode, stdout, f"gh: {SENTINEL}".encode())
     gh = GhTransport(runner=runner)
 
@@ -188,8 +208,19 @@ def test_failure_carries_only_status_and_fixed_message(caplog, capsys, returncod
         with pytest.raises(TransportError) as info:
             gh.graphql("{ x }", {})
 
-    assert info.value.returncode == returncode
+    assert (info.value.exit_status, info.value.failure_kind) == (returncode, kind)
     assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys)
+
+
+def test_an_empty_errors_list_on_exit_0_is_a_graphql_errors_failure():
+    runner = StubRunner(0, b'{"data": null, "errors": []}', b"")
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert (info.value.exit_status, info.value.failure_kind, info.value.graphql_errors) == (
+        0,
+        "graphql_errors",
+        (),
+    )
 
 
 @pytest.mark.parametrize(
@@ -316,17 +347,25 @@ def test_failure_is_classified_into_a_fixed_category(
 
 
 @pytest.mark.parametrize(
-    ("raised", "category"),
+    ("raised", "category", "kind"),
     [
-        (subprocess.TimeoutExpired(["gh"], 120, SENTINEL.encode(), SENTINEL.encode()), "timeout"),
-        (FileNotFoundError(2, "not found", "gh"), "other"),
+        (
+            subprocess.TimeoutExpired(["gh"], 120, SENTINEL.encode(), SENTINEL.encode()),
+            "timeout",
+            "timeout",
+        ),
+        (FileNotFoundError(2, "not found", "gh"), "other", None),  # gh never ran: no kind
     ],
     ids=["timeout", "gh-missing"],
 )
-def test_runner_failures_have_a_fixed_category(raised, category):
+def test_runner_failures_have_a_fixed_category(raised, category, kind):
     with pytest.raises(TransportError) as info:
         GhTransport(runner=StubRunner(raises=raised)).rest_get("repos/o/r")
-    assert info.value.category == category
+    assert (info.value.category, info.value.exit_status, info.value.failure_kind) == (
+        category,
+        None,
+        kind,
+    )
 
 
 @pytest.mark.parametrize("stdout", [b"not json", b"\xff\xfe"], ids=["invalid-json", "invalid-utf8"])
@@ -379,12 +418,18 @@ def test_graphql_error_types_decide_the_category_only_when_stderr_did_not(types,
 
 @pytest.mark.parametrize(
     "fields",
-    [{"category": SENTINEL}, {"graphql_errors": (SENTINEL,)}],
-    ids=["category", "graphql-errors"],
+    [
+        {"category": SENTINEL},
+        {"graphql_errors": (SENTINEL,)},
+        {"failure_kind": SENTINEL},
+        {"exit_status": SENTINEL},
+        {"exit_status": True},
+    ],
+    ids=["category", "graphql-errors", "failure-kind", "exit-status", "exit-status-bool"],
 )
 def test_transport_error_accepts_only_its_closed_sets(fields):
     with pytest.raises(ValueError) as info:
-        TransportError(1, **fields)
+        TransportError(**({"exit_status": 1} | fields))
     assert_no_sentinel(SENTINEL, exc=info.value)
 
 
