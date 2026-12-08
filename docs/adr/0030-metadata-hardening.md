@@ -30,6 +30,11 @@ Binoy decided on 2026-12-08 (ticket #51). This amends ADR 0028.
   abort with a new reason, `metadata_id_conflict`. Identical repeats are still kept once. The check
   is per connection, not run-wide: an answer and its comment share an ID but have different key
   sets.
+- **The discussion across comment pages.** Every comments page returns the discussion again. Its
+  kept fields on each later page (author, times, lock state, category, answer and chooser) must
+  equal page 1's, or the run aborts with `metadata_id_conflict`. Ticket #51 left a per-page
+  category check out of scope; it comes with this comparison at no extra request. The owner asked
+  for this check after review.
 - **One bot, two logins.** One `databaseId` seen with two different logins also aborts with
   `metadata_id_conflict`, whatever the order. Before, the last login was kept.
 - **Required keys.** Every key the query selects is required at each level; an explicit `null` is a
@@ -69,11 +74,13 @@ Binoy decided on 2026-12-08 (ticket #51). This amends ADR 0028.
 ## Consequences
 
 - **Not in scope.** As ticket #51 states:
-  - repository and category identity is not rechecked on every node page;
+  - repository identity is not rechecked on any node page, and category identity only on the
+    discussion's own comment pages (see above), not on reply pages;
   - the manifest pair is not checked against a completed outcome before commit;
   - publication is not serialised.
-- **Discussion fields across pages.** The discussion node returns on every comments page. Only the
-  first page's fields are kept; later pages' fields are not compared with it.
+- **Off-category discussions are projected first.** A discussion is reduced to its kept fields
+  before its category is compared, so an off-category discussion with a missing key aborts rather
+  than being dropped. It is still dropped before any paging.
 - **Format, not identity.** The pinned IDs are checked for format only. The live check stays in
   stage A (`fetch_repository_and_category`).
 - **Stricter shape.** A response that leaves out a selected key now aborts rather than reading as

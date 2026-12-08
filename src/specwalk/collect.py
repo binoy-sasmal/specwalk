@@ -108,6 +108,20 @@ def _authored(value: object, keys: tuple[str, ...]) -> dict:
     return kept | {"author": _actor(kept["author"])}
 
 
+def _discussion(node: dict) -> dict:
+    """A discussion's own fields, without its comments. A category without a string ID is
+    malformed, not a genuine category mismatch."""
+    kept = _authored(node, _DISCUSSION_KEYS)
+    category, answer = kept["category"], kept["answer"]
+    if not (isinstance(category, dict) and isinstance(category.get("id"), str)):
+        raise Aborted(Reason.METADATA_NODE_INVALID)
+    return kept | {
+        "category": {"id": category["id"]},
+        "answer": None if answer is None else _authored(answer, _POST_KEYS),
+        "answerChosenBy": _actor(kept["answerChosenBy"]),
+    }
+
+
 def _comment(node: dict) -> dict:
     return _authored(node, _COMMENT_KEYS) | {"replies": node.get("replies")}  # paged next
 
@@ -191,23 +205,17 @@ def fetch_discussion(gh: GitHub, discussion_id: str, span: Span, category_id: st
         return _requested(gh.graphql(_REPLIES_QUERY, variables), comment_id).get("replies")
 
     first = discussion_page(None)
-    category = first.get("category")
-    if not (isinstance(category, dict) and isinstance(category.get("id"), str)):
-        raise Aborted(Reason.METADATA_NODE_INVALID)  # not a genuine category mismatch
-    if category["id"] != category_id:
+    kept = _discussion(first)
+    if kept["category"]["id"] != category_id:
         return None
-    # shortcut: later comment pages return the discussion again; only page 1's fields are kept and
-    # the rest are not compared with them. Compare them if a live run ever shows drift (ADR 0030).
-    kept = _authored(first, _DISCUSSION_KEYS)
-    answer = kept["answer"]
-    kept |= {
-        "category": {"id": category["id"]},
-        "answer": None if answer is None else _authored(answer, _POST_KEYS),
-        "answerChosenBy": _actor(kept["answerChosenBy"]),
-    }
-    comments = _page_through(
-        first.get("comments"), lambda c: discussion_page(c).get("comments"), _comment
-    )
+
+    def later_comments(after: str) -> object:
+        page = discussion_page(after)
+        if _discussion(page) != kept:  # the discussion comes back on every comments page
+            raise Aborted(Reason.METADATA_ID_CONFLICT)
+        return page.get("comments")
+
+    comments = _page_through(first.get("comments"), later_comments, _comment)
     for comment in comments:
         comment["replies"] = _page_through(
             comment["replies"], lambda c, i=comment["id"]: replies_page(i, c), _reply

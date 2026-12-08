@@ -347,6 +347,24 @@ def test_two_records_for_one_id_that_disagree_abort(gh):
 
 
 @pytest.mark.parametrize(
+    "change",
+    [{"author": user("other", 3)}, {"lastEditedAt": BEFORE}, {"locked": True}],
+    ids=["author", "edited", "locked"],
+)
+def test_a_discussion_that_changes_between_comment_pages_aborts(change):
+    comments = pages((2, [with_replies(A)]), (2, [with_replies(B)]))
+
+    def respond(request):
+        after = request.variables["after"]
+        node = discussion() | (change if after else {})  # page two returns it changed
+        return {"data": {"node": node | {"comments": comments(after)}}}
+
+    with pytest.raises(Aborted) as info:
+        fetch(FakeGitHub(respond))
+    assert info.value.reason == Reason.METADATA_ID_CONFLICT
+
+
+@pytest.mark.parametrize(
     "gh",
     [repeated_comment(A), repeated_reply(reply(1, BEFORE, user("a", 1)))],
     ids=["comment", "reply"],
