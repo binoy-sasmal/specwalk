@@ -651,9 +651,17 @@ def test_a_hit_listed_at_another_instant_aborts():
     assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
 
 
-def test_a_hit_listed_at_the_same_instant_in_another_offset_passes():
+@pytest.mark.parametrize("listed_at", ["2026-01-05T00:00:00+00:00", "2026-01-05T01:00:00+01:00"])
+def test_a_hit_listed_at_the_same_instant_in_another_offset_passes(listed_at):
     gh = search_and_lookup(HITS, {}, [])
-    check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": "2026-01-05T01:00:00+01:00"}, {})
+    check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": listed_at}, {})
+
+
+def test_every_creation_time_comparison_is_on_the_parsed_instant():
+    assert listing.same_instant("2026-01-05T00:00:00Z", "2026-01-05T00:00:00+00:00")
+    assert listing.same_instant("2026-01-05T00:00:00.500Z", "2026-01-05T00:00:00.500000+00:00")
+    assert not listing.same_instant("2026-01-05T00:00:00Z", "2026-01-05T00:00:00.001Z")
+    assert not listing.same_instant("2026-01-05T00:00:00", "2026-01-05T00:00:00")  # naive
 
 
 FRACTIONAL = "2026-01-05T00:00:00.500Z"
