@@ -254,8 +254,11 @@ _Avoid_: Traceback, crash log
 The copy of GitHub's public GraphQL schema in `tests/fixtures/`, fixed by its SHA-256. Tests validate every query Specwalk sends against it, offline. Updating it is a deliberate edit (ADR 0023).
 
 **Metadata-only query**:
-A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, counts, pager fields and similar) and no text field: no title, body, commit message or blob text, and no commit author or committer (a `GitActor`, which carries a name and email). A field that returns the `Actor` interface, such as `Discussion.author` or `answerChosenBy`, is an identity: it may select only `__typename`, `login` and `databaseId`. Every query is metadata only unless the tests exempt it by name, with a reason (ADR 0023, ADR 0028).
+A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, counts, pager fields and similar) and no text field: no title, body, commit message or blob text, and no commit author or committer (a `GitActor`, which carries a name and email). A field that returns the `Actor` interface, such as `Discussion.author` or `answerChosenBy`, is an identity: it may select only `__typename`, `login` and `databaseId`. Every query is metadata only unless the tests exempt it by name, with their normalized text pinned. Collection and setup queries have separate allow-lists, so a pair allowed for setup (such as a category's `name`) fails in a collection query (ADR 0023, ADR 0028, ADR 0036).
 _Avoid_: Safe query
+
+**Query registry**:
+The fixed list of every GraphQL document Specwalk may send, in `specwalk/queries.py`. Each document is collection, setup or exempt. Both the real and the fake transport refuse any other document before anything is sent (ADR 0036).
 
 **Category listing**:
 How phase 1 finds discussions: the pinned category's discussions, read oldest first in pages of 10 with their IDs and creation times only, with windows applied client-side. Search is kept only as an independent completeness check on it, also in pages of 10. A discovery request (listing page, boundary probe, search page) is retried only after a server error or timeout whose response carried no data, so no data is received twice (ADR 0035). A listing or search page that crosses the window's end has received at most 10 IDs and creation times and one cursor; the run aborts and records only `crossed`, their number, as an incident (ADR 0034).
