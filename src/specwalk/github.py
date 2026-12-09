@@ -71,17 +71,19 @@ class TransportError(Exception):
 
 
 class TransportTimeout(TransportError):
-    def __init__(self, stdout: bytes | None = None):
-        """`stdout`: what gh wrote before it was stopped; only its kind is kept."""
+    def __init__(self, stdout: object = None):
+        """`stdout`: what gh wrote before it was stopped; only its kind is kept. Anything but
+        None or bytes is an unknown shape, never taken as free of data."""
         message = f"gh call timed out after {GH_TIMEOUT_SECONDS}s"
-        output = stdout or b""
+        output = b"" if stdout is None else stdout if isinstance(stdout, bytes) else b"\xff"
+        parsed, body = _body(output)
         super().__init__(
             None,
             message,
             "timeout",
             failure_kind="timeout",
-            stdout_kind=_stdout_kind(output),
-            no_data=_no_data(output),
+            stdout_kind=_stdout_kind(output, parsed, body),
+            no_data=_no_data(output, parsed, body),
         )
 
 
@@ -150,45 +152,45 @@ def _graphql_error_kind(error: object) -> str:
     return kind if isinstance(kind, str) and kind in allowed else "unknown"
 
 
-def _graphql_error_types(stdout: bytes) -> tuple[str, ...]:
-    """GitHub's error types or codes from a GraphQL body: allow-listed, anything else "unknown"."""
+def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len({key for key, _ in pairs}) != len(pairs):  # a later key would hide an earlier one
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def _body(stdout: bytes) -> tuple[bool, object]:
+    """(parsed, value): whether stdout is strict UTF-8 JSON with no duplicate keys, and its value.
+    Parsed once per failure; anything else counts as not JSON (fail closed)."""
     try:
-        body = json.loads(stdout)
-    except (ValueError, RecursionError):
-        return ()
+        return True, json.loads(stdout.decode("utf-8"), object_pairs_hook=_unique_pairs)
+    except (ValueError, RecursionError):  # UnicodeDecodeError and a BOM are ValueErrors too
+        return False, None
+
+
+def _graphql_error_types(body: object) -> tuple[str, ...]:
+    """GitHub's error types or codes from a GraphQL body: allow-listed, anything else "unknown"."""
     errors = body.get("errors") if isinstance(body, dict) else None
     if not isinstance(errors, list):
         return ()
     return tuple(sorted({_graphql_error_kind(e) for e in errors}))
 
 
-def _body(stdout: bytes) -> tuple[bool, object]:
-    """(parsed, value): whether stdout is JSON, and what it holds."""
-    try:
-        return True, json.loads(stdout)
-    except (ValueError, RecursionError):  # undecodable bytes are a ValueError too
-        return False, None
-
-
-def _stdout_kind(stdout: bytes) -> str:
+def _stdout_kind(stdout: bytes, parsed: bool, body: object) -> str:
     if not stdout.strip():
         return "empty"
-    parsed, body = _body(stdout)
     if not parsed:
         return "other"
     return "json" if isinstance(body, dict) and "errors" in body else "json_without_errors"
 
 
-def _no_data(stdout: bytes) -> bool:
+def _no_data(stdout: bytes, parsed: bool, body: object) -> bool:
     """Provably no data: stdout empty, or a JSON object whose `data` is null or missing."""
     if not stdout.strip():
         return True
-    parsed, body = _body(stdout)
     return parsed and isinstance(body, dict) and body.get("data") is None
 
 
-def _says_generic_error(stdout: bytes) -> bool:
-    _, body = _body(stdout)
+def _says_generic_error(body: object) -> bool:
     errors = body.get("errors") if isinstance(body, dict) else None
     return isinstance(errors, list) and any(
         isinstance(e, dict)
@@ -198,47 +200,47 @@ def _says_generic_error(stdout: bytes) -> bool:
     )
 
 
-def _parses(stdout: bytes) -> bool:
-    try:
-        json.loads(stdout)
-    except (ValueError, RecursionError):
-        return False
-    return True
-
-
 def _category(
-    returncode: int, stdout: bytes, stderr: bytes, graphql_errors: tuple[str, ...]
+    returncode: int,
+    stdout: bytes,
+    stderr: bytes,
+    parsed: bool,
+    body: object,
+    graphql_errors: tuple[str, ...],
 ) -> str:
-    # gh exits 0 on success, so only a failed exit's stderr and body describe the failure.
+    # gh exits 0 on success, so only a failed exit's stderr and page describe the failure; a
+    # GraphQL body's errors are read on any exit.
     if returncode == 0:
-        text = body = ""
+        text = page = ""
     else:
         text = stderr.decode("utf-8", errors="replace").lower()
         # A proxy error page isn't JSON; a JSON body's data could quote the gateway words.
-        body = "" if _parses(stdout) else stdout.decode("utf-8", errors="replace").lower()
-    if _HTTP_5XX.search(text) or _GENERIC_ERROR in text or _says_generic_error(stdout):
+        page = "" if parsed else stdout.decode("utf-8", errors="replace").lower()
+    if _HTTP_5XX.search(text):
         return "server_error"
     for name, needles in _STDERR_CATEGORIES:
         if any(needle in text for needle in needles):
             return name
-    if any(needle in body for needle in _GATEWAY_BODIES):
+    if any(needle in page for needle in _GATEWAY_BODIES):
         return "server_error"
     for kind, name in _GRAPHQL_CATEGORIES:
         if kind in graphql_errors:
             return name
+    if _GENERIC_ERROR in text or _says_generic_error(body):  # last: specific categories win
+        return "server_error"
     return "other"
 
 
 def _failure(returncode: int, kind: str, stdout: bytes, stderr: bytes) -> TransportError:
-    graphql_errors = _graphql_error_types(stdout)
-    category = _category(returncode, stdout, stderr, graphql_errors)
+    parsed, body = _body(stdout)
+    graphql_errors = _graphql_error_types(body)
     return TransportError(
         returncode,
-        category=category,
+        category=_category(returncode, stdout, stderr, parsed, body, graphql_errors),
         graphql_errors=graphql_errors,
         failure_kind=kind,
-        stdout_kind=_stdout_kind(stdout),
-        no_data=_no_data(stdout),
+        stdout_kind=_stdout_kind(stdout, parsed, body),
+        no_data=_no_data(stdout, parsed, body),
     )
 
 
@@ -406,7 +408,7 @@ class GhTransport:
             return (self._runner or _run_gh)(args, stdin)
         except subprocess.TimeoutExpired as expired:
             # Returned, not raised here: nothing holding gh's output is chained onto it.
-            return TransportTimeout(expired.stdout if isinstance(expired.stdout, bytes) else None)
+            return TransportTimeout(expired.stdout)
         except OSError:  # gh missing or not executable
             return TransportError(None, "gh could not be run")
 

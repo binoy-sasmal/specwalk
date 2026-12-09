@@ -774,3 +774,55 @@ def test_a_failure_where_gh_never_ran_has_no_stdout_kind():
     with pytest.raises(TransportError) as info:
         GhTransport(runner=StubRunner(raises=FileNotFoundError(2, "x", "gh"))).graphql("{ x }", {})
     assert info.value.stdout_kind is None
+
+
+# --- #77 review: fail closed on odd bodies; specific categories beat the generic error
+
+DUPLICATE_DATA = b'{"data": {"x": 1}, "data": null}'
+
+
+def test_a_body_with_a_duplicate_key_is_never_taken_as_free_of_data(sleeps):
+    runner = SequenceRunner((1, DUPLICATE_DATA, b"gh: HTTP 502: Bad Gateway"), OK)
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+    assert (runner.calls, info.value.stdout_kind) == (1, "other")
+
+
+@pytest.mark.parametrize(
+    "output", ['{"data": {"x": 1', object()], ids=["text-output", "unknown-shape"]
+)
+def test_a_timeout_whose_output_is_not_bytes_is_not_retried(sleeps, output):
+    runner = SequenceRunner(subprocess.TimeoutExpired(["gh"], 120, output=output), OK)
+    with pytest.raises(TransportTimeout) as info:
+        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+    assert (runner.calls, info.value.stdout_kind) == (1, "other")
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "category"),
+    [
+        (
+            body(data=None, errors=[{"type": "RATE_LIMITED"}, {"message": GENERIC}]),
+            b"",
+            "rate_limit",
+        ),
+        (b"", b"gh: HTTP 403 " + GENERIC.encode(), "auth"),
+        (body(data=None, errors=[{"type": "NOT_FOUND"}, {"message": GENERIC}]), b"", "not_found"),
+    ],
+    ids=["rate-limit", "auth", "not-found"],
+)
+def test_a_specific_category_beats_the_generic_error(sleeps, stdout, stderr, category):
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=StubRunner(1, stdout, stderr)).graphql("{ x }", {})
+    assert info.value.category == category
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [json.dumps({"data": None}).encode("utf-16"), b"\xef\xbb\xbf" + body(data=None)],
+    ids=["utf-16", "utf-8-bom"],
+)
+def test_json_that_is_not_plain_utf_8_is_other(stdout):
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=StubRunner(1, stdout, b"gh: failed")).graphql("{ x }", {})
+    assert (info.value.stdout_kind, info.value.no_data) == ("other", False)

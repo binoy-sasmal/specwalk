@@ -173,7 +173,7 @@ def find_discussions(
             raise Aborted(Reason.SEARCH_WORK_LIMIT)
         requests += 1
         variables = {"query": query, "first": PAGE, "after": after}
-        # Boundary-sensitive: a single attempt, so no retry receives a page twice (ADR 0034).
+        # Boundary-sensitive: retried only after a failure that carried no data (ADR 0035).
         response = gh.graphql(_SEARCH_QUERY, variables, single_attempt=True)
         try:
             connection = response["data"]["search"]

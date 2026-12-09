@@ -379,7 +379,7 @@ def test_the_guard_trips_when_paging_ignores_the_margin(monkeypatch):
 def test_the_guard_trips_on_a_retryable_boundary_request():
     gh = _planted_fake()
     gh.graphql(listing._LISTING_QUERY, {"categoryId": PINNED, "first": 10, "after": None})
-    assert listing_violations(gh) == ["a boundary-sensitive request may be retried"]
+    assert listing_violations(gh) == ["a boundary-sensitive request is not marked single_attempt"]
 
 
 @pytest.mark.plants_guard_violation
