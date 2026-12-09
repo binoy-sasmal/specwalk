@@ -1,6 +1,9 @@
-"""Every GraphQL query Specwalk sends, checked offline against a pinned GitHub schema (ADR-0023)."""
+"""Every GraphQL query Specwalk sends, checked offline against a pinned GitHub schema.
 
-import ast
+ADR 0023, amended by ADR 0036: per-class allow-lists, pinned exempt documents and a registry
+the transports enforce at call time.
+"""
+
 import hashlib
 import importlib
 from pathlib import Path
@@ -10,17 +13,21 @@ from graphql import (
     FieldNode,
     GraphQLField,
     GraphQLSchema,
+    OperationDefinitionNode,
+    OperationType,
     TypeInfo,
     TypeInfoVisitor,
     Visitor,
     build_schema,
     get_named_type,
     parse,
+    print_ast,
     validate,
     visit,
 )
 
 import specwalk
+from specwalk import queries
 
 SCHEMA = Path(__file__).parent / "fixtures" / "github-schema.docs.graphql"
 # Source and licence: tests/fixtures/NOTICE.md
@@ -48,20 +55,6 @@ def _queries(root: Path, package: str) -> dict[str, str]:
             if name.endswith("_QUERY") and isinstance(value, str):
                 found[f"{_module_key(path, root)}.{name}"] = value
     return found
-
-
-def _uncollected_calls(source: str, module_key: str, collected: dict[str, str]) -> list[int]:
-    """Lines of `graphql(...)` calls whose first argument is not a collected query of the module."""
-    lines = []
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Call):
-            continue
-        if "graphql" not in (getattr(node.func, "attr", None), getattr(node.func, "id", None)):
-            continue
-        first = node.args[0] if node.args else None
-        if not (isinstance(first, ast.Name) and f"{module_key}.{first.id}" in collected):
-            lines.append(node.lineno)
-    return lines
 
 
 QUERIES = _queries(SRC, "specwalk")
@@ -93,8 +86,24 @@ def _selected(schema: GraphQLSchema, query: str) -> list[tuple[str, str, GraphQL
     return found
 
 
-def _unlisted(schema: GraphQLSchema, query: str) -> list[tuple[str, str]]:
-    return [(p, f) for p, f, _ in _selected(schema, query) if (p, f) not in ALLOWED]
+def _unlisted(
+    schema: GraphQLSchema, query: str, allowed: frozenset[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    return [(p, f) for p, f, _ in _selected(schema, query) if (p, f) not in allowed]
+
+
+def _normalised(query: str) -> str:
+    """The document as graphql-core prints it: whitespace and layout no longer matter."""
+    return print_ast(parse(query))
+
+
+def _operations(query: str) -> list[OperationType]:
+    return [d.operation for d in parse(query).definitions if isinstance(d, OperationDefinitionNode)]
+
+
+def _unclassified(discovered: set[str], registered: set[str], classified: set[str]) -> set[str]:
+    """Names missing from any of: the discovered constants, the registry, the class map."""
+    return (discovered | registered | classified) - (discovered & registered & classified)
 
 
 def _git_actor(field: GraphQLField | None) -> bool:
@@ -135,24 +144,97 @@ def test_schema_copy_matches_its_pinned_sha256():
     assert hashlib.sha256(SCHEMA.read_bytes()).hexdigest() == SCHEMA_SHA256
 
 
-KNOWN = {
-    "collect._DISCUSSION_QUERY",
-    "collect._REPLIES_QUERY",
-    "corpus._HEAD_QUERY",
-    "corpus._HISTORY_QUERY",
-    "corpus._OBJECT_QUERY",
-    "identities._CATEGORIES_QUERY",
-    "identities._OWNER_QUERY",
-    "protocol_timestamps._COMMENTS_QUERY",
-    "search._SEARCH_QUERY",
-    "listing._LISTING_QUERY",
-    "listing._PROBE_QUERY",
-    "listing._CATEGORY_QUERY",
+# Every document has exactly one class, by document, not by command (ADR 0036). Collection
+# documents read renovatebot/renovate discussions; setup documents serve stage A.
+COLLECTION = frozenset(
+    {
+        "collect._DISCUSSION_QUERY",
+        "collect._REPLIES_QUERY",
+        "listing._LISTING_QUERY",
+        "listing._PROBE_QUERY",
+        "listing._CATEGORY_QUERY",
+        "search._SEARCH_QUERY",
+    }
+)
+SETUP = frozenset(
+    {
+        "corpus._HEAD_QUERY",
+        "corpus._HISTORY_QUERY",
+        "identities._CATEGORIES_QUERY",
+        "identities._OWNER_QUERY",
+    }
+)
+# Exempt documents read text on purpose. Each is pinned as its normalised text, so any change
+# to a field, alias or argument fails; whitespace does not (ADR 0036).
+EXEMPT = {
+    # File text at the pinned commit.
+    "corpus._OBJECT_QUERY": """
+query ($owner: String!, $name: String!, $expression: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $expression) {
+      __typename
+      ... on Blob {
+        text
+        isTruncated
+      }
+      ... on Tree {
+        entries {
+          name
+          type
+        }
+      }
+    }
+  }
+}""".removeprefix("\n"),
+    # This repository's issue #1 comment bodies; the gate runs it in setup and collection.
+    "protocol_timestamps._COMMENTS_QUERY": """
+query ($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      id
+      comments(first: 100, after: $after) {
+        totalCount
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          id
+          author {
+            login
+          }
+          createdAt
+          body
+        }
+      }
+    }
+  }
+}""".removeprefix("\n"),
 }
+CLASSIFIED = COLLECTION | SETUP | EXEMPT.keys()
 
 
-def test_the_collector_finds_every_known_query():
-    assert KNOWN <= QUERIES.keys()
+def test_the_classes_are_disjoint():
+    assert not (COLLECTION & SETUP or COLLECTION & EXEMPT.keys() or SETUP & EXEMPT.keys())
+
+
+def test_every_query_is_discovered_registered_and_classified():
+    assert _unclassified(set(QUERIES), set(queries.REGISTRY), set(CLASSIFIED)) == set()
+
+
+@pytest.mark.parametrize("where", ["discovered", "registered", "classified"])
+def test_a_query_missing_from_one_list_is_caught(where):
+    lists = {"discovered": set(QUERIES), "registered": set(queries.REGISTRY)}
+    lists["classified"] = set(CLASSIFIED)
+    for name in lists:
+        if name != where:
+            lists[name].add("m._NEW_QUERY")
+    assert _unclassified(*lists.values()) == {"m._NEW_QUERY"}
+
+
+@pytest.mark.parametrize("name", sorted(queries.REGISTRY))
+def test_each_registry_entry_is_its_modules_constant(name):
+    assert queries.REGISTRY[name] is QUERIES[name]
 
 
 def test_a_query_in_a_subpackage_is_collected(tmp_path, monkeypatch):
@@ -165,27 +247,6 @@ def test_a_query_in_a_subpackage_is_collected(tmp_path, monkeypatch):
     assert _queries(package, "synthetic18") == {
         "sub.deep._DEEP_QUERY": "query { viewer { login } }"
     }
-
-
-def test_every_graphql_call_passes_a_collected_query():
-    """An inline or function-local query would escape the collector, so every call names one."""
-    for path in _sources(SRC):
-        source = path.read_text(encoding="utf-8")
-        assert _uncollected_calls(source, _module_key(path, SRC), QUERIES) == [], path.name
-
-
-@pytest.mark.parametrize(
-    ("source", "line"),
-    [
-        ('def f(gh):\n    gh.graphql("query { viewer { login } }", {})\n', 2),
-        ('def f(gh):\n    _LOCAL_QUERY = "query { a }"\n    gh.graphql(_LOCAL_QUERY, {})\n', 3),
-        ("def f(gh):\n    gh.graphql(query=_A_QUERY, variables={})\n", 2),
-    ],
-    ids=["inline-string", "function-local", "keyword-argument"],
-)
-def test_a_graphql_call_without_a_collected_query_is_caught(source, line):
-    collected = {"m._A_QUERY": "query { a }"}
-    assert _uncollected_calls(f"_A_QUERY = 'query {{ a }}'\n{source}", "m", collected) == [line + 1]
 
 
 @pytest.mark.parametrize("name", sorted(QUERIES))
@@ -207,14 +268,10 @@ def test_a_broken_query_fails_validation(schema, old, new, error):
     assert any(error in e.message for e in errors), errors
 
 
-EXEMPT = {
-    "corpus._OBJECT_QUERY": "reads file text at the pinned commit on purpose",
-    "protocol_timestamps._COMMENTS_QUERY": "reads this repo's issue #1 comment bodies on purpose",
-}
-# Fails closed: any query not exempted, phase 1's (#12) included, must be metadata only.
-METADATA_ONLY = sorted(QUERIES.keys() - EXEMPT.keys())
-# Every (parent type, field) a metadata-only query may select; add new ones deliberately.
-ALLOWED = frozenset(
+METADATA_ONLY = sorted(COLLECTION | SETUP)
+# The (parent type, field) pairs each class may select: exactly what its documents select today.
+# Add new ones deliberately, to the class that needs them.
+SETUP_ALLOWED = frozenset(
     {
         ("Query", "repository"),
         ("Query", "repositoryOwner"),
@@ -233,7 +290,7 @@ ALLOWED = frozenset(
         ("Commit", "parents"),
         ("CommitConnection", "totalCount"),
         ("CommitConnection", "nodes"),
-        # Repository and category IDs (ADR-0014, ADR-0017).
+        # Repository and category IDs (ADR-0014, ADR-0017); category names are setup's only.
         ("Repository", "id"),
         ("Repository", "discussionCategories"),
         ("DiscussionCategoryConnection", "pageInfo"),
@@ -243,6 +300,13 @@ ALLOWED = frozenset(
         # Roster account IDs (ADR-0014).
         ("RepositoryOwner", "__typename"),
         ("User", "databaseId"),
+    }
+)
+COLLECTION_ALLOWED = frozenset(
+    {
+        ("Query", "repository"),
+        ("PageInfo", "hasNextPage"),
+        ("PageInfo", "endCursor"),
         # Discussion-ID search: counts, IDs and creation times only (ADR 0027).
         ("Query", "search"),
         ("SearchResultItemConnection", "discussionCount"),
@@ -255,6 +319,7 @@ ALLOWED = frozenset(
         ("DiscussionConnection", "pageInfo"),
         ("DiscussionConnection", "nodes"),
         ("Query", "nodes"),
+        ("DiscussionCategory", "id"),
         # Phase 1 metadata: IDs, times, category, lock state and actor identities (ADR 0028).
         ("Query", "node"),
         ("Discussion", "lastEditedAt"),
@@ -277,28 +342,138 @@ ALLOWED = frozenset(
         ("DiscussionComment", "replies"),
         ("Actor", "__typename"),
         ("Actor", "login"),
+        ("User", "databaseId"),
         ("Bot", "databaseId"),
     }
 )
+ALLOWED_BY_CLASS = {"collection": (COLLECTION, COLLECTION_ALLOWED), "setup": (SETUP, SETUP_ALLOWED)}
 
 
-def test_every_exemption_names_an_existing_query():
-    assert EXEMPT.keys() <= QUERIES.keys()
+@pytest.mark.parametrize("name", sorted(COLLECTION))
+def test_collection_queries_select_only_collection_pairs(schema, name):
+    assert _unlisted(schema, QUERIES[name], COLLECTION_ALLOWED) == []
 
 
-def test_the_history_query_is_checked_as_metadata_only():
-    assert "corpus._HISTORY_QUERY" in METADATA_ONLY
+@pytest.mark.parametrize("name", sorted(SETUP))
+def test_setup_queries_select_only_setup_pairs(schema, name):
+    assert _unlisted(schema, QUERIES[name], SETUP_ALLOWED) == []
 
 
-@pytest.mark.parametrize("name", METADATA_ONLY)
-def test_metadata_only_queries_select_only_allowed_fields(schema, name):
-    assert _unlisted(schema, QUERIES[name]) == []
+@pytest.mark.parametrize("kind", sorted(ALLOWED_BY_CLASS))
+def test_every_allowed_pair_is_selected_by_a_query_of_its_class(schema, kind):
+    names, allowed = ALLOWED_BY_CLASS[kind]
+    used = {(p, f) for name in names for p, f, _ in _selected(schema, QUERIES[name])}
+    assert allowed - used == set()
 
 
 def test_an_unlisted_field_fails_the_allow_list(schema):
     query = _discussion_with("upvoteCount")
     assert validate(schema, parse(query)) == []
-    assert ("Discussion", "upvoteCount") in _unlisted(schema, query)
+    assert ("Discussion", "upvoteCount") in _unlisted(schema, query, COLLECTION_ALLOWED)
+
+
+DISCUSSION = QUERIES["collect._DISCUSSION_QUERY"]
+REPLIES = QUERIES["collect._REPLIES_QUERY"]
+CATEGORY = QUERIES["listing._CATEGORY_QUERY"]
+
+
+def _replaced(query: str, old: str, new: str) -> str:
+    assert query.count(old) == 1
+    return query.replace(old, new)
+
+
+def test_a_category_name_fails_collection_but_passed_the_shared_list(schema):
+    """Audit G09: one shared allow-list let a collection query read category free text."""
+    query = _replaced(DISCUSSION, "category { id }", "category { id text: name }")
+    assert validate(schema, parse(query)) == []
+    assert _unlisted(schema, query, COLLECTION_ALLOWED) == [("DiscussionCategory", "name")]
+    assert _unlisted(schema, query, COLLECTION_ALLOWED | SETUP_ALLOWED) == []
+
+
+@pytest.mark.parametrize(
+    ("query", "pair"),
+    [
+        (
+            _replaced(CATEGORY, "id category { id }", "id ...F")
+            + "\nfragment F on Discussion { category { id name } }",
+            ("DiscussionCategory", "name"),
+        ),
+        (
+            _replaced(REPLIES, "... on User { databaseId }", "...U")
+            + "\nfragment U on User { databaseId email }",
+            ("User", "email"),
+        ),
+        (
+            _replaced(
+                CATEGORY,
+                "category { id }",
+                "category { id } ... on Discussion { category { name } }",
+            ),
+            ("DiscussionCategory", "name"),
+        ),
+    ],
+    ids=["named-fragment-category-name", "named-fragment-user-email", "inline-fragment"],
+)
+def test_a_disallowed_field_in_a_fragment_fails_collection(schema, query, pair):
+    assert validate(schema, parse(query)) == []
+    assert pair in _unlisted(schema, query, COLLECTION_ALLOWED)
+
+
+@pytest.mark.parametrize("name", sorted(EXEMPT))
+def test_each_exempt_document_matches_its_pin(name):
+    assert _normalised(QUERIES[name]) == EXEMPT[name]
+
+
+COMMENTS = QUERIES["protocol_timestamps._COMMENTS_QUERY"]
+OBJECT = QUERIES["corpus._OBJECT_QUERY"]
+
+
+@pytest.mark.parametrize(
+    ("name", "changed"),
+    [
+        (
+            "protocol_timestamps._COMMENTS_QUERY",
+            _replaced(COMMENTS, "      id\n", "      id title\n"),
+        ),
+        (
+            "protocol_timestamps._COMMENTS_QUERY",
+            _replaced(COMMENTS, "createdAt body", "createdAt b: body"),
+        ),
+        ("protocol_timestamps._COMMENTS_QUERY", _replaced(COMMENTS, "first: 100", "first: 1")),
+        (
+            "corpus._OBJECT_QUERY",
+            _replaced(OBJECT, "text isTruncated", "text isTruncated byteSize"),
+        ),
+    ],
+    ids=["added-field", "alias", "argument", "added-blob-field"],
+)
+def test_a_changed_exempt_document_fails_its_pin(schema, name, changed):
+    assert validate(schema, parse(changed)) == []
+    assert _normalised(changed) != EXEMPT[name]
+
+
+def test_a_whitespace_change_keeps_an_exempt_pin():
+    changed = COMMENTS.replace("\n", "\n\n  ")
+    assert changed != COMMENTS
+    assert _normalised(changed) == EXEMPT["protocol_timestamps._COMMENTS_QUERY"]
+
+
+@pytest.mark.parametrize("name", sorted(QUERIES))
+def test_every_query_is_one_query_operation(name):
+    assert _operations(QUERIES[name]) == [OperationType.QUERY]
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        'mutation { addStar(input: {starrableId: "x"}) { clientMutationId } }',
+        "subscription { s }",
+        "query A { viewer { login } } query B { viewer { login } }",
+    ],
+    ids=["mutation", "subscription", "two-operations"],
+)
+def test_a_non_query_or_multi_operation_document_is_caught(document):
+    assert _operations(document) != [OperationType.QUERY]
 
 
 @pytest.mark.parametrize("name", METADATA_ONLY)

@@ -27,6 +27,22 @@ class GitHub(Protocol):
     def version(self) -> str: ...
 
 
+class UnregisteredQuery(Exception):
+    """A document not in `queries.REGISTRY` (ADR 0036). Deliberately no ValueError, KeyError,
+    TypeError or TransportError, so no handler around a transport call can catch it."""
+
+    def __init__(self) -> None:
+        super().__init__("unregistered GraphQL query")
+
+
+def _require_registered(query: str) -> None:
+    # Imported here: queries imports the query modules, and each of them imports this one.
+    from specwalk.queries import DOCUMENTS
+
+    if query not in DOCUMENTS:
+        raise UnregisteredQuery
+
+
 GH_TIMEOUT_SECONDS = 120
 # Seconds before the second and third tries: at most 3 attempts per call, only for these (#66).
 RETRY_DELAYS = (2, 4)
@@ -344,6 +360,7 @@ class GhTransport:
         """`single_attempt`: a boundary-sensitive call (ADR 0034). It is retried only after a
         server error or timeout whose response provably carried no data, so no data is ever
         received twice (ADR 0035)."""
+        _require_registered(query)  # before the body, the retry loop and the runner (ADR 0036)
         # The body goes on stdin as UTF-8 JSON: no argument quoting or code-page issues.
         body = json.dumps({"query": query, "variables": variables}, ensure_ascii=False)
         # Next-format global IDs: legacy IDs (MDE…) are deprecated and must not be recorded.
@@ -432,6 +449,7 @@ class FakeGitHub:
     def graphql(
         self, query: str, variables: dict[str, Any], *, single_attempt: bool = False
     ) -> Any:
+        _require_registered(query)  # as the real transport, so the suite exercises the check
         return self._serve(Request("graphql", query, variables, single_attempt))
 
     def rest_get(self, path: str) -> Any:

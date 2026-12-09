@@ -3,18 +3,30 @@ import io
 import json
 import logging
 import os
+import runpy
 import subprocess
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from conftest import assert_no_sentinel, exception_texts
 
 import specwalk.github
-from specwalk.attempts import Command, attempt
-from specwalk.github import FakeGitHub, GhTransport, Request, TransportError, TransportTimeout
+from specwalk import queries
+from specwalk.attempts import Command, Reason, attempt, reason_for
+from specwalk.github import (
+    FakeGitHub,
+    GhTransport,
+    Request,
+    TransportError,
+    TransportTimeout,
+    UnregisteredQuery,
+)
 
 SENTINEL = "SENTINEL-gh-91c2"
 REAL_RUN_GH = specwalk.github._run_gh  # captured before the autouse guard replaces it
+# Any registered document: the transport never interprets the query (ADR 0036).
+REGISTERED = queries.REGISTRY["corpus._HEAD_QUERY"]
 
 
 class StubRunner:
@@ -37,12 +49,12 @@ def test_graphql_posts_query_and_variables_as_utf8_json_on_stdin():
     runner = StubRunner(stdout=json.dumps({"data": {"x": "é ✓"}}, ensure_ascii=False).encode())
     gh = GhTransport(runner=runner)
 
-    assert gh.graphql("query($n: String!) { x }", {"n": "ü"}) == {"data": {"x": "é ✓"}}
+    assert gh.graphql(REGISTERED, {"n": "ü"}) == {"data": {"x": "é ✓"}}
 
     args, stdin = runner.calls[0]
     assert args == ["gh", "api", "graphql", "-H", "X-Github-Next-Global-ID: 1", "--input", "-"]
     assert json.loads(stdin.decode("utf-8")) == {
-        "query": "query($n: String!) { x }",
+        "query": REGISTERED,
         "variables": {"n": "ü"},
     }
 
@@ -57,7 +69,7 @@ def warnings_printed(capsys, extensions, warning_ids=True):
     response = {"data": {"x": 1}, "extensions": extensions}
     runner = StubRunner(stdout=json.dumps(response).encode())
     gh = GhTransport(runner=runner, warning_ids=warning_ids)
-    assert gh.graphql("{ x }", {}) == response  # a warning is not fatal
+    assert gh.graphql(REGISTERED, {}) == response  # a warning is not fatal
     captured = capsys.readouterr()
     assert captured.out == ""
     assert SENTINEL not in captured.err and WORD not in captured.err
@@ -152,7 +164,7 @@ def test_unknown_warning_shapes_print_the_fixed_unreadable_line(capsys, extensio
 
 def test_no_extensions_prints_nothing(capsys):
     gh = GhTransport(runner=StubRunner(stdout=b'{"data": {"x": 1}}'))
-    gh.graphql("{ x }", {})
+    gh.graphql(REGISTERED, {})
     assert capsys.readouterr().err == ""
 
 
@@ -206,7 +218,7 @@ def test_failure_carries_only_exit_status_kind_and_fixed_message(
 
     with caplog.at_level(logging.DEBUG):
         with pytest.raises(TransportError) as info:
-            gh.graphql("{ x }", {})
+            gh.graphql(REGISTERED, {})
 
     assert (info.value.exit_status, info.value.failure_kind) == (returncode, kind)
     assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys)
@@ -215,7 +227,7 @@ def test_failure_carries_only_exit_status_kind_and_fixed_message(
 def test_an_empty_errors_list_on_exit_0_is_a_graphql_errors_failure():
     runner = StubRunner(0, b'{"data": null, "errors": []}', b"")
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert (info.value.exit_status, info.value.failure_kind, info.value.graphql_errors) == (
         0,
         "graphql_errors",
@@ -278,7 +290,7 @@ def test_a_failed_call_opens_no_file(monkeypatch, runner):
     gh = GhTransport(runner=runner)
     forbid_opening_files(monkeypatch)
     with pytest.raises(TransportError):
-        gh.graphql("{ x }", {})
+        gh.graphql(REGISTERED, {})
 
 
 def test_real_runner_sets_a_timeout(monkeypatch):
@@ -296,10 +308,10 @@ def test_real_runner_sets_a_timeout(monkeypatch):
 def test_fake_records_every_request_and_serves_responses():
     fake = FakeGitHub(lambda req: {"op": req.operation})
 
-    assert fake.graphql("{ a }", {"n": 1}) == {"op": "graphql"}
+    assert fake.graphql(REGISTERED, {"n": 1}) == {"op": "graphql"}
     assert fake.rest_get("repos/o/r") == {"op": "rest_get"}
     assert fake.requests == [
-        Request("graphql", "{ a }", {"n": 1}),
+        Request("graphql", REGISTERED, {"n": 1}),
         Request("rest_get", "repos/o/r", None),
     ]
 
@@ -390,7 +402,7 @@ def test_graphql_error_types_are_kept_only_from_the_allow_list(caplog, capsys, t
     runner = StubRunner(0, json.dumps(body).encode(), b"")
 
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
 
     assert info.value.graphql_errors == ("RATE_LIMITED", "unknown")
     assert info.value.category == "rate_limit"  # stderr said nothing: the type decides
@@ -411,7 +423,7 @@ def test_graphql_error_types_decide_the_category_only_when_stderr_did_not(types,
     runner = StubRunner(1, json.dumps(body).encode(), stderr.encode())
 
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
 
     assert info.value.category == category
 
@@ -452,7 +464,7 @@ def test_transport_error_accepts_only_its_closed_sets(fields):
 def test_a_gateway_body_is_a_server_error_when_stderr_said_nothing(body, caplog, capsys, tmp_path):
     runner = StubRunner(1, SENTINEL.encode() + body, f"gh: {SENTINEL}".encode())
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert (info.value.category, info.value.graphql_errors) == ("server_error", ())
     assert_no_sentinel(SENTINEL, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
 
@@ -461,21 +473,21 @@ def test_gateway_words_inside_a_json_body_are_not_a_server_error(sleeps):
     body = {"data": {"x": "we got a 502 Bad Gateway"}, "errors": [{"type": "FORBIDDEN"}]}
     runner = SequenceRunner((1, json.dumps(body).encode(), b"gh: something"), OK)
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert (info.value.category, runner.calls) == ("auth", 1)
 
 
 def test_deeply_nested_json_on_exit_0_is_invalid_json():
     runner = StubRunner(0, b"[" * 100_000, b"")
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert info.value.failure_kind == "invalid_json"
 
 
 def test_a_gateway_body_on_exit_0_is_not_read_as_a_server_error():
     runner = StubRunner(0, b"<html>502 Bad Gateway</html>", b"")
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert info.value.category == "other"
 
 
@@ -495,7 +507,7 @@ def test_an_untyped_graphql_error_keeps_only_an_allow_listed_extensions_code(
     }
     runner = StubRunner(1, json.dumps(body).encode(), b"")
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert info.value.graphql_errors == (
         "MAX_NODE_LIMIT_EXCEEDED",
         "NOT_FOUND",
@@ -510,7 +522,7 @@ def test_an_unknown_type_is_unknown_even_with_an_allow_listed_code():
     body = {"errors": [{"type": SENTINEL, "extensions": {"code": "undefinedField"}}]}
     runner = StubRunner(1, json.dumps(body).encode(), b"")
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert info.value.graphql_errors == ("unknown",)
 
 
@@ -542,7 +554,7 @@ def sleeps(monkeypatch):
 
 def test_a_transient_502_is_retried_and_the_retry_passes(sleeps):
     runner = SequenceRunner(BAD_GATEWAY, OK)
-    assert GhTransport(runner=runner).graphql("{ x }", {}) == {"data": {"x": 1}}
+    assert GhTransport(runner=runner).graphql(REGISTERED, {}) == {"data": {"x": 1}}
     assert (runner.calls, sleeps) == (2, [2])
 
 
@@ -551,7 +563,7 @@ def test_three_502s_abort_with_server_error_after_three_attempts(tmp_path, sleep
     log = tmp_path / "attempts.jsonl"
     with pytest.raises(TransportError) as info:
         with attempt(log, lambda: datetime(2026, 1, 1, tzinfo=UTC), Command.STAGE_A_SETUP):
-            GhTransport(runner=runner).graphql("{ x }", {})
+            GhTransport(runner=runner).graphql(REGISTERED, {})
     assert info.value.category == "server_error"
     assert (runner.calls, sleeps) == (3, [2, 4])
     outcome = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
@@ -560,12 +572,12 @@ def test_three_502s_abort_with_server_error_after_three_attempts(tmp_path, sleep
 
 def test_a_timeout_is_retried_and_three_timeouts_stay_a_timeout(sleeps):
     timeout = subprocess.TimeoutExpired(["gh"], 120)
-    assert GhTransport(runner=SequenceRunner(timeout, OK)).graphql("{ x }", {}) == {
+    assert GhTransport(runner=SequenceRunner(timeout, OK)).graphql(REGISTERED, {}) == {
         "data": {"x": 1}
     }
     runner = SequenceRunner(timeout, timeout, timeout)
     with pytest.raises(TransportTimeout):
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert runner.calls == 3
 
 
@@ -583,7 +595,7 @@ def test_a_timeout_is_retried_and_three_timeouts_stay_a_timeout(sleeps):
 def test_only_server_errors_and_timeouts_are_retried(sleeps, outcome):
     runner = SequenceRunner(outcome, OK)
     with pytest.raises(TransportError):
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert (runner.calls, sleeps) == (1, [])
 
 
@@ -591,7 +603,7 @@ def test_the_retried_response_still_goes_through_every_check(sleeps):
     partial = (0, json.dumps({"data": {"x": 1}, "errors": [{"type": "NOT_FOUND"}]}).encode(), b"")
     runner = SequenceRunner(BAD_GATEWAY, partial)
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert (info.value.category, info.value.graphql_errors) == ("not_found", ("NOT_FOUND",))
 
 
@@ -616,14 +628,14 @@ def test_a_boundary_failure_carrying_data_is_never_retried(sleeps):
     gateway_with_data = (1, PARTIAL_PAST_CUTOFF, b"gh: HTTP 502: Bad Gateway")
     runner = SequenceRunner(gateway_with_data, OK, OK)
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+        GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True)
     assert info.value.category == "server_error"
     assert (runner.calls, sleeps) == (1, [])  # the partial body was received once, not three times
 
 
 def test_a_boundary_timeout_with_no_output_is_retried(sleeps):
     runner = SequenceRunner(subprocess.TimeoutExpired(["gh"], 120), OK)
-    assert GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True) == {
+    assert GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True) == {
         "data": {"x": 1}
     }
     assert (runner.calls, sleeps) == (2, [2])
@@ -633,7 +645,7 @@ def test_a_boundary_timeout_after_partial_output_is_not_retried(sleeps):
     partial = subprocess.TimeoutExpired(["gh"], 120, output=PARTIAL_PAST_CUTOFF[:40])
     runner = SequenceRunner(partial, OK)
     with pytest.raises(TransportTimeout) as info:
-        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+        GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True)
     assert (runner.calls, sleeps) == (1, [])
     assert info.value.stdout_kind == "other"
 
@@ -650,7 +662,7 @@ def test_the_listing_receives_a_failed_boundary_page_once(sleeps):
     assert runner.calls == 1
     ordinary = SequenceRunner(gateway_with_data, gateway_with_data, gateway_with_data)
     with pytest.raises(TransportError):
-        GhTransport(runner=ordinary).graphql("{ x }", {})
+        GhTransport(runner=ordinary).graphql(REGISTERED, {})
     assert ordinary.calls == 3
 
 
@@ -689,7 +701,7 @@ NO_DATA = {
 @pytest.mark.parametrize("failure", NO_DATA.values(), ids=NO_DATA.keys())
 def test_a_boundary_call_retries_a_server_error_that_carried_no_data(sleeps, failure):
     runner = SequenceRunner(failure, OK)
-    assert GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True) == {
+    assert GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True) == {
         "data": {"x": 1}
     }
     assert (runner.calls, sleeps) == (2, [2])
@@ -698,7 +710,7 @@ def test_a_boundary_call_retries_a_server_error_that_carried_no_data(sleeps, fai
 def test_a_boundary_call_aborts_after_three_no_data_failures_in_a_row(sleeps):
     runner = SequenceRunner(*NO_DATA.values(), OK)
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+        GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True)
     assert info.value.category == "server_error"
     assert (runner.calls, sleeps) == (3, [2, 4])
 
@@ -714,7 +726,7 @@ MAY_CARRY_DATA = {
 def test_a_boundary_call_never_retries_a_failure_that_may_carry_data(sleeps, failure):
     runner = SequenceRunner(failure, OK, OK)
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+        GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True)
     assert info.value.category == "server_error"
     assert (runner.calls, sleeps) == (1, [])
 
@@ -722,7 +734,7 @@ def test_a_boundary_call_never_retries_a_failure_that_may_carry_data(sleeps, fai
 def test_a_boundary_failure_with_unrecognised_stderr_is_not_retried(sleeps):
     runner = SequenceRunner((1, b"", b"gh: something else broke"), OK)
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+        GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True)
     assert info.value.category == "other"
     assert (runner.calls, sleeps) == (1, [])
 
@@ -738,7 +750,7 @@ def test_a_boundary_failure_with_unrecognised_stderr_is_not_retried(sleeps):
 )
 def test_github_s_generic_error_is_a_server_error(sleeps, returncode, stdout, stderr):
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=StubRunner(returncode, stdout, stderr)).graphql("{ x }", {})
+        GhTransport(runner=StubRunner(returncode, stdout, stderr)).graphql(REGISTERED, {})
     assert info.value.category == "server_error"
 
 
@@ -746,7 +758,7 @@ def test_the_generic_error_s_text_is_never_kept(sleeps):
     text = f"{GENERIC} {SENTINEL}"
     runner = StubRunner(1, body(data=None, errors=[{"message": text}]), f"gh: {text}".encode())
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {})
+        GhTransport(runner=runner).graphql(REGISTERED, {})
     assert info.value.category == "server_error"
     assert_no_sentinel(SENTINEL, exc=info.value)
 
@@ -766,13 +778,15 @@ def test_the_generic_error_s_text_is_never_kept(sleeps):
 )
 def test_every_transport_failure_records_what_stdout_was(stdout, kind):
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=StubRunner(1, stdout, b"gh: failed")).graphql("{ x }", {})
+        GhTransport(runner=StubRunner(1, stdout, b"gh: failed")).graphql(REGISTERED, {})
     assert info.value.stdout_kind == kind
 
 
 def test_a_failure_where_gh_never_ran_has_no_stdout_kind():
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=StubRunner(raises=FileNotFoundError(2, "x", "gh"))).graphql("{ x }", {})
+        GhTransport(runner=StubRunner(raises=FileNotFoundError(2, "x", "gh"))).graphql(
+            REGISTERED, {}
+        )
     assert info.value.stdout_kind is None
 
 
@@ -784,7 +798,7 @@ DUPLICATE_DATA = b'{"data": {"x": 1}, "data": null}'
 def test_a_body_with_a_duplicate_key_is_never_taken_as_free_of_data(sleeps):
     runner = SequenceRunner((1, DUPLICATE_DATA, b"gh: HTTP 502: Bad Gateway"), OK)
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+        GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True)
     assert (runner.calls, info.value.stdout_kind) == (1, "other")
 
 
@@ -794,7 +808,7 @@ def test_a_body_with_a_duplicate_key_is_never_taken_as_free_of_data(sleeps):
 def test_a_timeout_whose_output_is_not_bytes_is_not_retried(sleeps, output):
     runner = SequenceRunner(subprocess.TimeoutExpired(["gh"], 120, output=output), OK)
     with pytest.raises(TransportTimeout) as info:
-        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+        GhTransport(runner=runner).graphql(REGISTERED, {}, single_attempt=True)
     assert (runner.calls, info.value.stdout_kind) == (1, "other")
 
 
@@ -813,7 +827,7 @@ def test_a_timeout_whose_output_is_not_bytes_is_not_retried(sleeps, output):
 )
 def test_a_specific_category_beats_the_generic_error(sleeps, stdout, stderr, category):
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=StubRunner(1, stdout, stderr)).graphql("{ x }", {})
+        GhTransport(runner=StubRunner(1, stdout, stderr)).graphql(REGISTERED, {})
     assert info.value.category == category
 
 
@@ -824,5 +838,94 @@ def test_a_specific_category_beats_the_generic_error(sleeps, stdout, stderr, cat
 )
 def test_json_that_is_not_plain_utf_8_is_other(stdout):
     with pytest.raises(TransportError) as info:
-        GhTransport(runner=StubRunner(1, stdout, b"gh: failed")).graphql("{ x }", {})
+        GhTransport(runner=StubRunner(1, stdout, b"gh: failed")).graphql(REGISTERED, {})
     assert (info.value.stdout_kind, info.value.no_data) == ("other", False)
+
+
+# The registry of query documents (ADR 0036): both transports refuse any other document before
+# json.dumps, the retry loop or the runner.
+UNREGISTERED = f"query {{ viewer {{ login }} }} # {SENTINEL}"
+
+
+def _inline(gh):
+    return gh.graphql("query { viewer { login } }", {})
+
+
+def _shadowed(gh):
+    _LISTING_QUERY = "query { viewer { login } }"  # shadows the approved listing._LISTING_QUERY
+    return gh.graphql(_LISTING_QUERY, {})
+
+
+def _keyword(gh):
+    return gh.graphql(query=UNREGISTERED, variables={})
+
+
+def _single_attempt(gh):
+    return gh.graphql(UNREGISTERED, {}, single_attempt=True)
+
+
+SENDERS = [_inline, _shadowed, _keyword, _single_attempt]
+
+
+@pytest.mark.parametrize("send", SENDERS, ids=lambda f: f.__name__.lstrip("_"))
+def test_the_real_transport_rejects_an_unregistered_document_before_any_call(send):
+    runner = StubRunner(stdout=json.dumps({"data": {"x": 1}}).encode())
+    with pytest.raises(UnregisteredQuery):
+        send(GhTransport(runner=runner))
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize("send", SENDERS, ids=lambda f: f.__name__.lstrip("_"))
+def test_the_fake_rejects_an_unregistered_document_before_recording_it(send):
+    fake = FakeGitHub(lambda req: {"data": {}})
+    with pytest.raises(UnregisteredQuery):
+        send(fake)
+    assert fake.requests == []
+
+
+def test_an_unregistered_document_is_never_retried(sleeps):
+    timeout = subprocess.TimeoutExpired(["gh"], 120)
+    runner = SequenceRunner(timeout, timeout, timeout)
+    with pytest.raises(UnregisteredQuery):
+        GhTransport(runner=runner).graphql(UNREGISTERED, {})
+    assert (runner.calls, sleeps) == (0, [])
+
+
+def test_a_call_from_a_main_module_is_rejected(tmp_path):
+    main = tmp_path / "synthetic55" / "__main__.py"
+    main.parent.mkdir()
+    main.write_text('gh.graphql("query { viewer { login } }", {})\n', encoding="utf-8")
+    runner = StubRunner()
+    with pytest.raises(UnregisteredQuery):
+        runpy.run_path(str(main), {"gh": GhTransport(runner=runner)}, run_name="__main__")
+    assert runner.calls == []
+
+
+def test_the_rejection_carries_a_fixed_message_and_no_query_text():
+    with pytest.raises(UnregisteredQuery) as info:
+        GhTransport(runner=StubRunner()).graphql(UNREGISTERED, {})
+    assert str(info.value) == "unregistered GraphQL query"
+    assert_no_sentinel(SENTINEL, exc=info.value)
+
+
+def test_the_rejection_is_an_unexpected_error_that_no_transport_handler_catches():
+    error = UnregisteredQuery()
+    assert not isinstance(error, ValueError | KeyError | TypeError | TransportError)
+    assert reason_for(error) == Reason.UNEXPECTED_ERROR
+
+
+@pytest.mark.parametrize("name", sorted(queries.REGISTRY))
+def test_every_registered_document_is_accepted(name):
+    # The fake runs the same check; the rest of the suite drives it with every real document.
+    specwalk.github._require_registered(queries.REGISTRY[name])
+    runner = StubRunner(stdout=json.dumps({"data": {}}).encode())
+    assert GhTransport(runner=runner).graphql(queries.REGISTRY[name], {}) == {"data": {}}
+    assert len(runner.calls) == 1
+
+
+def test_the_registry_cannot_be_changed():
+    registry: Any = queries.REGISTRY
+    with pytest.raises(TypeError):
+        registry["m._NEW_QUERY"] = "query { viewer { login } }"
+    assert isinstance(queries.DOCUMENTS, frozenset)
+    assert queries.DOCUMENTS == frozenset(queries.REGISTRY.values())
