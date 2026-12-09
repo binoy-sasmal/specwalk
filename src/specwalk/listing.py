@@ -197,12 +197,12 @@ def list_discussions(
 
 
 def check_against_search(
-    gh: GitHub, category_id: str, span: Span, listed: Mapping[str, str]
+    gh: GitHub, category_id: str, span: Span, listed: Mapping[str, str], counts: dict[str, int]
 ) -> list[dict]:
     """Search as an independent, one-way check: a pinned-category hit missing from the listing
     aborts, and a hit the listing has must carry the same instant. Returns the search's slice
     records; other categories are neither counted nor kept."""
-    hits, slices = find_discussions(gh, span)
+    hits, slices = find_discussions(gh, span, counts)  # a search crossing records `crossed`
     for node_id, created in hits.items():
         if node_id in listed and not same_instant(created, listed[node_id]):
             raise Aborted(Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)

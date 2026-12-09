@@ -619,16 +619,27 @@ LISTED = {h["id"]: h["createdAt"] for h in HITS}
 A_ONLY = {"D_a": "2026-01-05T00:00:00Z"}
 
 
+@pytest.mark.crosses_cutoff
+def test_the_search_check_records_a_search_crossing_in_the_attempt_counts():
+    late = [{"id": "D_late", "createdAt": "2026-06-02T00:00:00Z"}]
+    gh = FakeGitHub(lambda request: search_page(1, late))
+    counts: dict[str, int] = {}
+    with pytest.raises(Aborted) as info:
+        check_against_search(gh, PINNED, DEVELOPMENT, {}, counts)
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+    assert counts == {"crossed": 1}
+
+
 def test_a_hit_listed_at_another_instant_aborts():
     gh = search_and_lookup(HITS, {}, [])
     with pytest.raises(Aborted) as info:
-        check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": "2026-01-05T00:00:01Z"})
+        check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": "2026-01-05T00:00:01Z"}, {})
     assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
 
 
 def test_a_hit_listed_at_the_same_instant_in_another_offset_passes():
     gh = search_and_lookup(HITS, {}, [])
-    check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": "2026-01-05T01:00:00+01:00"})
+    check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": "2026-01-05T01:00:00+01:00"}, {})
 
 
 def found_in(category: str) -> dict:
@@ -638,21 +649,23 @@ def found_in(category: str) -> dict:
 def test_search_hits_all_in_the_listing_need_no_lookup():
     lookups: list = []
     gh = search_and_lookup(HITS, {}, lookups)
-    slices = check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_c": "2026-03-01T00:00:00Z"})
+    slices = check_against_search(
+        gh, PINNED, DEVELOPMENT, LISTED | {"D_c": "2026-03-01T00:00:00Z"}, {}
+    )
     assert lookups == [] and len(slices) == 6
 
 
 def test_a_missing_hit_in_another_category_passes_after_one_lookup():
     lookups: list = []
     gh = search_and_lookup(HITS, {"D_b": found_in("DIC_other")}, lookups)
-    check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY)
+    check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY, {})
     assert lookups == [["D_b"]]
 
 
 def test_a_missing_hit_in_the_pinned_category_aborts():
     gh = search_and_lookup(HITS, {"D_b": found_in(PINNED)}, [])
     with pytest.raises(Aborted) as info:
-        check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY)
+        check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY, {})
     assert info.value.reason == Reason.LISTING_INCOMPLETE
 
 
@@ -672,7 +685,7 @@ def test_a_missing_hit_in_the_pinned_category_aborts():
 def test_a_malformed_lookup_aborts(answer):
     gh = search_and_lookup(HITS, {"D_b": answer}, [])
     with pytest.raises(Aborted) as info:
-        check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY)
+        check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY, {})
     assert info.value.reason == Reason.LISTING_RESPONSE_INVALID
 
 
@@ -687,7 +700,7 @@ def test_a_lookup_with_the_wrong_number_of_items_aborts():
         return {"data": {"nodes": []}}
 
     with pytest.raises(Aborted) as info:
-        check_against_search(FakeGitHub(respond), PINNED, DEVELOPMENT, {})
+        check_against_search(FakeGitHub(respond), PINNED, DEVELOPMENT, {}, {})
     assert info.value.reason == Reason.LISTING_RESPONSE_INVALID
 
 
@@ -697,5 +710,5 @@ def test_lookups_go_in_batches_of_at_most_100():
     gh = search_and_lookup(
         hits, {h["id"]: {"id": h["id"], "category": {"id": "DIC_other"}} for h in hits}, lookups
     )
-    check_against_search(gh, PINNED, DEVELOPMENT, {})
+    check_against_search(gh, PINNED, DEVELOPMENT, {}, {})
     assert [len(batch) for batch in lookups] == [100, 100, 40]

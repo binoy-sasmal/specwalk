@@ -1028,6 +1028,8 @@ def test_a_warning_naming_a_boundary_result_never_shows_its_id(monkeypatch, tmp_
     err = captured.err.splitlines()
     assert err[0] == "graphql warning: DEPRECATION"  # the first slice aborts
     assert err[1].startswith("aborted: search_boundary_violation (error record: ")
+    outcome = entries(tmp_path / "manifests")[-1]  # the same count a listing crossing records
+    assert (outcome["reason"], outcome["counts"]) == ("search_boundary_violation", {"crossed": 1})
     assert any(paths.ERRORS_DIR.iterdir())  # the error record is among the files checked
     assert all(HOLDOUT_ID not in line for line in err)
     assert_no_sentinel(HOLDOUT_ID, folder=tmp_path)

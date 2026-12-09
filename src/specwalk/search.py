@@ -64,14 +64,22 @@ def _count(page: dict) -> int:
     return count
 
 
-def _boundary(page: dict) -> None:
-    """Boundary pass: any parseable time at or after the cutoff aborts before anything is read."""
+def _boundary(page: dict, counts: dict[str, int]) -> None:
+    """Boundary pass: any parseable time at or after the cutoff aborts before anything is read.
+
+    Like a listing crossing, it records `crossed`, the number of such nodes in the parsed page,
+    in the attempt's counts and nothing else (ADR 0034).
+    """
     if not isinstance(page.get("nodes"), list):  # null, missing or any other shape
         raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
-    for node in page["nodes"]:
-        moment = _created(node) if isinstance(node, dict) else None
-        if moment is not None and moment >= CUTOFF:  # keep nothing of this node
-            raise Aborted(Reason.SEARCH_BOUNDARY_VIOLATION)
+    crossed = sum(
+        1
+        for node in page["nodes"]
+        if isinstance(node, dict) and (m := _created(node)) is not None and m >= CUTOFF
+    )
+    if crossed:  # keep nothing of these nodes
+        counts["crossed"] = crossed
+        raise Aborted(Reason.SEARCH_BOUNDARY_VIOLATION)
     if len(page["nodes"]) > PAGE:  # the server ignored `first`; checked after the boundary
         raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
 
@@ -117,6 +125,7 @@ def _page_through(
     count: int,
     nodes: list[tuple[str, str]],
     times: dict[str, datetime],
+    counts: dict[str, int],
 ) -> tuple[dict[str, str], int]:
     """Every unique Discussion on every page (ID -> createdAt) and the duplicates seen.
 
@@ -134,13 +143,15 @@ def _page_through(
         if cursor is None:
             return seen, duplicates
         page = fetch(query, cursor)
-        _boundary(page)
+        _boundary(page, counts)
         if _count(page) != count:
             raise Aborted(Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
         nodes = _checked(page, times)
 
 
-def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]]:
+def find_discussions(
+    gh: GitHub, span: Span, counts: dict[str, int]
+) -> tuple[dict[str, str], list[dict]]:
     """The discussions search returns for the span (ID -> createdAt), and one record per slice.
 
     Each slice is reconciled to its own reported count only: search misses most of a category
@@ -176,7 +187,7 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
         query = search_query(piece)
         first = fetch(query, None)
         # All three passes before the cap branch: a capped page is evidence too (ADR 0029).
-        _boundary(first)
+        _boundary(first, counts)
         record = {
             "query": query,
             "start": iso_z(piece[0]),
@@ -199,7 +210,9 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
             shared = [record["reported"], len(children)]
             pending[:0] = [(child, shared) for child in children]
             continue
-        seen, duplicates = _page_through(fetch, query, first, record["reported"], nodes, times)
+        seen, duplicates = _page_through(
+            fetch, query, first, record["reported"], nodes, times, counts
+        )
         if len(seen) != record["reported"]:  # completeness before the client-side drop
             raise Aborted(Reason.SEARCH_INCOMPLETE)
         kept = {i: c for i, c in seen.items() if contains(piece, datetime.fromisoformat(c))}

@@ -127,7 +127,7 @@ def test_finds_every_discussion_in_the_window_across_pages():
     ]
     gh = world(nodes, page=2)
 
-    ids, records = find_discussions(gh, DEVELOPMENT)
+    ids, records = find_discussions(gh, DEVELOPMENT, {})
 
     assert ids == {n["id"]: n["createdAt"] for n in nodes}
     assert [r["start"] for r in records] == [
@@ -158,7 +158,7 @@ def test_finds_every_discussion_in_the_window_across_pages():
 def test_the_pre_window_is_searched_by_the_same_path():
     gh = world([node(1, "2025-06-01T00:00:00Z"), node(2, "2025-11-30T23:59:59Z")])
 
-    ids, records = find_discussions(gh, WINDOWS["pre-window"])
+    ids, records = find_discussions(gh, WINDOWS["pre-window"], {})
 
     assert sorted(ids) == ["D_kwDO000001", "D_kwDO000002"]
     assert records[-1]["query"].endswith(
@@ -179,7 +179,7 @@ def test_a_forbidden_span_makes_zero_transport_calls(span):
     gh = world([node(1, "2026-05-02T00:00:00Z")])
 
     with pytest.raises(Refused) as info:
-        find_discussions(gh, span)
+        find_discussions(gh, span, {})
 
     assert (info.value.reason, gh.requests) == (Reason.WINDOW_GUARD, [])
 
@@ -193,7 +193,7 @@ def test_a_reversed_or_empty_span_is_rejected_not_returned_as_complete(span):
     gh = world([])
 
     with pytest.raises(ValueError, match="window start must be before its end"):
-        find_discussions(gh, span)
+        find_discussions(gh, span, {})
 
     assert gh.requests == []
 
@@ -202,7 +202,7 @@ def test_a_span_given_with_an_offset_is_still_sliced_by_utc_calendar_month():
     plus_one = timezone(timedelta(hours=1))
     span = (at(2025, 12, 1).astimezone(plus_one), at(2026, 2, 1).astimezone(plus_one))
 
-    _, records = find_discussions(world([]), span)
+    _, records = find_discussions(world([]), span, {})
 
     assert [(r["start"], r["end"]) for r in records] == [
         ("2025-12-01T00:00:00Z", "2026-01-01T00:00:00Z"),
@@ -222,7 +222,7 @@ def spread(count: int, first_day: int, days: int) -> list[dict]:
 def test_a_month_just_under_the_cap_is_paged_not_split():
     gh = world(spread(999, 1, 31))
 
-    ids, records = find_discussions(gh, DECEMBER)
+    ids, records = find_discussions(gh, DECEMBER, {})
 
     assert len(ids) == 999
     assert [(r["reported"], r["split"], r["unique"]) for r in records] == [(999, False, 999)]
@@ -240,7 +240,7 @@ def completed(records: list[dict]) -> list[tuple[datetime, datetime]]:
 def test_a_month_at_the_cap_splits_into_weeks():
     gh = world(spread(1000, 1, 31))
 
-    ids, records = find_discussions(gh, DECEMBER)
+    ids, records = find_discussions(gh, DECEMBER, {})
 
     assert len(ids) == 1000
     assert (records[0]["reported"], records[0]["split"]) == (1000, True)
@@ -254,7 +254,7 @@ def test_a_week_at_the_cap_splits_into_days_and_the_slices_cover_the_window_once
     nodes = [node(i, n["createdAt"]) for i, n in enumerate(nodes)]  # distinct IDs
     gh = world(nodes)
 
-    ids, records = find_discussions(gh, DECEMBER)
+    ids, records = find_discussions(gh, DECEMBER, {})
 
     assert len(ids) == 1010
     assert [r["split"] for r in records][:3] == [True, False, True]
@@ -268,7 +268,7 @@ def test_a_single_day_at_the_cap_stops_the_run():
     gh = world(spread(1000, 3, 1))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_CAP_REACHED
 
@@ -279,7 +279,7 @@ def test_a_missing_id_fails_the_completeness_check():
     )
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_INCOMPLETE
 
@@ -289,7 +289,7 @@ def test_a_duplicate_that_takes_a_missing_ids_place_fails_the_completeness_check
     gh = scripted(search_page(3, [a, b], "p1", True), search_page(3, [b]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_INCOMPLETE
 
@@ -298,7 +298,7 @@ def test_duplicates_across_pages_are_deduplicated_and_counted():
     a, b, c = (node(i, f"2025-12-0{i + 1}T00:00:00Z") for i in (1, 2, 3))
     gh = scripted(search_page(3, [a, b], "p1", True), search_page(3, [b, c]))
 
-    ids, records = find_discussions(gh, DECEMBER)
+    ids, records = find_discussions(gh, DECEMBER, {})
 
     assert sorted(ids) == [a["id"], b["id"], c["id"]]
     assert (records[0]["unique"], records[0]["duplicates"], records[0]["kept"]) == (3, 1, 3)
@@ -308,7 +308,7 @@ def test_a_null_node_leaves_the_slice_short():
     gh = scripted(search_page(2, [node(1, "2025-12-02T00:00:00Z"), None]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_INCOMPLETE
 
@@ -318,7 +318,7 @@ def test_a_count_that_changes_between_pages_aborts():
     gh = scripted(search_page(2, [a], "p1", True), search_page(1, [b]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert (info.value.reason, info.value.detail) == (Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
 
@@ -335,7 +335,7 @@ def test_a_pager_that_never_ends_hits_the_request_ceiling():
     gh = endless_pager()
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_WORK_LIMIT
     # 31 days x 3 split levels x 100 pages of 10 per slice under the cap, doubled.
@@ -347,7 +347,7 @@ def test_a_split_that_never_shrinks_hits_the_slice_ceiling(monkeypatch):
     gh = world(spread(1000, 1, 31))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_WORK_LIMIT
     assert len(gh.requests) == 186  # 31 days x 3 split levels, doubled
@@ -364,7 +364,7 @@ def test_a_result_at_or_after_the_cutoff_aborts_and_leaves_no_trace(capsys, capl
     gh = world([node(2, "2025-12-02T00:00:00Z")], extra=leak)
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DEVELOPMENT)
+        find_discussions(gh, DEVELOPMENT, {})
 
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
     for sentinel in (BOUNDARY_ID, BOUNDARY_TIME, BOUNDARY_TIME[:19]):
@@ -377,7 +377,7 @@ def test_a_result_exactly_at_the_cutoff_is_a_boundary_violation(created):
     gh = world([], extra={at(2026, 5, 1): [node(1, created)]})
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DEVELOPMENT)
+        find_discussions(gh, DEVELOPMENT, {})
 
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
 
@@ -393,7 +393,7 @@ def test_results_outside_their_slice_are_dropped_and_only_counted(capsys, caplog
     ]
     gh = world([node(1, "2025-12-01T00:00:00Z")], extra={december: wrong})
 
-    ids, records = find_discussions(gh, DEVELOPMENT)
+    ids, records = find_discussions(gh, DEVELOPMENT, {})
 
     assert list(ids) == ["D_kwDO000001"]
     assert (records[0]["reported"], records[0]["unique"]) == (3, 3)
@@ -433,7 +433,7 @@ def test_a_malformed_node_aborts_as_an_invalid_response(bad):
     gh = scripted(search_page(1, [bad]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
     assert_no_sentinel("SENTINEL_43", exc=info.value)
@@ -445,7 +445,7 @@ def test_a_legacy_discussion_id_is_refused():
     )
 
     with pytest.raises(Refused) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.LEGACY_NODE_ID
 
@@ -459,7 +459,7 @@ def test_a_malformed_discussion_id_aborts_rather_than_counting_as_legacy(node_id
     gh = scripted(search_page(1, [{"id": node_id, "createdAt": "2025-12-02T00:00:00Z"}]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
 
@@ -468,7 +468,7 @@ def test_an_empty_node_from_another_result_type_is_skipped_and_leaves_the_slice_
     gh = scripted(search_page(2, [node(1, "2025-12-02T00:00:00Z"), {}]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_INCOMPLETE
 
@@ -486,7 +486,7 @@ def test_a_capped_page_with_a_boundary_node_aborts_before_any_split(capsys, capl
     gh = scripted(search_page(1000, nodes, "p1", True))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert (info.value.reason, len(gh.requests)) == (Reason.SEARCH_BOUNDARY_VIOLATION, 1)
     for sentinel in (CAPPED_BOUNDARY_ID, CAPPED_BOUNDARY_TIME, CAPPED_BOUNDARY_TIME[:19]):
@@ -498,7 +498,7 @@ def test_a_capped_day_with_a_boundary_node_is_a_boundary_violation_not_the_cap()
     gh = scripted(search_page(1000, [node(1, "2026-06-01T00:00:00Z")]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, (at(2025, 12, 3), at(2025, 12, 4)))
+        find_discussions(gh, (at(2025, 12, 3), at(2025, 12, 4)), {})
 
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
 
@@ -509,7 +509,7 @@ def test_a_legacy_id_earlier_on_the_page_does_not_hide_a_boundary_node():
     gh = scripted(search_page(1000, [legacy, node(1, "2026-06-01T00:00:00Z")]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
 
@@ -520,7 +520,7 @@ def test_a_changed_count_does_not_hide_a_boundary_node_on_a_later_page():
     gh = scripted(search_page(2, [a], "p1", True), search_page(3, [late]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
 
@@ -537,7 +537,7 @@ def test_a_count_that_is_not_an_exact_non_negative_integer_aborts(count):
     gh = scripted(page)
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
 
@@ -547,7 +547,7 @@ def test_a_later_page_reporting_true_for_one_aborts():
     gh = scripted(search_page(1, [a], "p1", True), search_page(True, [a]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
 
@@ -561,7 +561,7 @@ def test_a_split_parent_whose_children_report_nothing_aborts():
     gh = FakeGitHub(respond)
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert (info.value.reason, info.value.detail) == (
         Reason.SEARCH_SPLIT_MISMATCH,
@@ -596,11 +596,11 @@ def test_an_id_seen_on_a_capped_parent_must_reach_a_leaf(monkeypatch, substitute
 
     gh = FakeGitHub(respond)
     if not substituted:
-        ids, _ = find_discussions(gh, DECEMBER)
+        ids, _ = find_discussions(gh, DECEMBER, {})
         assert set(ids) == {a["id"], b["id"], d["id"]}
         return
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
     assert (info.value.reason, info.value.detail) == (
         Reason.SEARCH_SPLIT_MISMATCH,
         Detail.ID_MISSING,
@@ -616,7 +616,7 @@ def test_one_id_with_two_times_in_one_slice_aborts(pages):
         gh = scripted(search_page(1, [a], "p1", True), search_page(1, [a_later]))
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert (info.value.reason, info.value.detail) == (
         Reason.SEARCH_ID_CONFLICT,
@@ -629,7 +629,7 @@ def test_the_same_time_written_two_ways_is_not_a_conflict():
         search_page(1, [node(1, "2025-12-02T00:00:00Z"), node(1, "2025-12-02T01:00:00+01:00")])
     )
 
-    ids, _ = find_discussions(gh, DECEMBER)
+    ids, _ = find_discussions(gh, DECEMBER, {})
 
     assert list(ids) == ["D_kwDO000001"]
 
@@ -643,7 +643,7 @@ def test_one_id_with_two_times_across_slices_aborts_and_leaves_no_trace(capsys, 
     gh = world([december], extra={at(2026, 1, 1): [january]})
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DEVELOPMENT)
+        find_discussions(gh, DEVELOPMENT, {})
 
     assert (info.value.reason, info.value.detail) == (
         Reason.SEARCH_ID_CONFLICT,
@@ -660,7 +660,7 @@ def test_a_kept_id_in_two_leaves_aborts(monkeypatch):
     gh = world([node(1, "2025-12-02T00:00:00Z")])
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert (info.value.reason, info.value.detail) == (
         Reason.SEARCH_ID_CONFLICT,
@@ -682,7 +682,7 @@ def test_a_kept_id_in_two_leaves_aborts(monkeypatch):
 @pytest.mark.crosses_cutoff  # the server returns a post-cutoff result on purpose
 def test_a_bad_node_or_count_does_not_hide_a_boundary_node(first):
     with pytest.raises(Aborted) as info:
-        find_discussions(scripted(first), DECEMBER)
+        find_discussions(scripted(first), DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
 
@@ -701,7 +701,7 @@ def test_a_mismatch_one_level_down_aborts():
     gh = counts({search_query(DECEMBER): 1000, search_query(first_week): 1000})
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_SPLIT_MISMATCH
     assert len(gh.requests) == 1 + 1 + 7  # month, its first week, that week's days
@@ -712,7 +712,7 @@ def test_a_capped_last_day_reports_the_mismatch_before_the_cap():
     gh = counts({search_query(week): 1500, search_query((at(2025, 12, 7), week[1])): 1000})
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, week)
+        find_discussions(gh, week, {})
 
     assert info.value.reason == Reason.SEARCH_SPLIT_MISMATCH
 
@@ -730,7 +730,7 @@ def test_a_capped_page_and_its_child_disagreeing_on_a_time_aborts():
     gh = FakeGitHub(respond)
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert (info.value.reason, info.value.detail) == (
         Reason.SEARCH_ID_CONFLICT,
@@ -743,7 +743,7 @@ def test_children_reporting_more_than_their_parent_abort():
     gh = counts({search_query(DECEMBER): 1000, search_query(last_week): 1001})
 
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
 
     assert (info.value.reason, info.value.detail) == (
         Reason.SEARCH_SPLIT_MISMATCH,
@@ -759,7 +759,7 @@ def test_a_page_whose_nodes_are_not_a_list_aborts(nodes):
     page["data"]["search"]["nodes"] = nodes
 
     with pytest.raises(Aborted) as info:
-        find_discussions(scripted(page), DECEMBER)
+        find_discussions(scripted(page), DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
     assert_no_sentinel("SENTINEL_46", exc=info.value)
@@ -771,7 +771,7 @@ def test_a_later_page_whose_nodes_are_missing_aborts():
     del later["data"]["search"]["nodes"]
 
     with pytest.raises(Aborted) as info:
-        find_discussions(scripted(first, later), DECEMBER)
+        find_discussions(scripted(first, later), DECEMBER, {})
 
     assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
 
@@ -781,7 +781,7 @@ def test_a_later_page_whose_nodes_are_missing_aborts():
 
 def test_every_search_page_asks_for_10():
     gh = world(spread(25, 2, 20))
-    find_discussions(gh, DECEMBER)
+    find_discussions(gh, DECEMBER, {})
     assert gh.requests and {(r.variables or {})["first"] for r in gh.requests} == {10}
     assert all(r.single_attempt for r in gh.requests)
 
@@ -797,19 +797,45 @@ def test_a_search_that_ignores_its_date_bound_receives_exactly_10():
         return search_page(len(late), late[:first], "c1", True)
 
     gh = FakeGitHub(respond)
+    counts: dict[str, int] = {}
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, counts)
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
     assert len(gh.requests) == 1
     assert served_at_or_after_cutoff(gh) == 10
+    assert counts == {"crossed": 10}  # the same count, by the same mechanism, as the listing
 
 
 def test_a_search_page_larger_than_asked_for_aborts():
     nodes = [node(i, "2025-12-02T00:00:00Z") for i in range(11)]
     gh = FakeGitHub(lambda request: search_page(11, nodes))
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, {})
     assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+
+
+@pytest.mark.crosses_cutoff
+@pytest.mark.parametrize(
+    ("times", "crossed"),
+    [
+        (["2025-12-02T00:00:00Z", "2026-06-01T00:00:00Z"], 1),  # exactly at the cutoff
+        (["2026-06-02T00:00:00Z", "2025-12-02T00:00:00Z", "2026-07-01T01:00:00+01:00"], 2),
+        (["2026-06-02T00:00:00Z", "soon", "2026-06-02T00:00:00"], 1),  # unparseable, naive
+    ],
+)
+def test_a_search_crossing_records_the_post_cutoff_nodes_of_the_parsed_page(times, crossed):
+    nodes = [node(i, created) for i, created in enumerate(times)]
+    counts: dict[str, int] = {"fetched": 0}
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(search_page(len(nodes), nodes)), DECEMBER, counts)
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+    assert counts == {"fetched": 0, "crossed": crossed}
+
+
+def test_a_search_page_without_a_crossing_records_no_count():
+    counts: dict[str, int] = {}
+    find_discussions(world([node(1, "2025-12-02T00:00:00Z")]), DECEMBER, counts)
+    assert counts == {}
 
 
 @pytest.mark.crosses_cutoff
@@ -818,9 +844,11 @@ def test_an_oversized_search_page_counts_as_a_boundary_violation_first():
         node(99, "2026-06-02T00:00:00Z")
     ]
     gh = FakeGitHub(lambda request: search_page(11, nodes))
+    counts: dict[str, int] = {}
     with pytest.raises(Aborted) as info:
-        find_discussions(gh, DECEMBER)
+        find_discussions(gh, DECEMBER, counts)
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+    assert counts == {"crossed": 1}
 
 
 @pytest.mark.plants_guard_violation
