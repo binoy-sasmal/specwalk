@@ -258,12 +258,12 @@ A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, 
 _Avoid_: Safe query
 
 **Category listing**:
-How phase 1 finds discussions: the pinned category's discussions, read oldest first with their IDs and creation times only, with windows applied client-side. Search is kept only as an independent completeness check on it (ADR 0034).
+How phase 1 finds discussions: the pinned category's discussions, read oldest first in pages of 10 with their IDs and creation times only, with windows applied client-side. Search is kept only as an independent completeness check on it (ADR 0034).
 _Avoid_: Discussion search (for discovery)
 
 **Boundary probe**:
-In the category listing's last 60 days before a window's end, a request that reads only the next discussion's creation time, with no ID and no cursor. The discussion is fetched only if that time is before the end; the first time at or after it ends the listing and is discarded (ADR 0034).
+In the category listing's last 120 days before a window's end, a request that reads only the next discussion's creation time, with no ID and no cursor. The discussion is fetched only if that time is before the end; the first time at or after it ends the listing and is discarded (ADR 0034).
 
 **Slice**:
-A half-open UTC piece of a collection window that one discussion search covers (since ADR 0034, in the search check only): a calendar month, or a 7-day or 1-day run split from a slice that reached the 1,000-result cap. Each slice is checked for completeness on its own (ADR 0027). A slice that reached the cap is a split parent: its children's reported counts must add up to its own. A slice that was paged rather than split is a leaf, and only leaves keep IDs (ADR 0029).
+A half-open UTC piece of a collection window that one discussion search covers (since ADR 0034, in the search check only): a calendar month, or a 7-day or 1-day run split from a slice that reached the 1,000-result cap. Each slice is reconciled to its own reported count (ADR 0027), which doesn't make it complete (ADR 0034). A slice that reached the cap is a split parent: its children's reported counts must add up to its own. A slice that was paged rather than split is a leaf, and only leaves keep IDs (ADR 0029).
 _Avoid_: Chunk, batch
