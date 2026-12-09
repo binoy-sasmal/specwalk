@@ -63,7 +63,7 @@ Both used the search of ADR 0027. Their attempt-log lines are on the local branc
 | `b29c5c61bfd040fda66b4d9c89b0405b` | 2026-12-08T20:23:18Z | aborted, `transport_error`, at 20:24:43Z: the search completed and the first discussion fetch failed (fixed by #66, ADR 0033) | `{}` (recorded before `fetched` existed) |
 | `a1833d60d8894f2a93bcefbe5d46a74e` | 2026-12-08T20:53:27Z | completed at 20:56:15Z | `found` 245, `in_category` 20, `out_of_category` 225, `bots` 1 |
 
-The second attempt's manifests (`bots.json`, `metadata-development.json`) were committed on that local branch only: never pushed, frozen or used. No discussion text was read in either attempt.
+The second attempt's manifests (`bots.json`, `metadata-development.json`) were committed on that local branch only: never pushed or frozen, and not used as the study population or bot list; their counts were used to diagnose the discovery failure. Neither attempt collected discussion text.
 
 ## What this shows
 
