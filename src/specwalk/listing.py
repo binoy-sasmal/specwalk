@@ -213,10 +213,11 @@ def list_discussions(
 
 def check_against_search(
     gh: GitHub, category_id: str, span: Span, listed: Mapping[str, str], counts: dict[str, int]
-) -> list[dict]:
+) -> tuple[list[dict], int]:
     """Search as an independent, one-way check: a pinned-category hit missing from the listing
     aborts, and a hit the listing has must carry the same instant. Returns the search's slice
-    records; other categories are neither counted nor kept."""
+    records and the number of hits the listing has, each checked against it (ADR 0037); other
+    categories are neither counted nor kept."""
     hits, slices = find_discussions(gh, span, counts)  # a search crossing records `crossed`
     for node_id, created in hits.items():
         if node_id in listed and not same_instant(created, listed[node_id]):
@@ -241,4 +242,4 @@ def check_against_search(
                 raise Aborted(Reason.LISTING_RESPONSE_INVALID)
             if category["id"] == category_id:
                 raise Aborted(Reason.LISTING_INCOMPLETE)
-    return slices
+    return slices, len(hits.keys() & listed.keys())
