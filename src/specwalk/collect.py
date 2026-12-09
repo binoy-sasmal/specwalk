@@ -11,20 +11,26 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from specwalk import paths
-from specwalk.attempts import Aborted, Command, Reason, attempt
+from specwalk.attempts import Aborted, Command, Detail, Reason, Refused, attempt
 from specwalk.clock import Clock, iso_z, utc_now
 from specwalk.corpus import CUTOFF, PINNED_SHA
 from specwalk.frozen_setup import Phase, require_frozen
 from specwalk.github import GitHub
+from specwalk.listing import check_against_search, list_discussions, same_instant
 from specwalk.manifests import shared_fields, write_atomic
 from specwalk.paging import next_cursor
 from specwalk.protocol_timestamps import fetch_comments
-from specwalk.search import find_discussions
 from specwalk.windows import WINDOWS, Span, contains
 from specwalk.worktree import clean_head
 
 WINDOW = "development"  # the bot list is built from this window only (ADR 0021)
 PHASE_MANIFEST = "metadata-development.json"
+# Reconciliation (ADR 0034, pre-registration section 16, 2026-12-09): exploration counted 631
+# Request Help discussions in the development window through the listing
+# (docs/exploration/2026-12-05-reference-project-selection.md, Renovate row). A listing that
+# differs by more than 15 is refused, and its output isn't used until investigated.
+EXPLORATION_DEVELOPMENT_COUNT = 631
+RECONCILIATION_TOLERANCE = 15
 # about-us.md at the corpus commit names no account as automation (pre-registration §16,
 # 2026-12-07), checked by the author; a constant, so phase 1 reads no file text.
 USER_ADDITIONS = {
@@ -321,31 +327,35 @@ def collect_metadata(
         specwalk_commit = code_state()
         gate, verified = require_frozen(
             Phase.METADATA, fetch_comments(gh), manifests_dir
-        )  # before any search
+        )  # before any listing
         identities = json.loads(verified["identities.json"])  # the attested bytes, not a re-read
         if identities.get("corpus_sha") != PINNED_SHA:  # frozen at stage A; no history re-fetch
             raise Aborted(Reason.IDENTITIES_CORPUS_MISMATCH)
         if not (
             _pinned(identities.get("repository_node_id"), "R_")
             and _pinned(identities.get("category_node_id"), "DIC_")
-        ):  # checked before any search, so a bad ID can't pass as an empty or off-category run
+        ):  # checked before any listing, so a bad ID can't pass as an empty run
             raise Aborted(Reason.IDENTITIES_IDS_INVALID)
         span = WINDOWS[WINDOW]
-        found, slices = find_discussions(gh, span)
+        category_id = identities["category_node_id"]
+        run.counts = {}  # a crossing records `crossed` here before it aborts (ADR 0034)
+        listed, listing = list_discussions(gh, category_id, span, run.counts)
+        search_check = check_against_search(gh, category_id, span, listed, run.counts)
+        if abs(len(listed) - EXPLORATION_DEVELOPMENT_COUNT) > RECONCILIATION_TOLERANCE:
+            run.counts = {"listed": len(listed)}  # the one count the refusal records
+            raise Refused(Reason.LISTING_RECONCILIATION)
         kept = []
         run.counts = {"fetched": 0}  # what an abort records; replaced by the final counts
-        for discussion_id in found:
-            fetched = fetch_discussion(gh, discussion_id, span, identities["category_node_id"])
-            run.counts["fetched"] += 1
-            if fetched is not None:
-                kept.append(fetched)
+        for discussion_id, listed_at in listed.items():
+            fetched = fetch_discussion(gh, discussion_id, span, category_id)
+            if fetched is None:  # moved out of the category since it was listed
+                raise Aborted(Reason.LISTING_UNSTABLE, Detail.CATEGORY_CHANGED)
+            if not same_instant(fetched["createdAt"], listed_at):
+                raise Aborted(Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
+            run.counts["fetched"] += 1  # fetched in full
+            kept.append(fetched)
         bots = bot_list(kept)
-        run.counts = {
-            "found": len(found),
-            "out_of_category": len(found) - len(kept),
-            "in_category": len(kept),
-            "bots": len(bots),
-        }
+        run.counts = {"listed": len(listed), "bots": len(bots)}
         # Provenance first: a failure here must leave no raw file behind (ADR 0030).
         shared = shared_fields(clock, gh, specwalk_commit, identities["corpus_sha"])
         shared["attempt"] = run.id  # binds both manifests and the raw file to this one attempt
@@ -360,16 +370,15 @@ def collect_metadata(
             | {
                 "window": {"name": WINDOW, "start": iso_z(span[0]), "end": iso_z(span[1])},
                 "gate": gate,
-                "slices": slices,
+                "listing": listing,
+                "search_check": search_check,
                 "counts": run.counts,
                 "raw_file": raw_name,
             },
         )
     counts = run.counts
     print(
-        f"phase 1 complete: {counts['found']} discussions found, "
-        f"{counts['out_of_category']} outside the category, {counts['in_category']} kept, "
-        f"{counts['bots']} bots"
+        f"phase 1 complete: {counts['listed']} discussions listed and kept, {counts['bots']} bots"
     )
     print(
         f"next: commit manifests/bots.json and manifests/{PHASE_MANIFEST} and merge them to main; "

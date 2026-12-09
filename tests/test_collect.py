@@ -10,18 +10,28 @@ from datetime import datetime
 import pytest
 from conftest import assert_no_sentinel, search_bounds
 from test_frozen_setup import stamp
+from test_listing import page as listing_page
 from test_search import search_page
 from test_stage_a import SHARED, clean, clock, entries
 
 import specwalk.github
-from specwalk import cli, collect, paths, protocol_timestamps, search
-from specwalk.attempts import Aborted, Reason, Refused
+from specwalk import cli, collect, listing, paths, protocol_timestamps, search
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.collect import bot_list, collect_metadata, fetch_discussion
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub
 from specwalk.windows import WINDOWS
 
 DEVELOPMENT = WINDOWS["development"]
+REAL_RECONCILIATION = (collect.EXPLORATION_DEVELOPMENT_COUNT, collect.RECONCILIATION_TOLERANCE)
+
+
+@pytest.fixture(autouse=True)
+def reconciliation_off(monkeypatch):
+    """Synthetic worlds list a handful of discussions; the 631 ± 15 rule has its own tests."""
+    monkeypatch.setattr(collect, "RECONCILIATION_TOLERANCE", 10**9)
+
+
 PINNED = "DIC_pinned"
 
 BEFORE = "2026-05-31T23:59:59Z"
@@ -480,11 +490,12 @@ IDENTITIES = json.dumps(PINNED_IDS | {"corpus_sha": PINNED_SHA}).encode()
 FROZEN_AT = "2026-12-08T10:00:00Z"
 FROZEN_BY = {"comment_id": "IC_frozen", "created_at": FROZEN_AT}
 SENTINEL = "SENTINEL-login-12"
-COUNTS = {"found": 3, "out_of_category": 1, "in_category": 2, "bots": 1}
+COUNTS = {"listed": 2, "bots": 1}
 
 
 def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) -> FakeGitHub:
-    """Issue #1 comments freezing `frozen` as identities.json, the search, and the discussions."""
+    """Issue #1 comments freezing `frozen` as identities.json, the listing, the search, the
+    category lookup and the discussions."""
     stamped = stamp(FROZEN_AT, {"identities.json": frozen}, "IC_frozen")
     issue = {
         "id": "I_1",
@@ -506,7 +517,30 @@ def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) 
                 for d in discussions
                 if start <= datetime.fromisoformat(d["createdAt"]) <= last
             ]
-            return search_page(len(hits), hits)
+            offset, size = int(request.variables["after"] or 0), request.variables["first"]
+            more = offset + size < len(hits)
+            return search_page(len(hits), hits[offset : offset + size], str(offset + size), more)
+        if request.target == listing._LISTING_QUERY:
+            mine = sorted(
+                (d for d in discussions if (d.get("category") or {}).get("id") == PINNED),
+                key=lambda d: d["createdAt"],
+            )
+            start = int(request.variables["after"][1:]) if request.variables["after"] else 0
+            chunk = mine[start : start + request.variables["first"]]
+            nodes_ = [{"id": d["id"], "createdAt": d["createdAt"]} for d in chunk]
+            return listing_page(nodes_, start + len(chunk), start + len(chunk) < len(mine))
+        if request.target == listing._PROBE_QUERY:
+            mine = sorted(
+                (d for d in discussions if (d.get("category") or {}).get("id") == PINNED),
+                key=lambda d: d["createdAt"],
+            )
+            start = int(request.variables["after"][1:]) if request.variables["after"] else 0
+            nodes_ = [{"createdAt": mine[start]["createdAt"]}] if start < len(mine) else []
+            return {"data": {"repository": {"discussions": {"nodes": nodes_}}}}
+        if request.target == listing._CATEGORY_QUERY:
+            by_id = {d["id"]: d for d in discussions}
+            items = [{"id": i, "category": by_id[i]["category"]} for i in request.variables["ids"]]
+            return {"data": {"nodes": items}}
         return nodes(request)
 
     return FakeGitHub(respond, version="2.99.0")
@@ -585,11 +619,20 @@ def test_phase_1_records_the_gate_slices_and_counts(tmp_path):
             "end": "2026-06-01T00:00:00Z",
         },
         "gate": {"identities.json": {"admitting": FROZEN_BY, "attesting": FROZEN_BY}},
-        "slices": manifest["slices"],
+        "listing": {
+            "page_size": 10,
+            "margin_days": 120,
+            "pages": 1,
+            "probes": 0,
+            "before_window": 0,
+            "listed": 2,
+        },
+        "search_check": manifest["search_check"],
         "counts": COUNTS,
         "raw_file": raw.name,
     }
-    assert [s["kept"] for s in manifest["slices"]] == [0, 2, 0, 1, 0, 0]  # one per month
+    # The search check's slices, one per month; its hits include the off-category discussion.
+    assert [s["kept"] for s in manifest["search_check"]] == [0, 2, 0, 1, 0, 0]
     outcome = entries(manifests)[-1]
     assert (outcome["outcome"], outcome["counts"]) == ("completed", COUNTS)
 
@@ -634,7 +677,14 @@ def test_phase_1_sends_only_metadata_queries_besides_the_gate(tmp_path):
         "number": 1,
         "after": None,
     }
-    metadata = {search._SEARCH_QUERY, collect._DISCUSSION_QUERY, collect._REPLIES_QUERY}
+    metadata = {
+        listing._LISTING_QUERY,
+        listing._PROBE_QUERY,
+        listing._CATEGORY_QUERY,
+        search._SEARCH_QUERY,
+        collect._DISCUSSION_QUERY,
+        collect._REPLIES_QUERY,
+    }
     assert rest and all(r.target in metadata for r in rest)
     for query in metadata:
         assert "title" not in query and "body" not in query
@@ -643,7 +693,7 @@ def test_phase_1_sends_only_metadata_queries_besides_the_gate(tmp_path):
 def test_phase_1_prints_counts_and_the_merge_instruction_only(tmp_path, capsys):
     run_phase1(tmp_path, phase1_fake(WORLD))
     assert capsys.readouterr().out.splitlines() == [
-        "phase 1 complete: 3 discussions found, 1 outside the category, 2 kept, 1 bots",
+        "phase 1 complete: 2 discussions listed and kept, 1 bots",
         "next: commit manifests/bots.json and manifests/metadata-development.json and merge them "
         "to main; phase 2 refuses until bots.json is frozen",
     ]
@@ -826,8 +876,8 @@ def test_an_aborted_fetch_records_how_many_discussions_were_fetched(tmp_path):
     with pytest.raises(specwalk.github.TransportError):
         run_phase1(tmp_path, gh)
     outcome = entries(tmp_path / "manifests")[-1]
-    # d1 kept and d2 off-category both count: fetched is every discussion fetched in full.
-    assert (outcome["reason"], outcome["counts"]) == ("transport_error", {"fetched": 2})
+    # Only listed discussions are fetched: d1 in full, then d3 fails; d2 is in another category.
+    assert (outcome["reason"], outcome["counts"]) == ("transport_error", {"fetched": 1})
     assert not paths.RAW_DIR.exists()
 
 
@@ -838,11 +888,11 @@ def test_a_run_refused_before_fetching_records_no_counts(tmp_path):
     assert entries(tmp_path / "manifests")[-1]["counts"] == {}
 
 
-def test_an_empty_category_id_aborts_rather_than_counting_as_out_of_category(tmp_path):
+def test_an_empty_category_id_aborts_rather_than_passing_the_search_check(tmp_path):
     gh = phase1_fake([*WORLD, discussion(4) | {"category": {"id": ""}}])
     with pytest.raises(Aborted) as info:
         run_phase1(tmp_path, gh)
-    assert info.value.reason == Reason.METADATA_NODE_INVALID
+    assert info.value.reason == Reason.LISTING_RESPONSE_INVALID
     assert entries(tmp_path / "manifests")[-1]["outcome"] == "aborted"
     assert not paths.RAW_DIR.exists()
 
@@ -955,7 +1005,9 @@ def warned_boundary_runner(fake: FakeGitHub):
 
     def run(args, stdin):
         body = json.loads(stdin.decode("utf-8"))
-        response = fake.graphql(body["query"], body["variables"])
+        # Behind GhTransport the retry policy is the transport's (test_github); flag the request
+        # as sent so the listing guard checks fields and counts, not a flag gh never sees.
+        response = fake.graphql(body["query"], body["variables"], single_attempt=True)
         if body["query"] == search._SEARCH_QUERY:
             response["data"]["search"]["nodes"].append({"id": HOLDOUT_ID, "createdAt": AT_CUTOFF})
             warning = {"type": "DEPRECATION", "data": {"next_global_id": HOLDOUT_ID}}
@@ -965,6 +1017,7 @@ def warned_boundary_runner(fake: FakeGitHub):
     return run
 
 
+@pytest.mark.crosses_cutoff
 def test_a_warning_naming_a_boundary_result_never_shows_its_id(monkeypatch, tmp_path, capsys):
     # The CLI builds its own GhTransport; only gh itself and the git check are stood in for.
     monkeypatch.setattr(specwalk.github, "_run_gh", warned_boundary_runner(phase1_fake(WORLD)))
@@ -975,9 +1028,180 @@ def test_a_warning_naming_a_boundary_result_never_shows_its_id(monkeypatch, tmp_
     err = captured.err.splitlines()
     assert err[0] == "graphql warning: DEPRECATION"  # the first slice aborts
     assert err[1].startswith("aborted: search_boundary_violation (error record: ")
+    outcome = entries(tmp_path / "manifests")[-1]  # the same count a listing crossing records
+    assert (outcome["reason"], outcome["counts"]) == ("search_boundary_violation", {"crossed": 1})
     assert any(paths.ERRORS_DIR.iterdir())  # the error record is among the files checked
     assert all(HOLDOUT_ID not in line for line in err)
     assert_no_sentinel(HOLDOUT_ID, folder=tmp_path)
+
+
+def plain_runner(fake: FakeGitHub):
+    """gh as a subprocess that serves `fake`."""
+
+    def run(args, stdin):
+        body = json.loads(stdin.decode("utf-8"))
+        # Behind GhTransport the retry policy is the transport's (test_github); flag the request
+        # as sent so the listing guard checks fields and counts, not a flag gh never sees.
+        response = fake.graphql(body["query"], body["variables"], single_attempt=True)
+        return subprocess.CompletedProcess(args, 0, json.dumps(response).encode(), b"")
+
+    return run
+
+
+LATE = "2026-07-17T13:13:13Z"  # a post-cutoff time that must never be shown
+
+
+@pytest.mark.crosses_cutoff
+def test_a_crossing_records_only_its_count_and_shows_nothing_of_the_discussion(
+    monkeypatch, tmp_path, capsys
+):
+    late = discussion(9, created=LATE) | {"id": HOLDOUT_ID}  # same page of 10 as WORLD
+    monkeypatch.setattr(specwalk.github, "_run_gh", plain_runner(phase1_fake([*WORLD, late])))
+    monkeypatch.setattr(cli, "collect_metadata", lambda gh: run_phase1(tmp_path, gh)[0])
+    assert cli.main(["collect", "metadata"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("aborted: listing_boundary_crossed (error record: ")
+    outcome = entries(tmp_path / "manifests")[-1]
+    assert (outcome["reason"], outcome["counts"]) == ("listing_boundary_crossed", {"crossed": 1})
+    assert any(paths.ERRORS_DIR.iterdir())  # the error record is among the files checked
+    assert not (paths.RAW_DIR / "metadata").exists()
+    for sentinel in (HOLDOUT_ID, LATE, LATE[:10]):
+        assert sentinel not in captured.out + captured.err
+        assert_no_sentinel(sentinel, folder=tmp_path)
+
+
+def test_phase_1_reaches_probe_mode_and_stops_at_the_cutoff_end_to_end(tmp_path, capsys):
+    # Four a day through May, then one after the cutoff: pages of 10, then probe and fetch.
+    dense = [
+        discussion(100 + i, created=f"2026-05-{1 + i // 4:02d}T{6 * (i % 4):02d}:00:00Z")
+        for i in range(124)
+    ]
+    late = discussion(9, created=LATE) | {"id": HOLDOUT_ID}
+    gh = phase1_fake([*WORLD, *dense, late])
+    run_phase1(tmp_path, gh)
+    manifest = json.loads(
+        (tmp_path / "manifests" / "metadata-development.json").read_text(encoding="utf-8")
+    )
+    assert manifest["counts"] == {"listed": 126, "bots": 1}
+    assert manifest["listing"]["probes"] > 0 and manifest["listing"]["pages"] == 1
+    assert gh.requests[-1].target != listing._PROBE_QUERY  # fetches follow the listing
+    assert (
+        sum(r.target == listing._PROBE_QUERY for r in gh.requests)
+        == (manifest["listing"]["probes"])
+    )
+    for sentinel in (HOLDOUT_ID, LATE, LATE[:10]):
+        assert_no_sentinel(sentinel, capsys=capsys, folder=tmp_path)
+
+
+def test_a_listed_discussion_found_in_another_category_aborts(tmp_path):
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+
+    def moved(request):
+        response = respond(request)
+        if request.target == collect._DISCUSSION_QUERY and request.variables["id"] == "D_d3":
+            response["data"]["node"]["category"] = {"id": "DIC_other"}
+        return response
+
+    gh._respond = moved
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert (info.value.reason, info.value.detail) == (
+        Reason.LISTING_UNSTABLE,
+        Detail.CATEGORY_CHANGED,
+    )
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}  # d1 in full only
+    assert not paths.RAW_DIR.exists()
+
+
+def test_a_fetched_discussion_at_another_instant_than_listed_aborts(tmp_path):
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+
+    def shifted(request):
+        response = respond(request)
+        if request.target == collect._DISCUSSION_QUERY and request.variables["id"] == "D_d3":
+            response["data"]["node"]["createdAt"] = "2026-03-03T03:03:04Z"
+        return response
+
+    gh._respond = shifted
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}
+
+
+FRACTIONAL = "2026-03-03T03:03:03.500Z"
+
+
+@pytest.mark.parametrize(
+    ("fetched_at", "passes"), [(FRACTIONAL, True), ("2026-03-03T03:03:03.000Z", False)]
+)
+def test_a_fractional_creation_time_is_compared_in_full_against_the_fetch(
+    tmp_path, fetched_at, passes
+):
+    """Counterexample L02: listed at .500Z; the same instant passes, .000Z aborts."""
+    gh = phase1_fake([*WORLD[:2], WORLD[2] | {"createdAt": FRACTIONAL}])
+    respond = gh._respond
+
+    def fetched(request):
+        response = respond(request)
+        if request.target == collect._DISCUSSION_QUERY and request.variables["id"] == "D_d3":
+            response["data"]["node"]["createdAt"] = fetched_at
+        return response
+
+    gh._respond = fetched
+    if passes:
+        run_phase1(tmp_path, gh)
+        return
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}  # at the fetch
+
+
+def test_the_reconciliation_constants_are_the_exploration_count_and_15():
+    assert REAL_RECONCILIATION == (631, 15)
+
+
+@pytest.mark.parametrize(
+    ("expected", "refused"), [(17, False), (18, True), (-13, False), (-14, True)]
+)
+def test_a_listing_more_than_15_from_the_exploration_count_is_refused(
+    tmp_path, monkeypatch, expected, refused
+):
+    monkeypatch.setattr(collect, "EXPLORATION_DEVELOPMENT_COUNT", expected)
+    monkeypatch.setattr(collect, "RECONCILIATION_TOLERANCE", 15)
+    gh = phase1_fake(WORLD)  # lists 2
+    if not refused:
+        run_phase1(tmp_path, gh)
+        return
+    with pytest.raises(Refused) as info:
+        run_phase1(tmp_path, gh)
+    assert info.value.reason == Reason.LISTING_RECONCILIATION
+    outcome = entries(tmp_path / "manifests")[-1]
+    assert (outcome["outcome"], outcome["counts"]) == ("refused", {"listed": 2})
+    assert not paths.RAW_DIR.exists()
+    assert not any(gh_request.target == collect._DISCUSSION_QUERY for gh_request in gh.requests)
+
+
+def test_an_advertised_next_page_that_comes_back_empty_aborts_though_search_misses_it(tmp_path):
+    dense = [discussion(100 + i, created=f"2026-05-{1 + i // 4:02d}T00:00:00Z") for i in range(40)]
+    gh = phase1_fake([*WORLD, *dense])
+    respond = gh._respond
+
+    def cut(request):
+        if request.target == listing._PROBE_QUERY:  # the rest of the category goes missing
+            return {"data": {"repository": {"discussions": {"nodes": []}}}}
+        if request.target == search._SEARCH_QUERY:  # and search never saw it
+            return search_page(0, [])
+        return respond(request)
+
+    gh._respond = cut
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
+    assert not paths.RAW_DIR.exists()
 
 
 @pytest.mark.parametrize(

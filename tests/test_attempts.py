@@ -144,6 +144,12 @@ def test_detail_comes_from_a_closed_set():
         "children_exceed",
         "children_short",
         "id_missing",
+        "order_decreased",
+        "probe_mismatch",
+        "duplicate_id",
+        "category_changed",
+        "premature_end",
+        "time_mismatch",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -186,6 +192,14 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.CHILDREN_EXCEED,
             Detail.CHILDREN_SHORT,
             Detail.ID_MISSING,
+        },
+        Reason.LISTING_UNSTABLE: {
+            Detail.ORDER_DECREASED,
+            Detail.PROBE_MISMATCH,
+            Detail.DUPLICATE_ID,
+            Detail.CATEGORY_CHANGED,
+            Detail.PREMATURE_END,
+            Detail.TIME_MISMATCH,
         },
     }
 
@@ -238,7 +252,7 @@ def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its
         Command.COLLECT_METADATA: Allowed(
             frozenset({"metadata"}),
             frozenset({"development"}),
-            frozenset({"found", "out_of_category", "in_category", "bots", "fetched"}),
+            frozenset({"listed", "bots", "fetched", "crossed"}),
         ),
     }
 
@@ -280,6 +294,16 @@ def test_an_aborted_run_with_counts_that_are_not_a_dict_still_records_its_outcom
             raise TransportError(1)
     outcome = read_entries(log)[-1]
     assert (outcome["reason"], outcome["counts"]) == ("transport_error", {})
+
+
+def test_a_reconciliation_refusal_records_the_count_it_judged(tmp_path):
+    log = tmp_path / "attempts.jsonl"
+    with pytest.raises(Refused):
+        with attempt(log, clock, Command.COLLECT_METADATA) as run:
+            run.counts = {"listed": 700}
+            raise Refused(Reason.LISTING_RECONCILIATION)
+    outcome = read_entries(log)[-1]
+    assert (outcome["reason"], outcome["counts"]) == ("listing_reconciliation", {"listed": 700})
 
 
 def test_a_refused_run_records_no_counts(tmp_path, synthetic_rules):
