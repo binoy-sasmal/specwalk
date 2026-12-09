@@ -1,0 +1,105 @@
+{
+  "attempt": "7382b6d5b19447a5bc5acb42044dec36",
+  "corpus_sha": "6f9411c7d48238544861baca9b6b484d73899b39",
+  "counts": {
+    "bots": 1,
+    "listed": 631
+  },
+  "extracted_at": "2026-12-09T21:22:41Z",
+  "gate": {
+    "identities.json": {
+      "admitting": {
+        "comment_id": "IC_kwDOWIG1Fc8AAAABwvG0LQ",
+        "created_at": "2026-12-09T20:56:49Z"
+      },
+      "attesting": {
+        "comment_id": "IC_kwDOWIG1Fc8AAAABvi-g0g",
+        "created_at": "2026-12-07T14:49:02Z"
+      }
+    }
+  },
+  "gh_version": "2.98.0",
+  "listing": {
+    "before_window": 8572,
+    "listed": 631,
+    "margin_days": 120,
+    "page_size": 10,
+    "pages": 878,
+    "probes": 424
+  },
+  "raw_file": "development-7382b6d5b19447a5bc5acb42044dec36.json",
+  "search_check": [
+    {
+      "duplicates": 0,
+      "end": "2026-01-01T00:00:00Z",
+      "kept": 33,
+      "out_of_window": 0,
+      "query": "repo:renovatebot/renovate created:2025-12-01T00:00:00+00:00..2025-12-31T23:59:59+00:00",
+      "reported": 33,
+      "split": false,
+      "start": "2025-12-01T00:00:00Z",
+      "unique": 33
+    },
+    {
+      "duplicates": 0,
+      "end": "2026-02-01T00:00:00Z",
+      "kept": 35,
+      "out_of_window": 0,
+      "query": "repo:renovatebot/renovate created:2026-01-01T00:00:00+00:00..2026-01-31T23:59:59+00:00",
+      "reported": 35,
+      "split": false,
+      "start": "2026-01-01T00:00:00Z",
+      "unique": 35
+    },
+    {
+      "duplicates": 0,
+      "end": "2026-03-01T00:00:00Z",
+      "kept": 45,
+      "out_of_window": 0,
+      "query": "repo:renovatebot/renovate created:2026-02-01T00:00:00+00:00..2026-02-28T23:59:59+00:00",
+      "reported": 45,
+      "split": false,
+      "start": "2026-02-01T00:00:00Z",
+      "unique": 45
+    },
+    {
+      "duplicates": 0,
+      "end": "2026-04-01T00:00:00Z",
+      "kept": 45,
+      "out_of_window": 0,
+      "query": "repo:renovatebot/renovate created:2026-03-01T00:00:00+00:00..2026-03-31T23:59:59+00:00",
+      "reported": 45,
+      "split": false,
+      "start": "2026-03-01T00:00:00Z",
+      "unique": 45
+    },
+    {
+      "duplicates": 0,
+      "end": "2026-05-01T00:00:00Z",
+      "kept": 43,
+      "out_of_window": 0,
+      "query": "repo:renovatebot/renovate created:2026-04-01T00:00:00+00:00..2026-04-30T23:59:59+00:00",
+      "reported": 43,
+      "split": false,
+      "start": "2026-04-01T00:00:00Z",
+      "unique": 43
+    },
+    {
+      "duplicates": 0,
+      "end": "2026-06-01T00:00:00Z",
+      "kept": 45,
+      "out_of_window": 0,
+      "query": "repo:renovatebot/renovate created:2026-05-01T00:00:00+00:00..2026-05-31T23:59:59+00:00",
+      "reported": 45,
+      "split": false,
+      "start": "2026-05-01T00:00:00Z",
+      "unique": 45
+    }
+  ],
+  "specwalk_commit": "a1cb0d94be301382a4e3b4867125733a306ac0b4",
+  "window": {
+    "end": "2026-06-01T00:00:00Z",
+    "name": "development",
+    "start": "2025-12-01T00:00:00Z"
+  }
+}

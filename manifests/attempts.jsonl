@@ -12,3 +12,5 @@
 {"at":"2026-12-08T20:56:15Z","attempt":"a1833d60d8894f2a93bcefbe5d46a74e","counts":{"bots":1,"found":245,"in_category":20,"out_of_category":225},"detail":null,"event":"outcome","outcome":"completed","reason":null}
 {"at":"2026-12-09T20:20:18Z","attempt":"53d7b74e347e4f1fa28c96262b2b060b","command":"collect-metadata","event":"start","phase":"metadata","window":"development"}
 {"at":"2026-12-09T20:29:53Z","attempt":"53d7b74e347e4f1fa28c96262b2b060b","counts":{},"detail":null,"event":"outcome","outcome":"aborted","reason":"transport_error"}
+{"at":"2026-12-09T20:57:31Z","attempt":"7382b6d5b19447a5bc5acb42044dec36","command":"collect-metadata","event":"start","phase":"metadata","window":"development"}
+{"at":"2026-12-09T21:22:41Z","attempt":"7382b6d5b19447a5bc5acb42044dec36","counts":{"bots":1,"listed":631},"detail":null,"event":"outcome","outcome":"completed","reason":null}

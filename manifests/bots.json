@@ -1,0 +1,19 @@
+{
+  "attempt": "7382b6d5b19447a5bc5acb42044dec36",
+  "bots": [
+    {
+      "database_id": 41898282,
+      "login": "github-actions"
+    }
+  ],
+  "corpus_sha": "6f9411c7d48238544861baca9b6b484d73899b39",
+  "extracted_at": "2026-12-09T21:22:41Z",
+  "gh_version": "2.98.0",
+  "specwalk_commit": "a1cb0d94be301382a4e3b4867125733a306ac0b4",
+  "user_additions": {
+    "accounts": [],
+    "corpus_sha": "6f9411c7d48238544861baca9b6b484d73899b39",
+    "path": "docs/usage/about-us.md",
+    "result": "none"
+  }
+}
