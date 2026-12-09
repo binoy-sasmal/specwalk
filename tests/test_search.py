@@ -903,8 +903,8 @@ def test_the_last_second_of_the_pre_window_is_kept():
 
 
 def test_results_outside_their_slice_but_inside_the_outer_window_are_still_dropped():
-    wrong = [node(7, "2025-05-31T23:59:59Z"), node(8, "2025-09-15T00:00:00Z")]
-    gh = world([], extra={at(2025, 6, 1): wrong})
+    inside = [node(7, "2025-11-15T00:00:00Z"), node(8, "2025-09-15T00:00:00Z")]
+    gh = world([], extra={at(2025, 6, 1): inside})
     counts: dict[str, int] = {}
     ids, records = find_discussions(gh, PRE_WINDOW, counts)
     assert ids == {} and counts == {}

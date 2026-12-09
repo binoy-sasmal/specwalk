@@ -451,6 +451,19 @@ def test_a_fetch_that_differs_from_its_probe_aborts():
     assert (error.reason, error.detail) == (Reason.LISTING_UNSTABLE, Detail.PROBE_MISMATCH)
 
 
+def test_a_probe_mode_fetch_with_two_discussions_aborts():
+    items = ending({"id": "D_x", "createdAt": "2026-05-31T08:00:00Z"})
+
+    def tamper(request, response):
+        if fetched_one(request, response, "D_x"):
+            nodes = response["data"]["repository"]["discussions"]["nodes"]
+            nodes.append({"id": "D_y", "createdAt": "2026-05-31T09:00:00Z"})
+        return response
+
+    error, _ = aborted(served(items, tamper))
+    assert error.reason == Reason.LISTING_RESPONSE_INVALID
+
+
 def test_a_fetch_at_the_probe_cursor_with_no_discussion_is_a_premature_end():
     """Re-audit L04: emptiness has one detail; probe_mismatch is a node at another instant."""
     items = ending({"id": "D_x", "createdAt": "2026-05-31T08:00:00Z"})
