@@ -517,7 +517,9 @@ def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) 
                 for d in discussions
                 if start <= datetime.fromisoformat(d["createdAt"]) <= last
             ]
-            return search_page(len(hits), hits)
+            offset, size = int(request.variables["after"] or 0), request.variables["first"]
+            more = offset + size < len(hits)
+            return search_page(len(hits), hits[offset : offset + size], str(offset + size), more)
         if request.target == listing._LISTING_QUERY:
             mine = sorted(
                 (d for d in discussions if (d.get("category") or {}).get("id") == PINNED),
@@ -1015,6 +1017,7 @@ def warned_boundary_runner(fake: FakeGitHub):
     return run
 
 
+@pytest.mark.crosses_cutoff
 def test_a_warning_naming_a_boundary_result_never_shows_its_id(monkeypatch, tmp_path, capsys):
     # The CLI builds its own GhTransport; only gh itself and the git check are stood in for.
     monkeypatch.setattr(specwalk.github, "_run_gh", warned_boundary_runner(phase1_fake(WORLD)))

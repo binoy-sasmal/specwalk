@@ -128,11 +128,28 @@ def _discussion_nodes(response: object) -> object:
         return None
 
 
+def _search_nodes(response: object) -> object:
+    try:
+        return response["data"]["search"]["nodes"]  # type: ignore[index]
+    except (KeyError, TypeError):
+        return None
+
+
+def _nodes(request, response) -> object:
+    if request.target == specwalk.search._SEARCH_QUERY:
+        return _search_nodes(response)
+    return _discussion_nodes(response)
+
+
 def served_at_or_after_cutoff(fake: specwalk.github.FakeGitHub) -> int:
-    """Discussions at or after the cutoff that the fake served to a listing or probe query."""
-    queries = (specwalk.listing._LISTING_QUERY, specwalk.listing._PROBE_QUERY)
+    """Discussions at or after the cutoff the fake served to a listing, probe or search query."""
+    queries = (
+        specwalk.listing._LISTING_QUERY,
+        specwalk.listing._PROBE_QUERY,
+        specwalk.search._SEARCH_QUERY,
+    )
     return sum(
-        _post_cutoff(_discussion_nodes(response))
+        _post_cutoff(_nodes(request, response))
         for request, response in getattr(fake, "served", [])
         if request.target in queries
     )
@@ -144,13 +161,14 @@ LISTING_PAGE_LIMIT = 10  # ADR 0034; fixed here so a planted PAGE change is caug
 def listing_violations(fake: specwalk.github.FakeGitHub, *, crossing: bool = False) -> list[str]:
     """What the fake's boundary-sensitive traffic broke (ADR 0034), as fixed messages.
 
-    By query kind: listing, probe and search requests are single attempts; a listing page asks
-    for at most 10; a probe receives createdAt alone, and probes receive at most one post-cutoff
-    time per run; a listing fetch receives no post-cutoff discussion unless the test crosses on
-    purpose, and never more than 10 in one response.
+    By query kind: listing, probe and search requests are single attempts; a listing or search
+    page asks for at most 10; a probe receives createdAt alone, and probes receive at most one
+    post-cutoff time per run; a listing or search page receives no post-cutoff discussion unless
+    the test crosses on purpose, and never more than 10 in one response.
     """
     listing, probe = specwalk.listing._LISTING_QUERY, specwalk.listing._PROBE_QUERY
-    sensitive = (listing, probe, specwalk.search._SEARCH_QUERY)
+    search = specwalk.search._SEARCH_QUERY
+    sensitive = (listing, probe, search)
     problems, probed = [], 0
     for request, response in getattr(fake, "served", []):
         if request.target in sensitive and not request.single_attempt:
@@ -171,6 +189,14 @@ def listing_violations(fake: specwalk.github.FakeGitHub, *, crossing: bool = Fal
                 problems.append("a listing response held more than 10 post-cutoff discussions")
             if post and not crossing:
                 problems.append("a listing fetch received a post-cutoff discussion")
+        if request.target == search:
+            if (request.variables or {}).get("first") != LISTING_PAGE_LIMIT:
+                problems.append("a search page asked for more than allowed")
+            post = _post_cutoff(_search_nodes(response))
+            if post > LISTING_PAGE_LIMIT:
+                problems.append("a search response held more than 10 post-cutoff discussions")
+            if post and not crossing:
+                problems.append("a search page received a post-cutoff discussion")
     if probed > 1:
         problems.append("probes received more than one post-cutoff time")
     return problems

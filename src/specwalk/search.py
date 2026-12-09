@@ -15,13 +15,14 @@ from specwalk.paging import next_cursor
 from specwalk.windows import Span, contains, month_slices, split, utc, window
 
 CAP = 1000  # GitHub search returns at most 1,000 results per query
-_PAGES_PER_SLICE = 10  # `first: 100` below: a slice under the cap fits in 10 pages
+PAGE = 10  # every boundary-sensitive call receives at most 10 nodes (ADR 0034)
+_PAGES_PER_SLICE = CAP // PAGE  # a slice under the cap fits in 100 pages
 _SECOND = timedelta(seconds=1)
 
 # No category qualifier: the category is checked client-side by node ID (#12).
 _SEARCH_QUERY = """
-query($query: String!, $after: String) {
-  search(type: DISCUSSION, query: $query, first: 100, after: $after) {
+query($query: String!, $first: Int!, $after: String) {
+  search(type: DISCUSSION, query: $query, first: $first, after: $after) {
     discussionCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on Discussion { id createdAt } }
@@ -71,6 +72,8 @@ def _boundary(page: dict) -> None:
         moment = _created(node) if isinstance(node, dict) else None
         if moment is not None and moment >= CUTOFF:  # keep nothing of this node
             raise Aborted(Reason.SEARCH_BOUNDARY_VIOLATION)
+    if len(page["nodes"]) > PAGE:  # the server ignored `first`; checked after the boundary
+        raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
 
 
 def _ceilings(span: Span) -> tuple[int, int]:
@@ -156,7 +159,7 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
         if requests >= max_requests:  # a pager or split that never ends
             raise Aborted(Reason.SEARCH_WORK_LIMIT)
         requests += 1
-        variables = {"query": query, "after": after}
+        variables = {"query": query, "first": PAGE, "after": after}
         # Boundary-sensitive: a single attempt, so no retry receives a page twice (ADR 0034).
         return gh.graphql(_SEARCH_QUERY, variables, single_attempt=True)["data"]["search"]
 

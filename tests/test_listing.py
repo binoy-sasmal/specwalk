@@ -599,7 +599,9 @@ def search_and_lookup(hits: list[dict], categories: dict[str, object], lookups: 
         if request.target == search._SEARCH_QUERY:
             month = request.variables["query"].split("created:")[1][:7]
             mine = [h for h in hits if h["createdAt"].startswith(month)]
-            return search_page(len(mine), mine)
+            offset, size = int(request.variables["after"] or 0), request.variables["first"]
+            more = offset + size < len(mine)
+            return search_page(len(mine), mine[offset : offset + size], str(offset + size), more)
         assert request.target == listing._CATEGORY_QUERY
         lookups.append(list(request.variables["ids"]))
         return {"data": {"nodes": [categories.get(i) for i in request.variables["ids"]]}}

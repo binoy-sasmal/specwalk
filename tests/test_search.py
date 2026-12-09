@@ -1,7 +1,13 @@
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
-from conftest import assert_no_sentinel, assert_search_before_cutoff, search_bounds
+from conftest import (
+    assert_no_sentinel,
+    assert_search_before_cutoff,
+    listing_violations,
+    search_bounds,
+    served_at_or_after_cutoff,
+)
 
 import specwalk.search
 from specwalk.attempts import Aborted, Detail, Reason, Refused
@@ -77,8 +83,9 @@ def node(number: int, created: str) -> dict:
     return {"id": f"D_kwDO{number:06d}", "createdAt": created}
 
 
-def world(nodes: list[dict], *, page: int = 100, extra: dict | None = None) -> FakeGitHub:
-    """Serves `nodes` whose createdAt falls in the query's range, `page` per page.
+def world(nodes: list[dict], *, page: int | None = None, extra: dict | None = None) -> FakeGitHub:
+    """Serves `nodes` whose createdAt falls in the query's range, `page` per page (default: as
+    many as the request asks for).
 
     `extra` maps a slice's start to nodes the server wrongly adds to that slice (and counts).
     """
@@ -88,8 +95,9 @@ def world(nodes: list[dict], *, page: int = 100, extra: dict | None = None) -> F
         hits = [n for n in nodes if start <= datetime.fromisoformat(n["createdAt"]) <= last]
         hits += (extra or {}).get(start, [])
         offset = int(request.variables["after"] or 0)
-        more = offset + page < len(hits)
-        return search_page(len(hits), hits[offset : offset + page], str(offset + page), more)
+        size = page or request.variables["first"]
+        more = offset + size < len(hits)
+        return search_page(len(hits), hits[offset : offset + size], str(offset + size), more)
 
     return FakeGitHub(respond)
 
@@ -218,7 +226,7 @@ def test_a_month_just_under_the_cap_is_paged_not_split():
 
     assert len(ids) == 999
     assert [(r["reported"], r["split"], r["unique"]) for r in records] == [(999, False, 999)]
-    assert len(gh.requests) == 10
+    assert len(gh.requests) == 100  # pages of 10
 
 
 def completed(records: list[dict]) -> list[tuple[datetime, datetime]]:
@@ -330,8 +338,8 @@ def test_a_pager_that_never_ends_hits_the_request_ceiling():
         find_discussions(gh, DECEMBER)
 
     assert info.value.reason == Reason.SEARCH_WORK_LIMIT
-    # 31 days x 3 split levels x 10 pages per slice under the cap, doubled.
-    assert len(gh.requests) == 1860
+    # 31 days x 3 split levels x 100 pages of 10 per slice under the cap, doubled.
+    assert len(gh.requests) == 18600
 
 
 def test_a_split_that_never_shrinks_hits_the_slice_ceiling(monkeypatch):
@@ -349,6 +357,7 @@ BOUNDARY_ID = "D_kwDOSENTINEL41"
 BOUNDARY_TIME = "2026-06-01T00:00:07Z"
 
 
+@pytest.mark.crosses_cutoff  # the server returns a post-cutoff result on purpose
 def test_a_result_at_or_after_the_cutoff_aborts_and_leaves_no_trace(capsys, caplog, tmp_path):
     may = at(2026, 5, 1)
     leak = {may: [node(1, "2026-05-31T23:59:59Z"), {"id": BOUNDARY_ID, "createdAt": BOUNDARY_TIME}]}
@@ -363,6 +372,7 @@ def test_a_result_at_or_after_the_cutoff_aborts_and_leaves_no_trace(capsys, capl
 
 
 @pytest.mark.parametrize("created", ["2026-06-01T00:00:00Z", "2026-06-01T01:00:00+01:00"])
+@pytest.mark.crosses_cutoff  # the server returns a post-cutoff result on purpose
 def test_a_result_exactly_at_the_cutoff_is_a_boundary_violation(created):
     gh = world([], extra={at(2026, 5, 1): [node(1, created)]})
 
@@ -467,6 +477,7 @@ CAPPED_BOUNDARY_ID = "D_kwDOSENTINEL44"
 CAPPED_BOUNDARY_TIME = "2026-06-02T00:00:00Z"
 
 
+@pytest.mark.crosses_cutoff  # the server returns a post-cutoff result on purpose
 def test_a_capped_page_with_a_boundary_node_aborts_before_any_split(capsys, caplog, tmp_path):
     nodes = [
         node(1, "2025-12-02T00:00:00Z"),
@@ -482,6 +493,7 @@ def test_a_capped_page_with_a_boundary_node_aborts_before_any_split(capsys, capl
         assert_no_sentinel(sentinel, exc=info.value, caplog=caplog, capsys=capsys, folder=tmp_path)
 
 
+@pytest.mark.crosses_cutoff  # the server returns a post-cutoff result on purpose
 def test_a_capped_day_with_a_boundary_node_is_a_boundary_violation_not_the_cap():
     gh = scripted(search_page(1000, [node(1, "2026-06-01T00:00:00Z")]))
 
@@ -491,6 +503,7 @@ def test_a_capped_day_with_a_boundary_node_is_a_boundary_violation_not_the_cap()
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
 
 
+@pytest.mark.crosses_cutoff  # the server returns a post-cutoff result on purpose
 def test_a_legacy_id_earlier_on_the_page_does_not_hide_a_boundary_node():
     legacy = {"id": "MDEwOkRpc2N1c3Npb24x", "createdAt": "2025-12-02T00:00:00Z"}
     gh = scripted(search_page(1000, [legacy, node(1, "2026-06-01T00:00:00Z")]))
@@ -501,6 +514,7 @@ def test_a_legacy_id_earlier_on_the_page_does_not_hide_a_boundary_node():
     assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
 
 
+@pytest.mark.crosses_cutoff  # the server returns a post-cutoff result on purpose
 def test_a_changed_count_does_not_hide_a_boundary_node_on_a_later_page():
     a, late = node(1, "2025-12-02T00:00:00Z"), node(2, "2026-06-01T00:00:00Z")
     gh = scripted(search_page(2, [a], "p1", True), search_page(3, [late]))
@@ -665,6 +679,7 @@ def test_a_kept_id_in_two_leaves_aborts(monkeypatch):
     ],
     ids=["malformed-node-first", "invalid-count"],
 )
+@pytest.mark.crosses_cutoff  # the server returns a post-cutoff result on purpose
 def test_a_bad_node_or_count_does_not_hide_a_boundary_node(first):
     with pytest.raises(Aborted) as info:
         find_discussions(scripted(first), DECEMBER)
@@ -759,3 +774,58 @@ def test_a_later_page_whose_nodes_are_missing_aborts():
         find_discussions(scripted(first, later), DECEMBER)
 
     assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+
+
+# --- ADR 0034: search pages hold at most 10, like every boundary-sensitive call
+
+
+def test_every_search_page_asks_for_10():
+    gh = world(spread(25, 2, 20))
+    find_discussions(gh, DECEMBER)
+    assert gh.requests and {(r.variables or {})["first"] for r in gh.requests} == {10}
+    assert all(r.single_attempt for r in gh.requests)
+
+
+@pytest.mark.crosses_cutoff
+def test_a_search_that_ignores_its_date_bound_receives_exactly_10():
+    """Counterexample: the server returns 50 post-cutoff results for a pre-cutoff slice; the
+    request asked for 10, so 10 arrive, and the run aborts before keeping any."""
+    late = [node(900 + i, f"2026-06-{2 + i // 10:02d}T00:00:{i % 10:02d}Z") for i in range(50)]
+
+    def respond(request):
+        first = request.variables["first"]
+        return search_page(len(late), late[:first], "c1", True)
+
+    gh = FakeGitHub(respond)
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+    assert len(gh.requests) == 1
+    assert served_at_or_after_cutoff(gh) == 10
+
+
+def test_a_search_page_larger_than_asked_for_aborts():
+    nodes = [node(i, "2025-12-02T00:00:00Z") for i in range(11)]
+    gh = FakeGitHub(lambda request: search_page(11, nodes))
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+
+
+@pytest.mark.crosses_cutoff
+def test_an_oversized_search_page_counts_as_a_boundary_violation_first():
+    nodes = [node(i, "2025-12-02T00:00:00Z") for i in range(10)] + [
+        node(99, "2026-06-02T00:00:00Z")
+    ]
+    gh = FakeGitHub(lambda request: search_page(11, nodes))
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, DECEMBER)
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+
+
+@pytest.mark.plants_guard_violation
+def test_the_guard_trips_on_a_search_page_larger_than_10():
+    gh = world([])
+    variables = {"query": search_query(DECEMBER), "after": None, "first": 100}
+    gh.graphql(specwalk.search._SEARCH_QUERY, variables, single_attempt=True)
+    assert listing_violations(gh) == ["a search page asked for more than allowed"]
