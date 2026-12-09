@@ -122,8 +122,9 @@ def list_discussions(
 ) -> tuple[dict[str, str], dict]:
     """The category's discussions created in the span (ID -> createdAt), and a record.
 
-    `counts` is the attempt's counts: a crossing sets `crossed` there before aborting. Every
-    boundary-sensitive request is a single attempt: no retry receives the same page again.
+    `counts` is the attempt's counts: a crossing sets `crossed` there before aborting, and any
+    other abort sets `listed_so_far` and `probe_mode` (#77). Boundary-sensitive requests are
+    retried only after a failure that carried no data (ADR 0035).
     """
     start, end = window(*span)
     requests = 0
@@ -140,51 +141,65 @@ def list_discussions(
     cursor: str | None = None
     last: datetime | None = None
     pages = probes = before = 0
-    while True:
-        probed = None
-        if last is not None and last >= end - MARGIN:  # probe mode: probe, then fetch one
-            spend()
-            variables = {"categoryId": category_id, "after": cursor}
-            nodes = _connection(gh.graphql(_PROBE_QUERY, variables, single_attempt=True))["nodes"]
-            probes += 1
-            if len(nodes) > 1:  # oversized: any post-end time in it is a crossing
-                _boundary(nodes, end, counts)
-                raise Aborted(Reason.LISTING_RESPONSE_INVALID)
-            if not nodes:  # the last page advertised one more discussion
-                raise Aborted(Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
-            probed = _moment(nodes[0].get("createdAt")) if isinstance(nodes[0], dict) else None
-            if probed is None:
-                raise Aborted(Reason.LISTING_RESPONSE_INVALID)
-            if probed >= end:  # the one post-end time a run reads; dropped here
-                break
-        else:
-            pages += 1
-        spend()
-        first = PAGE if probed is None else 1
-        variables = {"categoryId": category_id, "first": first, "after": cursor}
-        discussions = _connection(gh.graphql(_LISTING_QUERY, variables, single_attempt=True))
-        page = _checked(discussions["nodes"], end, counts, first)
-        # Only a shift to another instant shows; a discussion tied at the same instant can't.
-        if probed is not None and page and page[0][1] != probed:  # empty: a premature end, below
-            raise Aborted(Reason.LISTING_UNSTABLE, Detail.PROBE_MISMATCH)
-        info = discussions.get("pageInfo")
-        more = info.get("hasNextPage") if isinstance(info, dict) else None
-        if not page and (cursor is not None or more is True):  # a next page was advertised
-            raise Aborted(Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
-        for node_id, moment, created in page:
-            if last is not None and moment < last:
-                raise Aborted(Reason.LISTING_UNSTABLE, Detail.ORDER_DECREASED)
-            if node_id in seen:
-                raise Aborted(Reason.LISTING_UNSTABLE, Detail.DUPLICATE_ID)
-            seen.add(node_id)
-            last = moment
-            if moment < start:
-                before += 1
+    probing = False
+    try:
+        while True:
+            probed = None
+            probing = last is not None and last >= end - MARGIN
+            if probing:  # probe mode: probe, then fetch one
+                spend()
+                variables = {"categoryId": category_id, "after": cursor}
+                nodes = _connection(gh.graphql(_PROBE_QUERY, variables, single_attempt=True))[
+                    "nodes"
+                ]
+                probes += 1
+                if len(nodes) > 1:  # oversized: any post-end time in it is a crossing
+                    _boundary(nodes, end, counts)
+                    raise Aborted(Reason.LISTING_RESPONSE_INVALID)
+                if not nodes:  # the last page advertised one more discussion
+                    raise Aborted(Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
+                probed = _moment(nodes[0].get("createdAt")) if isinstance(nodes[0], dict) else None
+                if probed is None:
+                    raise Aborted(Reason.LISTING_RESPONSE_INVALID)
+                if probed >= end:  # the one post-end time a run reads; dropped here
+                    break
             else:
-                found[node_id] = created
-        cursor = next_cursor(discussions.get("pageInfo"), cursors)
-        if cursor is None:
-            break
+                pages += 1
+            spend()
+            first = PAGE if probed is None else 1
+            variables = {"categoryId": category_id, "first": first, "after": cursor}
+            discussions = _connection(gh.graphql(_LISTING_QUERY, variables, single_attempt=True))
+            page = _checked(discussions["nodes"], end, counts, first)
+            # Only a shift to another instant shows; a discussion tied at the same instant can't.
+            if (
+                probed is not None and page and page[0][1] != probed
+            ):  # empty: a premature end, below
+                raise Aborted(Reason.LISTING_UNSTABLE, Detail.PROBE_MISMATCH)
+            info = discussions.get("pageInfo")
+            more = info.get("hasNextPage") if isinstance(info, dict) else None
+            if not page and (cursor is not None or more is True):  # a next page was advertised
+                raise Aborted(Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
+            for node_id, moment, created in page:
+                if last is not None and moment < last:
+                    raise Aborted(Reason.LISTING_UNSTABLE, Detail.ORDER_DECREASED)
+                if node_id in seen:
+                    raise Aborted(Reason.LISTING_UNSTABLE, Detail.DUPLICATE_ID)
+                seen.add(node_id)
+                last = moment
+                if moment < start:
+                    before += 1
+                else:
+                    found[node_id] = created
+            cursor = next_cursor(discussions.get("pageInfo"), cursors)
+            if cursor is None:
+                break
+    except Refused:
+        raise
+    except BaseException as error:  # any abort: how far it got (#77), never past the end
+        if not (isinstance(error, Aborted) and error.reason == Reason.LISTING_BOUNDARY_CROSSED):
+            counts["listed_so_far"] = len(found)  # a crossing records only `crossed` (ADR 0034)
+            counts["probe_mode"] = int(probing)
+        raise
     record = {
         "page_size": PAGE,
         "margin_days": MARGIN.days,

@@ -12,7 +12,7 @@ from test_search import search_page
 
 from specwalk import listing, search
 from specwalk.attempts import Aborted, Detail, Reason, Refused
-from specwalk.github import FakeGitHub
+from specwalk.github import FakeGitHub, TransportError
 from specwalk.listing import check_against_search, list_discussions
 from specwalk.windows import WINDOWS
 
@@ -379,7 +379,7 @@ def test_the_guard_trips_when_paging_ignores_the_margin(monkeypatch):
 def test_the_guard_trips_on_a_retryable_boundary_request():
     gh = _planted_fake()
     gh.graphql(listing._LISTING_QUERY, {"categoryId": PINNED, "first": 10, "after": None})
-    assert listing_violations(gh) == ["a boundary-sensitive request may be retried"]
+    assert listing_violations(gh) == ["a boundary-sensitive request is not marked single_attempt"]
 
 
 @pytest.mark.plants_guard_violation
@@ -447,8 +447,10 @@ def test_a_fetch_that_differs_from_its_probe_aborts():
             node["createdAt"] = "2026-05-31T09:00:00Z"
         return response
 
-    error, _ = aborted(served(items, tamper))
+    error, counts = aborted(served(items, tamper))
     assert (error.reason, error.detail) == (Reason.LISTING_UNSTABLE, Detail.PROBE_MISMATCH)
+    # #77: how far it got, and that it was in probe mode; D_x itself was not listed
+    assert counts == {"listed_so_far": len(expected(items)) - 1, "probe_mode": 1}
 
 
 def test_a_probe_mode_fetch_with_two_discussions_aborts():
@@ -547,9 +549,33 @@ def test_a_legacy_id_is_refused():
     gh = tampered_first_page(
         _node(3, {"id": "MDEwOkRpc2N1c3Npb24x", "createdAt": "2025-11-28T18:00:00Z"})
     )
+    counts: dict[str, int] = {}
     with pytest.raises(Refused) as info:
-        run(gh)
+        list_discussions(gh, PINNED, DEVELOPMENT, counts)
     assert info.value.reason == Reason.LEGACY_NODE_ID
+    assert counts == {}  # a refusal is not an abort: no progress counts (#77)
+
+
+def third_page_fails(error: BaseException) -> FakeGitHub:
+    def tamper(request, response):
+        if request.variables["after"] == "c20":
+            raise error
+        return response
+
+    return served(BUSY, tamper)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TransportError(1, category="server_error"), Aborted(Reason.LISTING_RESPONSE_INVALID)],
+    ids=["transport", "aborted"],
+)
+def test_a_listing_abort_in_page_mode_records_how_far_it_got(error):
+    """#77: 20 read in two pages, 12 of them before the window."""
+    counts: dict[str, int] = {}
+    with pytest.raises(type(error)):
+        list_discussions(third_page_fails(error), PINNED, DEVELOPMENT, counts)
+    assert counts == {"listed_so_far": 8, "probe_mode": 0}
 
 
 def test_a_decrease_in_creation_time_aborts():

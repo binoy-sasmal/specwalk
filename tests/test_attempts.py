@@ -252,7 +252,7 @@ def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its
         Command.COLLECT_METADATA: Allowed(
             frozenset({"metadata"}),
             frozenset({"development"}),
-            frozenset({"listed", "bots", "fetched", "crossed"}),
+            frozenset({"listed", "bots", "fetched", "crossed", "listed_so_far", "probe_mode"}),
         ),
     }
 

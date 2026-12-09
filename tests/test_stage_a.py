@@ -579,6 +579,7 @@ def test_cli_error_record_keeps_a_transport_failure_category(monkeypatch, capsys
             category="rate_limit",
             graphql_errors=("RATE_LIMITED", "unknown"),
             failure_kind="nonzero_exit",
+            stdout_kind="json",
         )
 
     monkeypatch.setattr(cli, "setup", fail)
@@ -590,7 +591,7 @@ def test_cli_error_record_keeps_a_transport_failure_category(monkeypatch, capsys
     assert record.read_text(encoding="utf-8").splitlines()[:2] == [
         "exception specwalk.github.TransportError",
         "  category=rate_limit graphql_errors=RATE_LIMITED,unknown"
-        " exit_status=1 failure_kind=nonzero_exit",
+        " exit_status=1 failure_kind=nonzero_exit stdout_kind=json",
     ]
 
 
@@ -603,7 +604,7 @@ def test_cli_error_record_shows_null_for_a_missing_exit_status_and_kind(monkeypa
     cli.main(["stage-a", "setup"])
     (record,) = tmp_path.iterdir()
     assert record.read_text(encoding="utf-8").splitlines()[1] == (
-        "  category=other graphql_errors= exit_status=null failure_kind=null"
+        "  category=other graphql_errors= exit_status=null failure_kind=null stdout_kind=null"
     )
 
 

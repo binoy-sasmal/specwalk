@@ -161,7 +161,8 @@ LISTING_PAGE_LIMIT = 10  # ADR 0034; fixed here so a planted PAGE change is caug
 def listing_violations(fake: specwalk.github.FakeGitHub, *, crossing: bool = False) -> list[str]:
     """What the fake's boundary-sensitive traffic broke (ADR 0034), as fixed messages.
 
-    By query kind: listing, probe and search requests are single attempts; a listing or search
+    By query kind: listing, probe and search requests are marked `single_attempt`, so they are
+    retried only after a failure that carried no data (ADR 0035); a listing or search
     page asks for at most 10; a probe receives createdAt alone, and probes receive at most one
     post-cutoff time per run; a listing or search page receives no post-cutoff discussion unless
     the test crosses on purpose, and never more than 10 in one response.
@@ -172,7 +173,7 @@ def listing_violations(fake: specwalk.github.FakeGitHub, *, crossing: bool = Fal
     problems, probed = [], 0
     for request, response in getattr(fake, "served", []):
         if request.target in sensitive and not request.single_attempt:
-            problems.append("a boundary-sensitive request may be retried")
+            problems.append("a boundary-sensitive request is not marked single_attempt")
         nodes = _discussion_nodes(response)
         if request.target == probe:
             fields = (
