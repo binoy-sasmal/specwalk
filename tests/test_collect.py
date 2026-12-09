@@ -23,6 +23,15 @@ from specwalk.github import FakeGitHub
 from specwalk.windows import WINDOWS
 
 DEVELOPMENT = WINDOWS["development"]
+REAL_RECONCILIATION = (collect.EXPLORATION_DEVELOPMENT_COUNT, collect.RECONCILIATION_TOLERANCE)
+
+
+@pytest.fixture(autouse=True)
+def reconciliation_off(monkeypatch):
+    """Synthetic worlds list a handful of discussions; the 631 ± 15 rule has its own tests."""
+    monkeypatch.setattr(collect, "RECONCILIATION_TOLERANCE", 10**9)
+
+
 PINNED = "DIC_pinned"
 
 BEFORE = "2026-05-31T23:59:59Z"
@@ -609,8 +618,8 @@ def test_phase_1_records_the_gate_slices_and_counts(tmp_path):
         },
         "gate": {"identities.json": {"admitting": FROZEN_BY, "attesting": FROZEN_BY}},
         "listing": {
-            "page_size": 100,
-            "margin_days": 60,
+            "page_size": 10,
+            "margin_days": 120,
             "pages": 1,
             "probes": 0,
             "before_window": 0,
@@ -994,7 +1003,9 @@ def warned_boundary_runner(fake: FakeGitHub):
 
     def run(args, stdin):
         body = json.loads(stdin.decode("utf-8"))
-        response = fake.graphql(body["query"], body["variables"])
+        # Behind GhTransport the retry policy is the transport's (test_github); flag the request
+        # as sent so the listing guard checks fields and counts, not a flag gh never sees.
+        response = fake.graphql(body["query"], body["variables"], single_attempt=True)
         if body["query"] == search._SEARCH_QUERY:
             response["data"]["search"]["nodes"].append({"id": HOLDOUT_ID, "createdAt": AT_CUTOFF})
             warning = {"type": "DEPRECATION", "data": {"next_global_id": HOLDOUT_ID}}
@@ -1024,7 +1035,9 @@ def plain_runner(fake: FakeGitHub):
 
     def run(args, stdin):
         body = json.loads(stdin.decode("utf-8"))
-        response = fake.graphql(body["query"], body["variables"])
+        # Behind GhTransport the retry policy is the transport's (test_github); flag the request
+        # as sent so the listing guard checks fields and counts, not a flag gh never sees.
+        response = fake.graphql(body["query"], body["variables"], single_attempt=True)
         return subprocess.CompletedProcess(args, 0, json.dumps(response).encode(), b"")
 
     return run
@@ -1033,6 +1046,7 @@ def plain_runner(fake: FakeGitHub):
 LATE = "2026-07-17T13:13:13Z"  # a post-cutoff time that must never be shown
 
 
+@pytest.mark.crosses_cutoff
 def test_a_crossing_records_only_its_count_and_shows_nothing_of_the_discussion(
     monkeypatch, tmp_path, capsys
 ):
@@ -1091,7 +1105,68 @@ def test_a_listed_discussion_found_in_another_category_aborts(tmp_path):
         Reason.LISTING_UNSTABLE,
         Detail.CATEGORY_CHANGED,
     )
-    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 2}
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}  # d1 in full only
+    assert not paths.RAW_DIR.exists()
+
+
+def test_a_fetched_discussion_at_another_instant_than_listed_aborts(tmp_path):
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+
+    def shifted(request):
+        response = respond(request)
+        if request.target == collect._DISCUSSION_QUERY and request.variables["id"] == "D_d3":
+            response["data"]["node"]["createdAt"] = "2026-03-03T03:03:04Z"
+        return response
+
+    gh._respond = shifted
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}
+
+
+def test_the_reconciliation_constants_are_the_exploration_count_and_15():
+    assert REAL_RECONCILIATION == (631, 15)
+
+
+@pytest.mark.parametrize(
+    ("expected", "refused"), [(17, False), (18, True), (-13, False), (-14, True)]
+)
+def test_a_listing_more_than_15_from_the_exploration_count_is_refused(
+    tmp_path, monkeypatch, expected, refused
+):
+    monkeypatch.setattr(collect, "EXPLORATION_DEVELOPMENT_COUNT", expected)
+    monkeypatch.setattr(collect, "RECONCILIATION_TOLERANCE", 15)
+    gh = phase1_fake(WORLD)  # lists 2
+    if not refused:
+        run_phase1(tmp_path, gh)
+        return
+    with pytest.raises(Refused) as info:
+        run_phase1(tmp_path, gh)
+    assert info.value.reason == Reason.LISTING_RECONCILIATION
+    outcome = entries(tmp_path / "manifests")[-1]
+    assert (outcome["outcome"], outcome["counts"]) == ("refused", {"listed": 2})
+    assert not paths.RAW_DIR.exists()
+    assert not any(gh_request.target == collect._DISCUSSION_QUERY for gh_request in gh.requests)
+
+
+def test_an_advertised_next_page_that_comes_back_empty_aborts_though_search_misses_it(tmp_path):
+    dense = [discussion(100 + i, created=f"2026-05-{1 + i // 4:02d}T00:00:00Z") for i in range(40)]
+    gh = phase1_fake([*WORLD, *dense])
+    respond = gh._respond
+
+    def cut(request):
+        if request.target == listing._PROBE_QUERY:  # the rest of the category goes missing
+            return {"data": {"repository": {"discussions": {"nodes": []}}}}
+        if request.target == search._SEARCH_QUERY:  # and search never saw it
+            return search_page(0, [])
+        return respond(request)
+
+    gh._respond = cut
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
     assert not paths.RAW_DIR.exists()
 
 

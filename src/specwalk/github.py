@@ -20,7 +20,9 @@ Runner = Callable[[list[str], bytes | None], subprocess.CompletedProcess]
 class GitHub(Protocol):
     """What commands need from a transport: GhTransport for real, FakeGitHub in tests."""
 
-    def graphql(self, query: str, variables: dict[str, Any]) -> Any: ...
+    def graphql(
+        self, query: str, variables: dict[str, Any], *, single_attempt: bool = False
+    ) -> Any: ...
     def rest_get(self, path: str) -> Any: ...
     def version(self) -> str: ...
 
@@ -273,12 +275,17 @@ class GhTransport:
         self._runner = runner
         self._warning_ids = warning_ids  # stage A only: collection prints warning types alone
 
-    def graphql(self, query: str, variables: dict[str, Any]) -> Any:
+    def graphql(
+        self, query: str, variables: dict[str, Any], *, single_attempt: bool = False
+    ) -> Any:
+        """`single_attempt`: no retry, so a boundary-sensitive call is received at most once
+        (ADR 0034)."""
         # The body goes on stdin as UTF-8 JSON: no argument quoting or code-page issues.
         body = json.dumps({"query": query, "variables": variables}, ensure_ascii=False)
         # Next-format global IDs: legacy IDs (MDE…) are deprecated and must not be recorded.
         args = ["gh", "api", "graphql", "-H", "X-Github-Next-Global-ID: 1", "--input", "-"]
-        response = self._call(args, body.encode("utf-8"), _parse_graphql)
+        delays = () if single_attempt else RETRY_DELAYS
+        response = self._call(args, body.encode("utf-8"), _parse_graphql, delays)
         _report_warnings(response, self._warning_ids)
         return response
 
@@ -289,11 +296,15 @@ class GhTransport:
         return self._call(["gh", "--version"], parse=_parse_version)
 
     def _call(
-        self, args: list[str], stdin: bytes | None = None, parse: Callable[[str], Any] = json.loads
+        self,
+        args: list[str],
+        stdin: bytes | None = None,
+        parse: Callable[[str], Any] = json.loads,
+        delays: tuple[int, ...] = RETRY_DELAYS,
     ) -> Any:
         # Every failure is raised outside an except block, so no exception holding
         # gh output is chained onto the TransportError.
-        for delay in (*RETRY_DELAYS, None):
+        for delay in (*delays, None):
             value, error = self._once(args, stdin, parse)
             if error is None:
                 return value
@@ -338,6 +349,7 @@ class Request:
     operation: str  # "graphql" or "rest_get"
     target: str  # GraphQL query or REST path
     variables: dict[str, Any] | None
+    single_attempt: bool = False
 
 
 class FakeGitHub:
@@ -348,8 +360,10 @@ class FakeGitHub:
         self._respond = respond
         self._version = version
 
-    def graphql(self, query: str, variables: dict[str, Any]) -> Any:
-        return self._serve(Request("graphql", query, variables))
+    def graphql(
+        self, query: str, variables: dict[str, Any], *, single_attempt: bool = False
+    ) -> Any:
+        return self._serve(Request("graphql", query, variables, single_attempt))
 
     def rest_get(self, path: str) -> Any:
         return self._serve(Request("rest_get", path, None))

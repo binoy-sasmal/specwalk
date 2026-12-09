@@ -1,8 +1,9 @@
 """Discussion discovery by category listing, oldest first, with a boundary probe (ADR 0034).
 
-Metadata only: IDs and creation times. The listing has no date bound, so it ends by reading the
-creation time of the first discussion at or after the window's end, through a probe that selects
-nothing else; that value is never stored, logged or shown.
+Metadata only: IDs and creation times. The listing has no date bound. Pages hold at most 10, so a
+page that crosses the window's end receives at most 10 IDs and times and one cursor; in the last
+120 days a probe reads one creation time alone, and the first at or after the end stops the
+listing. Nothing received past the end is stored, logged or shown.
 """
 
 from collections.abc import Mapping
@@ -16,9 +17,10 @@ from specwalk.paging import next_cursor
 from specwalk.search import find_discussions
 from specwalk.windows import Span, window
 
-PAGE = 100
-MARGIN = timedelta(days=60)  # near mode once the last discussion read is this close to the end
-# ~100 far pages, ~420 near-mode requests at development volume; stops a pager that never ends.
+PAGE = 10  # bounds what a crossing page can deliver, whatever the category's volume
+MARGIN = timedelta(days=120)  # probe mode once the last discussion read is this close to the end
+# ~900 pages of 10 and ~840 probe-mode requests at development volume; stops a pager that never
+# ends.
 MAX_REQUESTS = 3000
 _LOOKUP_BATCH = 100
 
@@ -61,6 +63,12 @@ def _moment(value: object) -> datetime | None:
     return moment if moment is not None and moment.utcoffset() is not None else None
 
 
+def same_instant(a: object, b: object) -> bool:
+    """Two creation times that parse to the same instant; Z and +00:00 agree."""
+    first, second = _moment(a), _moment(b)
+    return first is not None and first == second
+
+
 def _category_id(value: object) -> bool:
     """A next-format category ID; an empty or other value must not pass as another category."""
     return isinstance(value, str) and value.startswith("DIC_") and len(value) > 4
@@ -76,8 +84,8 @@ def _connection(response: object) -> dict:
     return discussions
 
 
-def _checked(nodes: list, end: datetime, counts: dict[str, int]) -> list[tuple[str, datetime]]:
-    """Boundary pass first, so no other fault can hide a crossing; then each node's shape."""
+def _boundary(nodes: list, end: datetime, counts: dict[str, int]) -> None:
+    """The crossing pass, first on any node array received, so no other fault can hide it."""
     crossed = sum(
         1
         for node in nodes
@@ -86,6 +94,15 @@ def _checked(nodes: list, end: datetime, counts: dict[str, int]) -> list[tuple[s
     if crossed:
         counts["crossed"] = crossed  # the only trace of the page
         raise Aborted(Reason.LISTING_BOUNDARY_CROSSED)
+
+
+def _checked(
+    nodes: list, end: datetime, counts: dict[str, int], first: int
+) -> list[tuple[str, datetime]]:
+    """Boundary pass, then the page size asked for, then each node's shape."""
+    _boundary(nodes, end, counts)
+    if len(nodes) > first:  # the server ignored `first`
+        raise Aborted(Reason.LISTING_RESPONSE_INVALID)
     checked = []
     for node in nodes:
         moment = _moment(node.get("createdAt")) if isinstance(node, dict) else None
@@ -103,9 +120,10 @@ def _checked(nodes: list, end: datetime, counts: dict[str, int]) -> list[tuple[s
 def list_discussions(
     gh: GitHub, category_id: str, span: Span, counts: dict[str, int]
 ) -> tuple[dict[str, str], dict]:
-    """Every discussion of the category created in the span (ID -> createdAt), and a record.
+    """The category's discussions created in the span (ID -> createdAt), and a record.
 
-    `counts` is the attempt's counts: a crossing sets `crossed` there before aborting.
+    `counts` is the attempt's counts: a crossing sets `crossed` there before aborting. Every
+    boundary-sensitive request is a single attempt: no retry receives the same page again.
     """
     start, end = window(*span)
     requests = 0
@@ -126,28 +144,33 @@ def list_discussions(
         probed = None
         if last is not None and last >= end - MARGIN:  # near mode: probe, then fetch one
             spend()
-            probe = gh.graphql(_PROBE_QUERY, {"categoryId": category_id, "after": cursor})
-            nodes = _connection(probe)["nodes"]
+            variables = {"categoryId": category_id, "after": cursor}
+            nodes = _connection(gh.graphql(_PROBE_QUERY, variables, single_attempt=True))["nodes"]
             probes += 1
-            if not nodes:
-                break
+            if len(nodes) > 1:  # oversized: any post-end time in it is a crossing
+                _boundary(nodes, end, counts)
+                raise Aborted(Reason.LISTING_RESPONSE_INVALID)
+            if not nodes:  # the last page advertised one more discussion
+                raise Aborted(Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
             probed = _moment(nodes[0].get("createdAt")) if isinstance(nodes[0], dict) else None
-            if len(nodes) != 1 or probed is None:
+            if probed is None:
                 raise Aborted(Reason.LISTING_RESPONSE_INVALID)
             if probed >= end:  # the one post-end time a run reads; dropped here
                 break
         else:
             pages += 1
         spend()
-        variables = {
-            "categoryId": category_id,
-            "first": PAGE if probed is None else 1,
-            "after": cursor,
-        }
-        discussions = _connection(gh.graphql(_LISTING_QUERY, variables))
-        page = _checked(discussions["nodes"], end, counts)
+        first = PAGE if probed is None else 1
+        variables = {"categoryId": category_id, "first": first, "after": cursor}
+        discussions = _connection(gh.graphql(_LISTING_QUERY, variables, single_attempt=True))
+        page = _checked(discussions["nodes"], end, counts, first)
+        # Only a shift to another instant shows; a discussion tied at the same instant can't.
         if probed is not None and (len(page) != 1 or page[0][1] != probed):
             raise Aborted(Reason.LISTING_UNSTABLE, Detail.PROBE_MISMATCH)
+        info = discussions.get("pageInfo")
+        more = info.get("hasNextPage") if isinstance(info, dict) else None
+        if not page and (cursor is not None or more is True):  # a next page was advertised
+            raise Aborted(Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
         for node_id, moment in page:
             if last is not None and moment < last:
                 raise Aborted(Reason.LISTING_UNSTABLE, Detail.ORDER_DECREASED)
@@ -177,8 +200,12 @@ def check_against_search(
     gh: GitHub, category_id: str, span: Span, listed: Mapping[str, str]
 ) -> list[dict]:
     """Search as an independent, one-way check: a pinned-category hit missing from the listing
-    aborts. Returns the search's slice records; other categories are neither counted nor kept."""
+    aborts, and a hit the listing has must carry the same instant. Returns the search's slice
+    records; other categories are neither counted nor kept."""
     hits, slices = find_discussions(gh, span)
+    for node_id, created in hits.items():
+        if node_id in listed and not same_instant(created, listed[node_id]):
+            raise Aborted(Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
     missing = [node_id for node_id in hits if node_id not in listed]
     for i in range(0, len(missing), _LOOKUP_BATCH):
         batch = missing[i : i + _LOOKUP_BATCH]

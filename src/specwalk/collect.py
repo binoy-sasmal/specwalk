@@ -11,12 +11,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from specwalk import paths
-from specwalk.attempts import Aborted, Command, Detail, Reason, attempt
+from specwalk.attempts import Aborted, Command, Detail, Reason, Refused, attempt
 from specwalk.clock import Clock, iso_z, utc_now
 from specwalk.corpus import CUTOFF, PINNED_SHA
 from specwalk.frozen_setup import Phase, require_frozen
 from specwalk.github import GitHub
-from specwalk.listing import check_against_search, list_discussions
+from specwalk.listing import check_against_search, list_discussions, same_instant
 from specwalk.manifests import shared_fields, write_atomic
 from specwalk.paging import next_cursor
 from specwalk.protocol_timestamps import fetch_comments
@@ -25,6 +25,12 @@ from specwalk.worktree import clean_head
 
 WINDOW = "development"  # the bot list is built from this window only (ADR 0021)
 PHASE_MANIFEST = "metadata-development.json"
+# Reconciliation (ADR 0034, pre-registration section 16, 2026-12-09): exploration counted 631
+# Request Help discussions in the development window through the listing
+# (docs/exploration/2026-12-05-reference-project-selection.md, Renovate row). A listing that
+# differs by more than 15 is refused, and its output isn't used until investigated.
+EXPLORATION_DEVELOPMENT_COUNT = 631
+RECONCILIATION_TOLERANCE = 15
 # about-us.md at the corpus commit names no account as automation (pre-registration §16,
 # 2026-12-07), checked by the author; a constant, so phase 1 reads no file text.
 USER_ADDITIONS = {
@@ -335,13 +341,18 @@ def collect_metadata(
         run.counts = {}  # a crossing records `crossed` here before it aborts (ADR 0034)
         listed, listing = list_discussions(gh, category_id, span, run.counts)
         search_check = check_against_search(gh, category_id, span, listed)
+        if abs(len(listed) - EXPLORATION_DEVELOPMENT_COUNT) > RECONCILIATION_TOLERANCE:
+            run.counts = {"listed": len(listed)}  # the one count the refusal records
+            raise Refused(Reason.LISTING_RECONCILIATION)
         kept = []
         run.counts = {"fetched": 0}  # what an abort records; replaced by the final counts
-        for discussion_id in listed:
+        for discussion_id, listed_at in listed.items():
             fetched = fetch_discussion(gh, discussion_id, span, category_id)
-            run.counts["fetched"] += 1
             if fetched is None:  # moved out of the category since it was listed
                 raise Aborted(Reason.LISTING_UNSTABLE, Detail.CATEGORY_CHANGED)
+            if not same_instant(fetched["createdAt"], listed_at):
+                raise Aborted(Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
+            run.counts["fetched"] += 1  # fetched in full
             kept.append(fetched)
         bots = bot_list(kept)
         run.counts = {"listed": len(listed), "bots": len(bots)}

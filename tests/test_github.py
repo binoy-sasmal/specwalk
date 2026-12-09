@@ -585,3 +585,52 @@ def test_the_retried_response_still_goes_through_every_check(sleeps):
     with pytest.raises(TransportError) as info:
         GhTransport(runner=runner).graphql("{ x }", {})
     assert (info.value.category, info.value.graphql_errors) == ("not_found", ("NOT_FOUND",))
+
+
+# --- ADR 0034: boundary-sensitive calls are single attempts
+
+
+PARTIAL_PAST_CUTOFF = json.dumps(
+    {
+        "data": {
+            "repository": {
+                "discussions": {
+                    "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+                    "nodes": [{"id": "D_late", "createdAt": "2026-06-02T00:00:00Z"}],
+                }
+            }
+        }
+    }
+).encode()
+
+
+def test_a_single_attempt_call_is_never_retried(sleeps):
+    gateway_with_data = (1, PARTIAL_PAST_CUTOFF, b"gh: HTTP 502: Bad Gateway")
+    runner = SequenceRunner(gateway_with_data, OK, OK)
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+    assert info.value.category == "server_error"
+    assert (runner.calls, sleeps) == (1, [])  # the partial body was received once, not three times
+
+
+def test_a_single_attempt_timeout_is_not_retried(sleeps):
+    runner = SequenceRunner(subprocess.TimeoutExpired(["gh"], 120), OK)
+    with pytest.raises(TransportTimeout):
+        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+    assert (runner.calls, sleeps) == (1, [])
+
+
+def test_the_listing_receives_a_failed_boundary_page_once(sleeps):
+    """Negative control at the transport: the same 502 is retried for an ordinary call."""
+    from specwalk.listing import list_discussions
+    from specwalk.windows import WINDOWS
+
+    gateway_with_data = (1, PARTIAL_PAST_CUTOFF, b"gh: HTTP 502: Bad Gateway")
+    runner = SequenceRunner(gateway_with_data, gateway_with_data, gateway_with_data)
+    with pytest.raises(TransportError):
+        list_discussions(GhTransport(runner=runner), "DIC_x", WINDOWS["development"], {})
+    assert runner.calls == 1
+    ordinary = SequenceRunner(gateway_with_data, gateway_with_data, gateway_with_data)
+    with pytest.raises(TransportError):
+        GhTransport(runner=ordinary).graphql("{ x }", {})
+    assert ordinary.calls == 3

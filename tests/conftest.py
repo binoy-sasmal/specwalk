@@ -107,33 +107,81 @@ def no_search_reaches_the_cutoff(monkeypatch):
                 assert_search_before_cutoff(request.variables["query"])
 
 
-def served_at_or_after_cutoff(fake: specwalk.github.FakeGitHub) -> int:
-    """Discussions at or after the cutoff that the fake served to a listing or probe query."""
+def _post_cutoff(nodes: object) -> int:
+    """Nodes in an array whose createdAt parses to an instant at or after the cutoff."""
     count = 0
-    listing_queries = (specwalk.listing._LISTING_QUERY, specwalk.listing._PROBE_QUERY)
-    for request, response in getattr(fake, "served", []):
-        if request.target not in listing_queries:
-            continue
+    for node in nodes if isinstance(nodes, list) else []:
+        created = node.get("createdAt") if isinstance(node, dict) else None
         try:
-            nodes = response["data"]["repository"]["discussions"]["nodes"]
-        except (KeyError, TypeError):
-            continue
-        for node in nodes if isinstance(nodes, list) else []:
-            created = node.get("createdAt") if isinstance(node, dict) else None
-            try:
-                moment = datetime.fromisoformat(created) if isinstance(created, str) else None
-            except ValueError:
-                moment = None
-            if moment is not None and moment.utcoffset() is not None and moment >= CUTOFF:
-                count += 1
+            moment = datetime.fromisoformat(created) if isinstance(created, str) else None
+        except ValueError:
+            moment = None
+        if moment is not None and moment.utcoffset() is not None and moment >= CUTOFF:
+            count += 1
     return count
 
 
-@pytest.fixture(autouse=True)
-def listing_serves_at_most_one_post_cutoff_node(request, monkeypatch):
-    """After every test, no fake served more than one post-cutoff node to the listing (ADR 0034).
+def _discussion_nodes(response: object) -> object:
+    try:
+        return response["data"]["repository"]["discussions"]["nodes"]  # type: ignore[index]
+    except (KeyError, TypeError):
+        return None
 
-    A test that crosses on purpose is marked `crosses_cutoff` and asserts the abort itself.
+
+def served_at_or_after_cutoff(fake: specwalk.github.FakeGitHub) -> int:
+    """Discussions at or after the cutoff that the fake served to a listing or probe query."""
+    queries = (specwalk.listing._LISTING_QUERY, specwalk.listing._PROBE_QUERY)
+    return sum(
+        _post_cutoff(_discussion_nodes(response))
+        for request, response in getattr(fake, "served", [])
+        if request.target in queries
+    )
+
+
+LISTING_PAGE_LIMIT = 10  # ADR 0034; fixed here so a planted PAGE change is caught
+
+
+def listing_violations(fake: specwalk.github.FakeGitHub, *, crossing: bool = False) -> list[str]:
+    """What the fake's boundary-sensitive traffic broke (ADR 0034), as fixed messages.
+
+    By query kind: listing, probe and search requests are single attempts; a listing page asks
+    for at most 10; a probe receives createdAt alone, and probes receive at most one post-cutoff
+    time per run; a listing fetch receives no post-cutoff discussion unless the test crosses on
+    purpose, and never more than 10 in one response.
+    """
+    listing, probe = specwalk.listing._LISTING_QUERY, specwalk.listing._PROBE_QUERY
+    sensitive = (listing, probe, specwalk.search._SEARCH_QUERY)
+    problems, probed = [], 0
+    for request, response in getattr(fake, "served", []):
+        if request.target in sensitive and not request.single_attempt:
+            problems.append("a boundary-sensitive request may be retried")
+        nodes = _discussion_nodes(response)
+        if request.target == probe:
+            fields = (
+                [set(n) for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
+            )
+            if any(f - {"createdAt"} for f in fields):
+                problems.append("a probe received more than createdAt")
+            probed += _post_cutoff(nodes)
+        if request.target == listing:
+            if (request.variables or {}).get("first") not in (1, LISTING_PAGE_LIMIT):
+                problems.append("a listing page asked for more than allowed")
+            post = _post_cutoff(nodes)
+            if post > LISTING_PAGE_LIMIT:
+                problems.append("a listing response held more than 10 post-cutoff discussions")
+            if post and not crossing:
+                problems.append("a listing fetch received a post-cutoff discussion")
+    if probed > 1:
+        problems.append("probes received more than one post-cutoff time")
+    return problems
+
+
+@pytest.fixture(autouse=True)
+def listing_guard(request, monkeypatch):
+    """After every test, no fake's listing traffic broke the ADR 0034 bounds.
+
+    `crosses_cutoff` tests may receive a crossing page (still at most 10); tests marked
+    `plants_guard_violation` break the guard on purpose and assert `listing_violations` themselves.
     """
     fakes: list[specwalk.github.FakeGitHub] = []
     serve = specwalk.github.FakeGitHub._serve
@@ -148,9 +196,11 @@ def listing_serves_at_most_one_post_cutoff_node(request, monkeypatch):
 
     monkeypatch.setattr(specwalk.github.FakeGitHub, "_serve", recording)
     yield
-    if request.node.get_closest_marker("crosses_cutoff") is None:
-        for fake in fakes:
-            assert served_at_or_after_cutoff(fake) <= 1, "the listing read past the cutoff"
+    if request.node.get_closest_marker("plants_guard_violation") is not None:
+        return
+    crossing = request.node.get_closest_marker("crosses_cutoff") is not None
+    for fake in fakes:
+        assert listing_violations(fake, crossing=crossing) == []
 
 
 def _blocked(*args, **kwargs):

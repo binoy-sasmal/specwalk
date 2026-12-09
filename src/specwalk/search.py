@@ -138,7 +138,11 @@ def _page_through(
 
 
 def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]]:
-    """Every discussion created in the span (ID -> createdAt) and one record per slice searched."""
+    """The discussions search returns for the span (ID -> createdAt), and one record per slice.
+
+    Each slice is reconciled to its own reported count only: search misses most of a category
+    (ADR 0034), so the result is never a complete list.
+    """
     span = window(*span)
     # Each piece carries its split parent's tally, [count left, children left]; months have none.
     pending: list[tuple[Span, list[int] | None]] = [(m, None) for m in month_slices(span)]
@@ -152,7 +156,9 @@ def find_discussions(gh: GitHub, span: Span) -> tuple[dict[str, str], list[dict]
         if requests >= max_requests:  # a pager or split that never ends
             raise Aborted(Reason.SEARCH_WORK_LIMIT)
         requests += 1
-        return gh.graphql(_SEARCH_QUERY, {"query": query, "after": after})["data"]["search"]
+        variables = {"query": query, "after": after}
+        # Boundary-sensitive: a single attempt, so no retry receives a page twice (ADR 0034).
+        return gh.graphql(_SEARCH_QUERY, variables, single_attempt=True)["data"]["search"]
 
     found: dict[str, str] = {}
     times: dict[str, datetime] = {}  # every ID checked, kept or not; in memory only

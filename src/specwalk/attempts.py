@@ -64,6 +64,7 @@ class Reason(StrEnum):
     LISTING_UNSTABLE = "listing_unstable"
     LISTING_WORK_LIMIT = "listing_work_limit"
     LISTING_INCOMPLETE = "listing_incomplete"
+    LISTING_RECONCILIATION = "listing_reconciliation"
     METADATA_NODE_INVALID = "metadata_node_invalid"
     METADATA_OUT_OF_WINDOW = "metadata_out_of_window"
     METADATA_INCOMPLETE = "metadata_incomplete"
@@ -130,6 +131,8 @@ class Detail(StrEnum):
     PROBE_MISMATCH = "probe_mismatch"
     DUPLICATE_ID = "duplicate_id"
     CATEGORY_CHANGED = "category_changed"
+    PREMATURE_END = "premature_end"
+    TIME_MISMATCH = "time_mismatch"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -179,6 +182,8 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
             Detail.PROBE_MISMATCH,
             Detail.DUPLICATE_ID,
             Detail.CATEGORY_CHANGED,
+            Detail.PREMATURE_END,
+            Detail.TIME_MISMATCH,
         }
     ),
 }
@@ -290,12 +295,17 @@ def attempt(
                 "outcome": outcome,
                 "reason": reason,
                 "detail": detail,
-                # An aborted run keeps its counts so far (#66), only if every one is allowed.
+                # An aborted run keeps its counts so far (#66), only if every one is allowed; so
+                # does a refusal that judged a count (ADR 0034).
                 "counts": run.counts
-                if outcome != "refused" and _counts_allowed(run.counts, allowed)
+                if (outcome != "refused" or reason in _REFUSALS_WITH_COUNTS)
+                and _counts_allowed(run.counts, allowed)
                 else {},
             },
         )
+
+
+_REFUSALS_WITH_COUNTS = frozenset({Reason.LISTING_RECONCILIATION})
 
 
 def _counts_allowed(counts: object, allowed: Allowed) -> bool:

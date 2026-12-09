@@ -6,7 +6,7 @@ Synthetic IDs and times only.
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import assert_no_sentinel, served_at_or_after_cutoff
+from conftest import assert_no_sentinel, listing_violations, served_at_or_after_cutoff
 from graphql import FieldNode, OperationDefinitionNode, parse
 from test_search import search_page
 
@@ -115,12 +115,12 @@ def test_every_discussion_in_the_window_is_listed_and_earlier_ones_are_counted()
     assert found == expected(BUSY)
     assert record["listed"] == len(found) == 182 * 4
     assert record["before_window"] == 12
-    assert (record["page_size"], record["margin_days"]) == (100, 60)
+    assert (record["page_size"], record["margin_days"]) == (10, 120)
     assert counts == {}
     assert served_at_or_after_cutoff(gh) == 1  # exactly the one probe that ends the listing
 
 
-def test_far_pages_of_100_until_the_margin_then_a_probe_and_a_fetch_of_one():
+def test_pages_of_10_until_the_margin_then_a_probe_and_a_fetch_of_one():
     gh = served(BUSY)
     _, record, _ = run(gh)
     kinds = [
@@ -128,15 +128,13 @@ def test_far_pages_of_100_until_the_margin_then_a_probe_and_a_fetch_of_one():
         for r in gh.requests
     ]
     far = kinds.index("probe")
-    assert set(kinds[:far]) == {100} and far == record["pages"]
+    assert set(kinds[:far]) == {10} and far == record["pages"]
     assert kinds[far:-1] == ["probe", 1] * ((len(kinds) - far - 1) // 2)
     assert kinds[-1] == "probe" and record["probes"] == kinds.count("probe")
-    # The switch happens on the first page whose last discussion is within 60 days of the end.
-    last_far = BUSY[100 * far - 1]["createdAt"]
-    assert datetime.fromisoformat(last_far) >= CUTOFF - timedelta(days=60)
-    assert datetime.fromisoformat(BUSY[100 * (far - 1) - 1]["createdAt"]) < CUTOFF - timedelta(
-        days=60
-    )
+    # The switch happens on the first page whose last discussion is within 120 days of the end.
+    margin = CUTOFF - timedelta(days=120)
+    assert datetime.fromisoformat(BUSY[10 * far - 1]["createdAt"]) >= margin
+    assert datetime.fromisoformat(BUSY[10 * (far - 1) - 1]["createdAt"]) < margin
 
 
 def test_a_discussion_exactly_at_the_cutoff_ends_the_listing_and_is_not_kept():
@@ -201,18 +199,52 @@ def test_a_forbidden_span_makes_zero_calls(span):
 # --- crossing the boundary ---
 
 
-SPARSE = every(at(2026, 1, 1), at(2026, 3, 1), timedelta(days=1)) + [
+SPARSE = every(at(2025, 12, 1), at(2026, 1, 6), timedelta(days=1)) + [
     {"id": "D_x1", "createdAt": "2026-06-05T00:00:00Z"},
     {"id": "D_x2", "createdAt": "2026-06-06T00:00:00Z"},
-]  # 59 discussions, then two after the cutoff: one far page reaches past it
+]  # 36 discussions, then two after the cutoff: the fourth page of 10 reaches past it
+
+
+def crossing_page(response) -> list | None:
+    """The node array of a response that holds a post-cutoff discussion."""
+    nodes = response["data"]["repository"]["discussions"]["nodes"]
+    return nodes if any(n["createdAt"] >= "2026-06" for n in nodes) else None
 
 
 @pytest.mark.crosses_cutoff
-def test_a_far_page_that_crosses_the_cutoff_aborts_and_records_only_the_count():
+def test_a_page_that_crosses_the_cutoff_aborts_and_records_only_the_count():
     gh = served(SPARSE)
     error, counts = aborted(gh)
     assert error.reason == Reason.LISTING_BOUNDARY_CROSSED
     assert counts == {"crossed": 2}
+
+
+@pytest.mark.crosses_cutoff
+def test_an_all_post_cutoff_page_after_a_gap_receives_at_most_10():
+    """K01's counterexample: a page ends well before the margin, then a gap, then 100 discussions
+    after the cutoff. The next request asks for 10, so at most 10 arrive."""
+    late = every(at(2026, 6, 2), at(2026, 6, 27), timedelta(hours=6), prefix="D_late")  # 100
+    gh = served(every(at(2025, 12, 1), at(2025, 12, 11), timedelta(days=1)) + late)
+    error, counts = aborted(gh)
+    assert error.reason == Reason.LISTING_BOUNDARY_CROSSED and counts == {"crossed": 10}
+    assert served_at_or_after_cutoff(gh) == 10
+    assert [(r.variables or {})["first"] for r in gh.requests] == [10, 10]
+
+
+@pytest.mark.crosses_cutoff
+def test_a_crossing_page_s_ids_times_and_cursor_are_never_shown(tmp_path, capsys, caplog):
+    cursor = "CURSOR-SENTINEL"
+
+    def tamper(request, response):
+        if crossing_page(response) is not None:
+            response["data"]["repository"]["discussions"]["pageInfo"]["endCursor"] = cursor
+            response["data"]["repository"]["discussions"]["nodes"][-1]["id"] = "D_SENTINEL"
+        return response
+
+    error, counts = aborted(served(SPARSE, tamper))
+    for sentinel in (cursor, "D_SENTINEL", "2026-06-06"):
+        assert sentinel not in repr(counts)
+        assert_no_sentinel(sentinel, exc=error, caplog=caplog, capsys=capsys, folder=tmp_path)
 
 
 @pytest.mark.crosses_cutoff
@@ -222,18 +254,43 @@ def test_a_far_page_that_crosses_the_cutoff_aborts_and_records_only_the_count():
         {"id": "MDEwOkRpc2N1c3Npb24x", "createdAt": "2026-01-01T00:00:00Z"},  # legacy ID
         {"createdAt": "2026-01-01T00:00:00Z"},  # no ID
         {"id": "D_back", "createdAt": "2025-12-02T00:00:00Z"},  # order decreased
-        {"id": "D_n0", "createdAt": "2026-03-01T00:00:00Z"},  # duplicate ID
+        {"id": "D_n0", "createdAt": "2026-01-05T00:00:00Z"},  # duplicate ID
         7,  # not an object
     ],
 )
 def test_the_boundary_pass_runs_before_any_other_check_on_the_page(extra):
     def tamper(request, response):
-        nodes = response["data"]["repository"]["discussions"]["nodes"]
-        nodes.insert(len(nodes) - 2, extra)
+        nodes = crossing_page(response)
+        if nodes is not None:
+            nodes.insert(len(nodes) - 2, extra)
         return response
 
     error, counts = aborted(served(SPARSE, tamper))
     assert error.reason == Reason.LISTING_BOUNDARY_CROSSED and counts == {"crossed": 2}
+
+
+@pytest.mark.crosses_cutoff
+def test_an_oversized_crossing_page_counts_its_crossing_first():
+    def tamper(request, response):
+        nodes = crossing_page(response)
+        if nodes is not None:
+            nodes.extend(
+                {"id": f"D_extra{i}", "createdAt": "2026-06-07T00:00:00Z"} for i in range(5)
+            )
+        return response
+
+    error, counts = aborted(served(SPARSE, tamper))
+    assert error.reason == Reason.LISTING_BOUNDARY_CROSSED and counts == {"crossed": 7}
+
+
+def test_a_page_larger_than_asked_for_aborts():
+    def tamper(request, response):
+        if request.variables["after"] is None:
+            response["data"]["repository"]["discussions"]["nodes"] = [dict(n) for n in BUSY[:11]]
+        return response
+
+    error, _ = aborted(served(BUSY, tamper))
+    assert error.reason == Reason.LISTING_RESPONSE_INVALID
 
 
 @pytest.mark.crosses_cutoff
@@ -252,12 +309,87 @@ def test_a_near_mode_fetch_that_returns_a_post_cutoff_discussion_counts_as_a_cro
 
 
 @pytest.mark.crosses_cutoff
-def test_the_cutoff_fixture_bites_when_far_mode_ignores_the_margin(monkeypatch):
-    """Negative control: without the margin, a far page serves several post-cutoff nodes."""
+def test_an_oversized_probe_holding_a_post_cutoff_time_is_a_crossing():
+    def tamper(request, response):
+        if request.target == listing._PROBE_QUERY:
+            response["data"]["repository"]["discussions"]["nodes"] = [
+                {"createdAt": "2026-05-31T09:00:00Z"},
+                {"createdAt": SENTINEL_TIME},
+            ]
+        return response
+
+    error, counts = aborted(served(BUSY, tamper))
+    assert error.reason == Reason.LISTING_BOUNDARY_CROSSED and counts == {"crossed": 1}
+
+
+# --- a listing that ends early ---
+
+
+def test_an_empty_probe_after_an_advertised_next_page_aborts():
+    def tamper(request, response):
+        if request.target == listing._PROBE_QUERY:
+            response["data"]["repository"]["discussions"]["nodes"] = []
+        return response
+
+    error, _ = aborted(served(BUSY, tamper))
+    assert (error.reason, error.detail) == (Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
+
+
+def test_an_empty_page_after_an_advertised_next_page_aborts():
+    def tamper(request, response):
+        if request.variables["after"] == "c20":
+            response["data"]["repository"]["discussions"]["nodes"] = []
+            response["data"]["repository"]["discussions"]["pageInfo"]["hasNextPage"] = False
+        return response
+
+    error, _ = aborted(served(BUSY, tamper))
+    assert (error.reason, error.detail) == (Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
+
+
+def test_an_empty_first_page_that_advertises_more_aborts():
+    error, _ = aborted(FakeGitHub(lambda request: page([], 0, True)))
+    assert (error.reason, error.detail) == (Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
+
+
+# --- the guard itself ---
+
+
+def _planted_fake() -> FakeGitHub:
+    return served(BUSY)
+
+
+@pytest.mark.plants_guard_violation
+def test_the_guard_trips_on_pages_larger_than_10(monkeypatch):
+    monkeypatch.setattr(listing, "PAGE", 100)
+    gh = _planted_fake()
+    run(gh)
+    assert "a listing page asked for more than allowed" in listing_violations(gh)
+
+
+@pytest.mark.plants_guard_violation
+def test_the_guard_trips_when_paging_ignores_the_margin(monkeypatch):
     monkeypatch.setattr(listing, "MARGIN", timedelta(0))
-    gh = served(BUSY)
+    gh = _planted_fake()
     aborted(gh)
     assert served_at_or_after_cutoff(gh) > 1
+    assert "a listing fetch received a post-cutoff discussion" in listing_violations(gh)
+
+
+@pytest.mark.plants_guard_violation
+def test_the_guard_trips_on_a_retryable_boundary_request():
+    gh = _planted_fake()
+    gh.graphql(listing._LISTING_QUERY, {"categoryId": PINNED, "first": 10, "after": None})
+    assert listing_violations(gh) == ["a boundary-sensitive request may be retried"]
+
+
+@pytest.mark.plants_guard_violation
+def test_the_guard_trips_on_two_post_cutoff_probes():
+    gh = _planted_fake()
+    for after in ("c740", "c741"):  # BUSY's first two positions past the cutoff
+        gh.graphql(
+            listing._PROBE_QUERY, {"categoryId": PINNED, "after": after}, single_attempt=True
+        )
+    assert listing_violations(gh) == ["probes received more than one post-cutoff time"]
 
 
 # --- the probe ---
@@ -415,7 +547,7 @@ def test_a_decrease_in_creation_time_aborts():
 
 def test_a_decrease_across_pages_aborts():
     def tamper(request, response):
-        if request.variables["after"] == "c100":
+        if request.variables["after"] == "c10":
             response["data"]["repository"]["discussions"]["nodes"][0]["createdAt"] = (
                 "2025-11-28T00:00:00Z"
             )
@@ -446,7 +578,12 @@ def test_a_repeated_cursor_aborts_with_the_strict_pager():
 def test_a_pager_that_never_ends_stops_at_the_work_limit(monkeypatch):
     monkeypatch.setattr(listing, "MAX_REQUESTS", 5)
     pages = iter(range(1, 100))
-    gh = FakeGitHub(lambda request: page([], next(pages), True))
+
+    def endless(request):
+        n = next(pages)
+        return page([{"id": f"D_w{n}", "createdAt": f"2020-01-01T00:00:{n:02d}Z"}], n, True)
+
+    gh = FakeGitHub(endless)
     error, _ = aborted(gh)
     assert error.reason == Reason.LISTING_WORK_LIMIT
     assert len(gh.requests) == 5
@@ -476,6 +613,22 @@ HITS = [
 ]
 
 
+LISTED = {h["id"]: h["createdAt"] for h in HITS}
+A_ONLY = {"D_a": "2026-01-05T00:00:00Z"}
+
+
+def test_a_hit_listed_at_another_instant_aborts():
+    gh = search_and_lookup(HITS, {}, [])
+    with pytest.raises(Aborted) as info:
+        check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": "2026-01-05T00:00:01Z"})
+    assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
+
+
+def test_a_hit_listed_at_the_same_instant_in_another_offset_passes():
+    gh = search_and_lookup(HITS, {}, [])
+    check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": "2026-01-05T01:00:00+01:00"})
+
+
 def found_in(category: str) -> dict:
     return {"id": "D_b", "category": {"id": category}}
 
@@ -483,21 +636,21 @@ def found_in(category: str) -> dict:
 def test_search_hits_all_in_the_listing_need_no_lookup():
     lookups: list = []
     gh = search_and_lookup(HITS, {}, lookups)
-    slices = check_against_search(gh, PINNED, DEVELOPMENT, {"D_a": "", "D_b": "", "D_c": ""})
+    slices = check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_c": "2026-03-01T00:00:00Z"})
     assert lookups == [] and len(slices) == 6
 
 
 def test_a_missing_hit_in_another_category_passes_after_one_lookup():
     lookups: list = []
     gh = search_and_lookup(HITS, {"D_b": found_in("DIC_other")}, lookups)
-    check_against_search(gh, PINNED, DEVELOPMENT, {"D_a": ""})
+    check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY)
     assert lookups == [["D_b"]]
 
 
 def test_a_missing_hit_in_the_pinned_category_aborts():
     gh = search_and_lookup(HITS, {"D_b": found_in(PINNED)}, [])
     with pytest.raises(Aborted) as info:
-        check_against_search(gh, PINNED, DEVELOPMENT, {"D_a": ""})
+        check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY)
     assert info.value.reason == Reason.LISTING_INCOMPLETE
 
 
@@ -517,7 +670,7 @@ def test_a_missing_hit_in_the_pinned_category_aborts():
 def test_a_malformed_lookup_aborts(answer):
     gh = search_and_lookup(HITS, {"D_b": answer}, [])
     with pytest.raises(Aborted) as info:
-        check_against_search(gh, PINNED, DEVELOPMENT, {"D_a": ""})
+        check_against_search(gh, PINNED, DEVELOPMENT, A_ONLY)
     assert info.value.reason == Reason.LISTING_RESPONSE_INVALID
 
 
