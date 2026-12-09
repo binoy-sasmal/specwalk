@@ -258,7 +258,7 @@ A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, 
 _Avoid_: Safe query
 
 **Category listing**:
-How phase 1 finds discussions: the pinned category's discussions, read oldest first in pages of 10 with their IDs and creation times only, with windows applied client-side. Search is kept only as an independent completeness check on it (ADR 0034).
+How phase 1 finds discussions: the pinned category's discussions, read oldest first in pages of 10 with their IDs and creation times only, with windows applied client-side. Search is kept only as an independent completeness check on it, also in pages of 10. Each discovery request (listing page, boundary probe, search page) is made once, with no retry. A listing or search page that crosses the window's end has received at most 10 IDs and creation times and one cursor; the run aborts and records only `crossed`, their number, as an incident (ADR 0034).
 _Avoid_: Discussion search (for discovery)
 
 **Boundary probe**:
