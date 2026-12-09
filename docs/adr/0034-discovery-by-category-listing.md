@@ -12,7 +12,7 @@ The pre-registration change is the 2026-12-09 entry in section 16 (#70). This AD
 
 ## Decision
 
-Binoy decided on 2026-12-09 (#57, #71). This supersedes the discovery role of ADR 0027 and ADR 0029 and amends ADR 0028 and ADR 0019.
+Binoy decided on 2026-12-09 (#57, #71). This supersedes the discovery role of ADR 0027 and ADR 0029, and amends ADR 0019, ADR 0023, ADR 0028 and ADR 0033.
 
 - **Source.** `specwalk.listing` lists the pinned category (`categoryId` from `manifests/identities.json`), ordered by `CREATED_AT` ascending, selecting `id` and `createdAt` only. Windows are applied client-side: a discussion before the window's start is read, counted as `before_window` and dropped. The span first passes `window()`, so a forbidden span makes zero calls.
 - **Boundary rule.** Measured against the window's end, which for the development window is the cutoff.
@@ -28,13 +28,13 @@ Binoy decided on 2026-12-09 (#57, #71). This supersedes the discovery role of AD
   2. **Nodes.** A node that isn't an object with a string `id` and an aware, parseable `createdAt` aborts with `listing_response_invalid`. A decodable legacy ID is refused with `legacy_node_id` (ADR 0015, ADR 0032).
   3. **Order and identity.** `createdAt` must never decrease across the whole listing (equal times are allowed), or `listing_unstable` / `order_decreased`. An ID read twice aborts with `listing_unstable` / `duplicate_id`.
   4. **Pager.** The strict pager (ADR 0016, ADR 0017), on the fetch only; the probe has no pager.
-- **Work limit.** At most 3,000 listing requests per call, or `listing_work_limit` before the next request. At 2025 volume a run needs about 100 far pages and about 640 near-mode requests; the limit stops a pager that keeps offering new cursors.
+- **Work limit.** At most 3,000 listing requests per call, or `listing_work_limit` before the next request. A run needs about 100 far pages and a few hundred near-mode requests (see Consequences); the limit stops a pager that keeps offering new cursors.
 - **Completeness against an independent source.** The search of ADR 0027 and ADR 0029 runs unchanged over the same window, as a check only. Every search hit missing from the listing has its category read with a batched `nodes(ids:)` lookup (at most 100 IDs a request, selecting `id` and `category { id }`).
-  - Each returned item must be a Discussion with the requested ID and a string category ID; anything else aborts with `listing_response_invalid`.
+  - Each returned item must be a Discussion with the requested ID and a well-formed category ID (`DIC_` and more). Anything else, an empty category ID included, aborts with `listing_response_invalid`.
   - A hit in the pinned category that the listing lacks aborts with `listing_incomplete`.
   - Hits in other categories are not counted or recorded.
   - The check is one-way: search finds about 3% of the category, so it can show the listing incomplete but never complete.
-- **Fetch.** Each listed discussion is fetched as in ADR 0028 and ADR 0033. A listed discussion that `fetch_discussion` finds outside the pinned category moved during the run; it aborts with `listing_unstable` / `category_changed` instead of being counted.
+- **Fetch (amends ADR 0033).** Each listed discussion is fetched as in ADR 0028 and ADR 0033. A listed discussion that `fetch_discussion` finds outside the pinned category moved during the run; it aborts with `listing_unstable` / `category_changed` instead of being counted. `fetched` therefore counts listed discussions fetched in full; ADR 0033's "in or out of the category" no longer applies.
 - **Counts (amends ADR 0028 and ADR 0019).** The out-of-category count is dropped (pre-registration section 16, 2026-12-09).
   - A completed run records `listed` (the in-window discussions of the listing) and `bots`.
   - An aborted run may also record `fetched` (ADR 0033) and `crossed`.
@@ -42,6 +42,7 @@ Binoy decided on 2026-12-09 (#57, #71). This supersedes the discovery role of AD
 - **Manifest (amends ADR 0028).** `metadata-development.json` replaces `slices` with:
   - `listing`: `page_size`, `margin_days`, `pages`, `probes`, `before_window` and `listed`;
   - `search_check`: the search's slice records (ADR 0027), unchanged.
+- **Allow-list (amends ADR 0023).** Four pairs are added: `Repository.discussions`, `DiscussionConnection.pageInfo`, `DiscussionConnection.nodes` and `Query.nodes`. The other fields the three new queries select were already allowed.
 - **Reasons.** New aborts: `listing_response_invalid`, `listing_boundary_crossed`, `listing_work_limit` and `listing_incomplete`, with no detail; and `listing_unstable`, with a detail from the closed set `order_decreased`, `probe_mismatch`, `duplicate_id` and `category_changed`.
 - **Tests.**
   - An autouse fixture counts every discussion at or after the cutoff that the fake serves to a listing query, and fails a test in which it served more than one. Tests that cross on purpose opt out and assert the abort and its count.
@@ -53,8 +54,8 @@ Binoy decided on 2026-12-09 (#57, #71). This supersedes the discovery role of AD
 - **Unverified assumptions,** checked by the first real run:
   - `categoryId` with `orderBy: CREATED_AT ASC` returns every discussion in the category, in creation order. The order check catches a violation that it reads.
   - The position after a cursor is the same for the probe and the fetch. The `createdAt` comparison catches a shift.
-  - The 60-day margin holds: a far page crosses only if fewer than about 100 Request Help discussions fall in the last 60 days before the cutoff, against about 320 at 2025 volume. A crossing aborts safely.
-- **Cost.** About 100 far pages, about 640 near-mode requests and a few category lookups, plus the search as before (ADR 0027).
+  - The 60-day margin holds: a far page crosses only if fewer than about 100 Request Help discussions fall in the last 60 days before the cutoff. The development window averages about 105 a month (631 over six months, exploration), so about 210 are expected: about 2× headroom. (The figure of about 320 given when the margin was chosen used 2025's volume; volume fell through 2025, to 107 in November.) A crossing aborts safely.
+- **Cost.** About 100 far pages, about 420 near-mode requests and a few category lookups, plus the search as before (ADR 0027).
 - **The check is weak by design.** A listing that silently drops discussions search also misses goes unnoticed; the diagnostic's monthly comparison is the evidence that the listing is the more complete source.
 - **Holdout.** This ADR covers the development window and the pre-window pool. Holdout collection (pre-registration stage B, step 8) is specified with the stage B collector.
 - **CLAUDE.md** records the boundary probe as the one exception to the hard rule on querying the holdout window, and adds a decision rule: completeness is checked against an independent source.
