@@ -6,3 +6,7 @@
 {"at":"2026-12-08T10:41:10Z","attempt":"d2b6a90332144b4191d75fcb4090d1d2","counts":{},"detail":null,"event":"outcome","outcome":"completed","reason":null}
 {"at":"2026-12-08T11:17:37Z","attempt":"36528b7912c742ffa98c5d4015d41824","command":"stage-a-embedding","event":"start","phase":null,"window":null}
 {"at":"2026-12-08T11:21:57Z","attempt":"36528b7912c742ffa98c5d4015d41824","counts":{},"detail":null,"event":"outcome","outcome":"completed","reason":null}
+{"at":"2026-12-08T20:23:18Z","attempt":"b29c5c61bfd040fda66b4d9c89b0405b","command":"collect-metadata","event":"start","phase":"metadata","window":"development"}
+{"at":"2026-12-08T20:24:43Z","attempt":"b29c5c61bfd040fda66b4d9c89b0405b","counts":{},"detail":null,"event":"outcome","outcome":"aborted","reason":"transport_error"}
+{"at":"2026-12-08T20:53:27Z","attempt":"a1833d60d8894f2a93bcefbe5d46a74e","command":"collect-metadata","event":"start","phase":"metadata","window":"development"}
+{"at":"2026-12-08T20:56:15Z","attempt":"a1833d60d8894f2a93bcefbe5d46a74e","counts":{"bots":1,"found":245,"in_category":20,"out_of_category":225},"detail":null,"event":"outcome","outcome":"completed","reason":null}
