@@ -9,6 +9,7 @@ The project owner (Binoy) makes the decisions. Your job is to propose, ask and i
 **Self-blind holdout.** The evaluation is invalid if holdout content reaches the author or any build-influencing agent.
 - Never read, fetch, search, quote or summarise any `renovatebot/renovate` GitHub discussion created on or after **2026-06-01T00:00:00Z**. This includes web search results, API responses and logs.
 - Never write code that queries the holdout window outside the dedicated CI collection workflow. Holdout collection runs **only in GitHub Actions**, with secrets, and outputs counts and hashes only.
+  - **The one exception** (owner, 2026-12-09; ADR 0034; pre-registration §16, 2026-12-09): the development listing in `specwalk.listing` may read the creation time of the first discussion at or after the cutoff, through its probe query, which selects `createdAt` only. That value is never stored, logged or shown. A fetched page that crosses the cutoff aborts the run and records only a count. Nothing else may approach the cutoff; any change to this exception needs a new ADR and the owner's yes.
 - Never open, decrypt, list the contents of, or copy anything under `sealed/`, any `*.age` / `*.key` file, or the private holdout repository. Decryption keys never live in this workspace.
 - Never print discussion text (titles, bodies, answers) in logs, test output, exceptions or traces in collection code. Tests use synthetic sentinel data.
 - Never use the content of Renovate PR #43679 (`local>` preset clarification) in prompts, examples, retrieval, test selection or labels.
@@ -48,6 +49,7 @@ The project owner (Binoy) makes the decisions. Your job is to propose, ask and i
 8. §16 rows are dated the day they are written, never back-dated, and pre-registration changes go in their own PR.
 9. Don't widen scope silently: out-of-scope findings become issues, and shortcuts carry `shortcut:` comments.
 10. List the decisions you made yourself in the PR body under "Decisions to confirm".
+11. Completeness is checked against an independent source. A count a source reports about its own results proves nothing: the search of ADR 0027 passed its own check while finding 2.9% of the category (ADR 0034). Name the independent source in the ADR; if none exists, say so and ask.
 
 ### Milestone workflow
 - One session per milestone: show the plan, implement ticket by ticket, run `/code-review`, open a PR per ticket (or one for a small milestone), then report once.

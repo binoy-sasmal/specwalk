@@ -215,7 +215,7 @@ For one gate check, the newest counted protocol timestamp. It lists a frozen fil
 For one frozen file, the earliest counted protocol timestamp that lists that path with the file's current SHA-256: the first evidence of that exact content (ADR 0024, ADR 0031).
 
 **Phase manifest**:
-The committed record of one collection phase, for example `manifests/metadata-development.json` for phase 1. It records, for each frozen file, the gate's admitting and attesting comments. It also records the search slices, the phase's counts and the attempt that wrote it, but never discussion text (ADR 0024, ADR 0028, ADR 0030, ADR 0031).
+The committed record of one collection phase, for example `manifests/metadata-development.json` for phase 1. It records, for each frozen file, the gate's admitting and attesting comments. It also records the listing record, the search check's slices, the phase's counts and the attempt that wrote it, but never discussion text (ADR 0024, ADR 0028, ADR 0030, ADR 0031, ADR 0034).
 _Avoid_: Collection manifest
 
 **Protocol state**:
@@ -257,6 +257,13 @@ The copy of GitHub's public GraphQL schema in `tests/fixtures/`, fixed by its SH
 A GraphQL query that selects only fields on an explicit allow-list (IDs, dates, counts, pager fields and similar) and no text field: no title, body, commit message or blob text, and no commit author or committer (a `GitActor`, which carries a name and email). A field that returns the `Actor` interface, such as `Discussion.author` or `answerChosenBy`, is an identity: it may select only `__typename`, `login` and `databaseId`. Every query is metadata only unless the tests exempt it by name, with a reason (ADR 0023, ADR 0028).
 _Avoid_: Safe query
 
+**Category listing**:
+How phase 1 finds discussions: the pinned category's discussions, read oldest first with their IDs and creation times only, with windows applied client-side. Search is kept only as an independent completeness check on it (ADR 0034).
+_Avoid_: Discussion search (for discovery)
+
+**Boundary probe**:
+In the category listing's last 60 days before a window's end, a request that reads only the next discussion's creation time, with no ID and no cursor. The discussion is fetched only if that time is before the end; the first time at or after it ends the listing and is discarded (ADR 0034).
+
 **Slice**:
-A half-open UTC piece of a collection window that one discussion search covers: a calendar month, or a 7-day or 1-day run split from a slice that reached the 1,000-result cap. Each slice is checked for completeness on its own (ADR 0027). A slice that reached the cap is a split parent: its children's reported counts must add up to its own. A slice that was paged rather than split is a leaf, and only leaves keep IDs (ADR 0029).
+A half-open UTC piece of a collection window that one discussion search covers (since ADR 0034, in the search check only): a calendar month, or a 7-day or 1-day run split from a slice that reached the 1,000-result cap. Each slice is checked for completeness on its own (ADR 0027). A slice that reached the cap is a split parent: its children's reported counts must add up to its own. A slice that was paged rather than split is a leaf, and only leaves keep IDs (ADR 0029).
 _Avoid_: Chunk, batch
