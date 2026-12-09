@@ -140,7 +140,7 @@ def listing_serves_at_most_one_post_cutoff_node(request, monkeypatch):
 
     def recording(self, served_request):
         response = serve(self, served_request)
-        if not hasattr(self, "served"):
+        if all(fake is not self for fake in fakes):  # first use in this test, even if reused
             self.served = []
             fakes.append(self)
         self.served.append((served_request, response))

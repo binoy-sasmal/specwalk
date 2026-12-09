@@ -518,6 +518,14 @@ def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) 
             chunk = mine[start : start + request.variables["first"]]
             nodes_ = [{"id": d["id"], "createdAt": d["createdAt"]} for d in chunk]
             return listing_page(nodes_, start + len(chunk), start + len(chunk) < len(mine))
+        if request.target == listing._PROBE_QUERY:
+            mine = sorted(
+                (d for d in discussions if (d.get("category") or {}).get("id") == PINNED),
+                key=lambda d: d["createdAt"],
+            )
+            start = int(request.variables["after"][1:]) if request.variables["after"] else 0
+            nodes_ = [{"createdAt": mine[start]["createdAt"]}] if start < len(mine) else []
+            return {"data": {"repository": {"discussions": {"nodes": nodes_}}}}
         if request.target == listing._CATEGORY_QUERY:
             by_id = {d["id"]: d for d in discussions}
             items = [{"id": i, "category": by_id[i]["category"]} for i in request.variables["ids"]]
@@ -1041,6 +1049,29 @@ def test_a_crossing_records_only_its_count_and_shows_nothing_of_the_discussion(
     for sentinel in (HOLDOUT_ID, LATE, LATE[:10]):
         assert sentinel not in captured.out + captured.err
         assert_no_sentinel(sentinel, folder=tmp_path)
+
+
+def test_phase_1_reaches_near_mode_and_stops_at_the_cutoff_end_to_end(tmp_path, capsys):
+    # Four a day through May, then one after the cutoff: far pages, then probe and fetch.
+    dense = [
+        discussion(100 + i, created=f"2026-05-{1 + i // 4:02d}T{6 * (i % 4):02d}:00:00Z")
+        for i in range(124)
+    ]
+    late = discussion(9, created=LATE) | {"id": HOLDOUT_ID}
+    gh = phase1_fake([*WORLD, *dense, late])
+    run_phase1(tmp_path, gh)
+    manifest = json.loads(
+        (tmp_path / "manifests" / "metadata-development.json").read_text(encoding="utf-8")
+    )
+    assert manifest["counts"] == {"listed": 126, "bots": 1}
+    assert manifest["listing"]["probes"] > 0 and manifest["listing"]["pages"] == 1
+    assert gh.requests[-1].target != listing._PROBE_QUERY  # fetches follow the listing
+    assert (
+        sum(r.target == listing._PROBE_QUERY for r in gh.requests)
+        == (manifest["listing"]["probes"])
+    )
+    for sentinel in (HOLDOUT_ID, LATE, LATE[:10]):
+        assert_no_sentinel(sentinel, capsys=capsys, folder=tmp_path)
 
 
 def test_a_listed_discussion_found_in_another_category_aborts(tmp_path):
