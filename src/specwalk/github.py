@@ -39,7 +39,8 @@ def _require_registered(query: str) -> None:
     # Imported here: queries imports the query modules, and each of them imports this one.
     from specwalk.queries import DOCUMENTS
 
-    if query not in DOCUMENTS:
+    # A plain str only: a list would raise TypeError, and a str subclass can fake equality.
+    if type(query) is not str or query not in DOCUMENTS:
         raise UnregisteredQuery
 
 

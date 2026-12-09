@@ -901,6 +901,24 @@ def test_a_call_from_a_main_module_is_rejected(tmp_path):
     assert runner.calls == []
 
 
+class _Lookalike(str):
+    """Equal to and hashed like a registered document, but a different type."""
+
+
+@pytest.mark.parametrize(
+    "query",
+    [[REGISTERED], {"query": REGISTERED}, _Lookalike(REGISTERED)],
+    ids=["list", "dict", "str-subclass"],
+)
+def test_a_query_that_is_not_a_plain_str_is_rejected(query):
+    runner = StubRunner()
+    with pytest.raises(UnregisteredQuery):  # never TypeError: listing catches that (ADR 0036)
+        GhTransport(runner=runner).graphql(query, {})
+    assert runner.calls == []
+    with pytest.raises(UnregisteredQuery):
+        FakeGitHub(lambda req: {"data": {}}).graphql(query, {})
+
+
 def test_the_rejection_carries_a_fixed_message_and_no_query_text():
     with pytest.raises(UnregisteredQuery) as info:
         GhTransport(runner=StubRunner()).graphql(UNREGISTERED, {})

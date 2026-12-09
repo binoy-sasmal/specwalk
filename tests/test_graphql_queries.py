@@ -4,6 +4,7 @@ ADR 0023, amended by ADR 0036: per-class allow-lists, pinned exempt documents an
 the transports enforce at call time.
 """
 
+import ast
 import hashlib
 import importlib
 from pathlib import Path
@@ -235,6 +236,53 @@ def test_a_query_missing_from_one_list_is_caught(where):
 @pytest.mark.parametrize("name", sorted(queries.REGISTRY))
 def test_each_registry_entry_is_its_modules_constant(name):
     assert queries.REGISTRY[name] is QUERIES[name]
+
+
+def _foreign_query_references(source: str) -> list[int]:
+    """Lines that reach a `*_QUERY` of another module: an attribute, an import (a star import
+    too) or a name string such as a registry key or a getattr name. A module's own constants are
+    bare names, so they never match; only queries.py may gather them all (ADR 0036)."""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if (
+            (isinstance(node, ast.Attribute) and node.attr.endswith("_QUERY"))
+            or (
+                isinstance(node, ast.ImportFrom)
+                and any(a.name == "*" or a.name.endswith("_QUERY") for a in node.names)
+            )
+            or (isinstance(node, ast.Constant) and str(node.value).endswith("_QUERY"))
+        ):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_no_module_sends_another_modules_query():
+    """The registry accepts any registered document; this keeps each module to its own, so
+    collection code can't send a setup or exempt document (ADR 0036)."""
+    for path in sorted(SRC.rglob("*.py")):  # __main__.py included: its source is only read
+        if path != SRC / "queries.py":
+            source = path.read_text(encoding="utf-8")
+            assert _foreign_query_references(source) == [], path.name
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from specwalk import identities\ngh.graphql(identities._CATEGORIES_QUERY, {})\n",
+        "from specwalk.identities import _CATEGORIES_QUERY\n",
+        "from specwalk.identities import *\n",
+        'from specwalk import queries\nq = queries.REGISTRY["identities._CATEGORIES_QUERY"]\n',
+        'from specwalk import identities\nq = getattr(identities, "_CATEGORIES_QUERY")\n',
+    ],
+    ids=["attribute", "import", "star-import", "registry-key", "getattr"],
+)
+def test_a_reference_to_another_modules_query_is_caught(source):
+    assert _foreign_query_references(source) != []
+
+
+def test_a_modules_own_query_is_not_a_foreign_reference():
+    source = '_A_QUERY = "query { a }"\ndef f(gh):\n    return gh.graphql(_A_QUERY, {})\n'
+    assert _foreign_query_references(source) == []
 
 
 def test_a_query_in_a_subpackage_is_collected(tmp_path, monkeypatch):
