@@ -44,12 +44,12 @@ BUSY = every(at(2025, 11, 28), at(2026, 6, 3), timedelta(hours=6))
 
 
 def ending(*tail: dict) -> list[dict]:
-    """BUSY up to 2026-05-31, then `tail`: dense enough that the listing reaches near mode."""
+    """BUSY up to 2026-05-31, then `tail`: dense enough that the listing reaches probe mode."""
     return [n for n in BUSY if n["createdAt"] < "2026-05-31"] + list(tail)
 
 
 def fetched_one(request, response, node_id: str) -> dict | None:
-    """The node of a near-mode fetch, if it is `node_id`."""
+    """The node of a probe-mode fetch, if it is `node_id`."""
     if request.target != listing._LISTING_QUERY or request.variables["first"] != 1:
         return None
     nodes = response["data"]["repository"]["discussions"]["nodes"]
@@ -294,7 +294,7 @@ def test_a_page_larger_than_asked_for_aborts():
 
 
 @pytest.mark.crosses_cutoff
-def test_a_near_mode_fetch_that_returns_a_post_cutoff_discussion_counts_as_a_crossing():
+def test_a_probe_mode_fetch_that_returns_a_post_cutoff_discussion_counts_as_a_crossing():
     items = ending({"id": "D_ok", "createdAt": "2026-05-31T01:00:00Z"})
 
     def tamper(request, response):  # the probe saw a pre-cutoff time; the fetch got another node

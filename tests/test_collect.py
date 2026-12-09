@@ -1050,7 +1050,7 @@ LATE = "2026-07-17T13:13:13Z"  # a post-cutoff time that must never be shown
 def test_a_crossing_records_only_its_count_and_shows_nothing_of_the_discussion(
     monkeypatch, tmp_path, capsys
 ):
-    late = discussion(9, created=LATE) | {"id": HOLDOUT_ID}  # same page as WORLD: a far page
+    late = discussion(9, created=LATE) | {"id": HOLDOUT_ID}  # same page of 10 as WORLD
     monkeypatch.setattr(specwalk.github, "_run_gh", plain_runner(phase1_fake([*WORLD, late])))
     monkeypatch.setattr(cli, "collect_metadata", lambda gh: run_phase1(tmp_path, gh)[0])
     assert cli.main(["collect", "metadata"]) == 1
@@ -1065,8 +1065,8 @@ def test_a_crossing_records_only_its_count_and_shows_nothing_of_the_discussion(
         assert_no_sentinel(sentinel, folder=tmp_path)
 
 
-def test_phase_1_reaches_near_mode_and_stops_at_the_cutoff_end_to_end(tmp_path, capsys):
-    # Four a day through May, then one after the cutoff: far pages, then probe and fetch.
+def test_phase_1_reaches_probe_mode_and_stops_at_the_cutoff_end_to_end(tmp_path, capsys):
+    # Four a day through May, then one after the cutoff: pages of 10, then probe and fetch.
     dense = [
         discussion(100 + i, created=f"2026-05-{1 + i // 4:02d}T{6 * (i % 4):02d}:00:00Z")
         for i in range(124)

@@ -142,7 +142,7 @@ def list_discussions(
     pages = probes = before = 0
     while True:
         probed = None
-        if last is not None and last >= end - MARGIN:  # near mode: probe, then fetch one
+        if last is not None and last >= end - MARGIN:  # probe mode: probe, then fetch one
             spend()
             variables = {"categoryId": category_id, "after": cursor}
             nodes = _connection(gh.graphql(_PROBE_QUERY, variables, single_attempt=True))["nodes"]
