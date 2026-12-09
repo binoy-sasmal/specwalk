@@ -25,6 +25,7 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 60  # a hang fails the run instead of stalling it (ADR 0027)
+markers = ["crosses_cutoff: the listing serves more than one post-cutoff node on purpose (ADR 0034)"]
 
 [dependency-groups]
 dev = [

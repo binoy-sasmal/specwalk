@@ -38,7 +38,7 @@ COMMANDS: dict[Command, Allowed] = {
     Command.COLLECT_METADATA: Allowed(
         frozenset({"metadata"}),
         frozenset({"development"}),
-        frozenset({"found", "out_of_category", "in_category", "bots", "fetched"}),
+        frozenset({"listed", "bots", "fetched", "crossed"}),  # ADR 0034
     ),
 }
 
@@ -59,6 +59,11 @@ class Reason(StrEnum):
     SEARCH_RESPONSE_INVALID = "search_response_invalid"
     SEARCH_SPLIT_MISMATCH = "search_split_mismatch"
     SEARCH_ID_CONFLICT = "search_id_conflict"
+    LISTING_RESPONSE_INVALID = "listing_response_invalid"
+    LISTING_BOUNDARY_CROSSED = "listing_boundary_crossed"
+    LISTING_UNSTABLE = "listing_unstable"
+    LISTING_WORK_LIMIT = "listing_work_limit"
+    LISTING_INCOMPLETE = "listing_incomplete"
     METADATA_NODE_INVALID = "metadata_node_invalid"
     METADATA_OUT_OF_WINDOW = "metadata_out_of_window"
     METADATA_INCOMPLETE = "metadata_incomplete"
@@ -121,6 +126,10 @@ class Detail(StrEnum):
     CHILDREN_EXCEED = "children_exceed"
     CHILDREN_SHORT = "children_short"
     ID_MISSING = "id_missing"
+    ORDER_DECREASED = "order_decreased"
+    PROBE_MISMATCH = "probe_mismatch"
+    DUPLICATE_ID = "duplicate_id"
+    CATEGORY_CHANGED = "category_changed"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -163,6 +172,14 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
     Reason.SEARCH_ID_CONFLICT: frozenset({Detail.TIME_CONFLICT, Detail.LEAF_OVERLAP}),
     Reason.SEARCH_SPLIT_MISMATCH: frozenset(
         {Detail.CHILDREN_EXCEED, Detail.CHILDREN_SHORT, Detail.ID_MISSING}
+    ),
+    Reason.LISTING_UNSTABLE: frozenset(
+        {
+            Detail.ORDER_DECREASED,
+            Detail.PROBE_MISMATCH,
+            Detail.DUPLICATE_ID,
+            Detail.CATEGORY_CHANGED,
+        }
     ),
 }
 

@@ -145,6 +145,9 @@ KNOWN = {
     "identities._OWNER_QUERY",
     "protocol_timestamps._COMMENTS_QUERY",
     "search._SEARCH_QUERY",
+    "listing._LISTING_QUERY",
+    "listing._PROBE_QUERY",
+    "listing._CATEGORY_QUERY",
 }
 
 
@@ -247,6 +250,11 @@ ALLOWED = frozenset(
         ("SearchResultItemConnection", "nodes"),
         ("Discussion", "id"),
         ("Discussion", "createdAt"),
+        # Category listing and the search check's category lookup (ADR 0034).
+        ("Repository", "discussions"),
+        ("DiscussionConnection", "pageInfo"),
+        ("DiscussionConnection", "nodes"),
+        ("Query", "nodes"),
         # Phase 1 metadata: IDs, times, category, lock state and actor identities (ADR 0028).
         ("Query", "node"),
         ("Discussion", "lastEditedAt"),

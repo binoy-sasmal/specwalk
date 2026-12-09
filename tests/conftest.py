@@ -12,6 +12,7 @@ import pytest  # noqa: E402
 
 import specwalk.github  # noqa: E402
 import specwalk.hub  # noqa: E402
+import specwalk.listing  # noqa: E402
 import specwalk.paths  # noqa: E402
 import specwalk.search  # noqa: E402
 from specwalk.paths import REPO_ROOT  # noqa: E402
@@ -104,6 +105,52 @@ def no_search_reaches_the_cutoff(monkeypatch):
             if request.target == specwalk.search._SEARCH_QUERY:
                 assert request.variables is not None
                 assert_search_before_cutoff(request.variables["query"])
+
+
+def served_at_or_after_cutoff(fake: specwalk.github.FakeGitHub) -> int:
+    """Discussions at or after the cutoff that the fake served to a listing or probe query."""
+    count = 0
+    listing_queries = (specwalk.listing._LISTING_QUERY, specwalk.listing._PROBE_QUERY)
+    for request, response in getattr(fake, "served", []):
+        if request.target not in listing_queries:
+            continue
+        try:
+            nodes = response["data"]["repository"]["discussions"]["nodes"]
+        except (KeyError, TypeError):
+            continue
+        for node in nodes if isinstance(nodes, list) else []:
+            created = node.get("createdAt") if isinstance(node, dict) else None
+            try:
+                moment = datetime.fromisoformat(created) if isinstance(created, str) else None
+            except ValueError:
+                moment = None
+            if moment is not None and moment.utcoffset() is not None and moment >= CUTOFF:
+                count += 1
+    return count
+
+
+@pytest.fixture(autouse=True)
+def listing_serves_at_most_one_post_cutoff_node(request, monkeypatch):
+    """After every test, no fake served more than one post-cutoff node to the listing (ADR 0034).
+
+    A test that crosses on purpose is marked `crosses_cutoff` and asserts the abort itself.
+    """
+    fakes: list[specwalk.github.FakeGitHub] = []
+    serve = specwalk.github.FakeGitHub._serve
+
+    def recording(self, served_request):
+        response = serve(self, served_request)
+        if not hasattr(self, "served"):
+            self.served = []
+            fakes.append(self)
+        self.served.append((served_request, response))
+        return response
+
+    monkeypatch.setattr(specwalk.github.FakeGitHub, "_serve", recording)
+    yield
+    if request.node.get_closest_marker("crosses_cutoff") is None:
+        for fake in fakes:
+            assert served_at_or_after_cutoff(fake) <= 1, "the listing read past the cutoff"
 
 
 def _blocked(*args, **kwargs):

@@ -10,12 +10,13 @@ from datetime import datetime
 import pytest
 from conftest import assert_no_sentinel, search_bounds
 from test_frozen_setup import stamp
+from test_listing import page as listing_page
 from test_search import search_page
 from test_stage_a import SHARED, clean, clock, entries
 
 import specwalk.github
-from specwalk import cli, collect, paths, protocol_timestamps, search
-from specwalk.attempts import Aborted, Reason, Refused
+from specwalk import cli, collect, listing, paths, protocol_timestamps, search
+from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.collect import bot_list, collect_metadata, fetch_discussion
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub
@@ -480,11 +481,12 @@ IDENTITIES = json.dumps(PINNED_IDS | {"corpus_sha": PINNED_SHA}).encode()
 FROZEN_AT = "2026-12-08T10:00:00Z"
 FROZEN_BY = {"comment_id": "IC_frozen", "created_at": FROZEN_AT}
 SENTINEL = "SENTINEL-login-12"
-COUNTS = {"found": 3, "out_of_category": 1, "in_category": 2, "bots": 1}
+COUNTS = {"listed": 2, "bots": 1}
 
 
 def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) -> FakeGitHub:
-    """Issue #1 comments freezing `frozen` as identities.json, the search, and the discussions."""
+    """Issue #1 comments freezing `frozen` as identities.json, the listing, the search, the
+    category lookup and the discussions."""
     stamped = stamp(FROZEN_AT, {"identities.json": frozen}, "IC_frozen")
     issue = {
         "id": "I_1",
@@ -507,6 +509,19 @@ def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) 
                 if start <= datetime.fromisoformat(d["createdAt"]) <= last
             ]
             return search_page(len(hits), hits)
+        if request.target == listing._LISTING_QUERY:
+            mine = sorted(
+                (d for d in discussions if (d.get("category") or {}).get("id") == PINNED),
+                key=lambda d: d["createdAt"],
+            )
+            start = int(request.variables["after"][1:]) if request.variables["after"] else 0
+            chunk = mine[start : start + request.variables["first"]]
+            nodes_ = [{"id": d["id"], "createdAt": d["createdAt"]} for d in chunk]
+            return listing_page(nodes_, start + len(chunk), start + len(chunk) < len(mine))
+        if request.target == listing._CATEGORY_QUERY:
+            by_id = {d["id"]: d for d in discussions}
+            items = [{"id": i, "category": by_id[i]["category"]} for i in request.variables["ids"]]
+            return {"data": {"nodes": items}}
         return nodes(request)
 
     return FakeGitHub(respond, version="2.99.0")
@@ -585,11 +600,20 @@ def test_phase_1_records_the_gate_slices_and_counts(tmp_path):
             "end": "2026-06-01T00:00:00Z",
         },
         "gate": {"identities.json": {"admitting": FROZEN_BY, "attesting": FROZEN_BY}},
-        "slices": manifest["slices"],
+        "listing": {
+            "page_size": 100,
+            "margin_days": 60,
+            "pages": 1,
+            "probes": 0,
+            "before_window": 0,
+            "listed": 2,
+        },
+        "search_check": manifest["search_check"],
         "counts": COUNTS,
         "raw_file": raw.name,
     }
-    assert [s["kept"] for s in manifest["slices"]] == [0, 2, 0, 1, 0, 0]  # one per month
+    # The search check's slices, one per month; its hits include the off-category discussion.
+    assert [s["kept"] for s in manifest["search_check"]] == [0, 2, 0, 1, 0, 0]
     outcome = entries(manifests)[-1]
     assert (outcome["outcome"], outcome["counts"]) == ("completed", COUNTS)
 
@@ -634,7 +658,14 @@ def test_phase_1_sends_only_metadata_queries_besides_the_gate(tmp_path):
         "number": 1,
         "after": None,
     }
-    metadata = {search._SEARCH_QUERY, collect._DISCUSSION_QUERY, collect._REPLIES_QUERY}
+    metadata = {
+        listing._LISTING_QUERY,
+        listing._PROBE_QUERY,
+        listing._CATEGORY_QUERY,
+        search._SEARCH_QUERY,
+        collect._DISCUSSION_QUERY,
+        collect._REPLIES_QUERY,
+    }
     assert rest and all(r.target in metadata for r in rest)
     for query in metadata:
         assert "title" not in query and "body" not in query
@@ -643,7 +674,7 @@ def test_phase_1_sends_only_metadata_queries_besides_the_gate(tmp_path):
 def test_phase_1_prints_counts_and_the_merge_instruction_only(tmp_path, capsys):
     run_phase1(tmp_path, phase1_fake(WORLD))
     assert capsys.readouterr().out.splitlines() == [
-        "phase 1 complete: 3 discussions found, 1 outside the category, 2 kept, 1 bots",
+        "phase 1 complete: 2 discussions listed and kept, 1 bots",
         "next: commit manifests/bots.json and manifests/metadata-development.json and merge them "
         "to main; phase 2 refuses until bots.json is frozen",
     ]
@@ -826,8 +857,8 @@ def test_an_aborted_fetch_records_how_many_discussions_were_fetched(tmp_path):
     with pytest.raises(specwalk.github.TransportError):
         run_phase1(tmp_path, gh)
     outcome = entries(tmp_path / "manifests")[-1]
-    # d1 kept and d2 off-category both count: fetched is every discussion fetched in full.
-    assert (outcome["reason"], outcome["counts"]) == ("transport_error", {"fetched": 2})
+    # Only listed discussions are fetched: d1 in full, then d3 fails; d2 is in another category.
+    assert (outcome["reason"], outcome["counts"]) == ("transport_error", {"fetched": 1})
     assert not paths.RAW_DIR.exists()
 
 
@@ -838,11 +869,11 @@ def test_a_run_refused_before_fetching_records_no_counts(tmp_path):
     assert entries(tmp_path / "manifests")[-1]["counts"] == {}
 
 
-def test_an_empty_category_id_aborts_rather_than_counting_as_out_of_category(tmp_path):
+def test_an_empty_category_id_aborts_rather_than_passing_the_search_check(tmp_path):
     gh = phase1_fake([*WORLD, discussion(4) | {"category": {"id": ""}}])
     with pytest.raises(Aborted) as info:
         run_phase1(tmp_path, gh)
-    assert info.value.reason == Reason.METADATA_NODE_INVALID
+    assert info.value.reason == Reason.LISTING_RESPONSE_INVALID
     assert entries(tmp_path / "manifests")[-1]["outcome"] == "aborted"
     assert not paths.RAW_DIR.exists()
 
@@ -978,6 +1009,59 @@ def test_a_warning_naming_a_boundary_result_never_shows_its_id(monkeypatch, tmp_
     assert any(paths.ERRORS_DIR.iterdir())  # the error record is among the files checked
     assert all(HOLDOUT_ID not in line for line in err)
     assert_no_sentinel(HOLDOUT_ID, folder=tmp_path)
+
+
+def plain_runner(fake: FakeGitHub):
+    """gh as a subprocess that serves `fake`."""
+
+    def run(args, stdin):
+        body = json.loads(stdin.decode("utf-8"))
+        response = fake.graphql(body["query"], body["variables"])
+        return subprocess.CompletedProcess(args, 0, json.dumps(response).encode(), b"")
+
+    return run
+
+
+LATE = "2026-07-17T13:13:13Z"  # a post-cutoff time that must never be shown
+
+
+def test_a_crossing_records_only_its_count_and_shows_nothing_of_the_discussion(
+    monkeypatch, tmp_path, capsys
+):
+    late = discussion(9, created=LATE) | {"id": HOLDOUT_ID}  # same page as WORLD: a far page
+    monkeypatch.setattr(specwalk.github, "_run_gh", plain_runner(phase1_fake([*WORLD, late])))
+    monkeypatch.setattr(cli, "collect_metadata", lambda gh: run_phase1(tmp_path, gh)[0])
+    assert cli.main(["collect", "metadata"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("aborted: listing_boundary_crossed (error record: ")
+    outcome = entries(tmp_path / "manifests")[-1]
+    assert (outcome["reason"], outcome["counts"]) == ("listing_boundary_crossed", {"crossed": 1})
+    assert any(paths.ERRORS_DIR.iterdir())  # the error record is among the files checked
+    assert not (paths.RAW_DIR / "metadata").exists()
+    for sentinel in (HOLDOUT_ID, LATE, LATE[:10]):
+        assert sentinel not in captured.out + captured.err
+        assert_no_sentinel(sentinel, folder=tmp_path)
+
+
+def test_a_listed_discussion_found_in_another_category_aborts(tmp_path):
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+
+    def moved(request):
+        response = respond(request)
+        if request.target == collect._DISCUSSION_QUERY and request.variables["id"] == "D_d3":
+            response["data"]["node"]["category"] = {"id": "DIC_other"}
+        return response
+
+    gh._respond = moved
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert (info.value.reason, info.value.detail) == (
+        Reason.LISTING_UNSTABLE,
+        Detail.CATEGORY_CHANGED,
+    )
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 2}
+    assert not paths.RAW_DIR.exists()
 
 
 @pytest.mark.parametrize(

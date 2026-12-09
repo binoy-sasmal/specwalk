@@ -144,6 +144,10 @@ def test_detail_comes_from_a_closed_set():
         "children_exceed",
         "children_short",
         "id_missing",
+        "order_decreased",
+        "probe_mismatch",
+        "duplicate_id",
+        "category_changed",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -186,6 +190,12 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.CHILDREN_EXCEED,
             Detail.CHILDREN_SHORT,
             Detail.ID_MISSING,
+        },
+        Reason.LISTING_UNSTABLE: {
+            Detail.ORDER_DECREASED,
+            Detail.PROBE_MISMATCH,
+            Detail.DUPLICATE_ID,
+            Detail.CATEGORY_CHANGED,
         },
     }
 
@@ -238,7 +248,7 @@ def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its
         Command.COLLECT_METADATA: Allowed(
             frozenset({"metadata"}),
             frozenset({"development"}),
-            frozenset({"found", "out_of_category", "in_category", "bots", "fetched"}),
+            frozenset({"listed", "bots", "fetched", "crossed"}),
         ),
     }
 
