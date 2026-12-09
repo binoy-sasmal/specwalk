@@ -715,10 +715,37 @@ def found_in(category: str) -> dict:
 def test_search_hits_all_in_the_listing_need_no_lookup():
     lookups: list = []
     gh = search_and_lookup(HITS, {}, lookups)
-    slices = check_against_search(
+    slices, _ = check_against_search(
         gh, PINNED, DEVELOPMENT, LISTED | {"D_c": "2026-03-01T00:00:00Z"}, {}
     )
     assert lookups == [] and len(slices) == 6
+
+
+# The in-category count: search hits the listing has, so each was checked (#81, ADR 0037).
+@pytest.mark.parametrize(
+    ("hits", "categories", "listed", "expected"),
+    [
+        (HITS, {}, LISTED, 2),  # all hits in the category
+        (HITS, {"D_b": found_in("DIC_other")}, A_ONLY, 1),  # some
+        (
+            HITS,
+            {"D_a": {"id": "D_a", "category": {"id": "DIC_other"}}, "D_b": found_in("DIC_other")},
+            {},
+            0,
+        ),  # none: the check passes vacuously, and the count shows it
+        ([], {}, {}, 0),  # no hits at all
+        # Negative controls: the intersection, not len(listed) = 3 nor len(hits) = 2.
+        (HITS, {}, LISTED | {"D_c": "2026-03-01T00:00:00Z"}, 2),
+        (HITS, {"D_b": found_in("DIC_other")}, A_ONLY | {"D_c": "2026-03-01T00:00:00Z"}, 1),
+    ],
+    ids=["all", "some", "none", "no-hits", "not-len-listed", "not-len-hits"],
+)
+def test_the_search_check_counts_the_hits_it_checked_against_the_listing(
+    hits, categories, listed, expected
+):
+    gh = search_and_lookup(hits, categories, [])
+    _, search_in_category = check_against_search(gh, PINNED, DEVELOPMENT, listed, {})
+    assert search_in_category == expected
 
 
 def test_a_missing_hit_in_another_category_passes_after_one_lookup():

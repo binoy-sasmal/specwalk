@@ -340,12 +340,15 @@ def collect_metadata(
         category_id = identities["category_node_id"]
         run.counts = {}  # a crossing records `crossed` here before it aborts (ADR 0034)
         listed, listing = list_discussions(gh, category_id, span, run.counts)
-        search_check = check_against_search(gh, category_id, span, listed, run.counts)
+        search_check, search_in_category = check_against_search(
+            gh, category_id, span, listed, run.counts
+        )
+        checked = {"search_in_category": search_in_category}  # recorded from here on (ADR 0037)
         if abs(len(listed) - EXPLORATION_DEVELOPMENT_COUNT) > RECONCILIATION_TOLERANCE:
-            run.counts = {"listed": len(listed)}  # the one count the refusal records
+            run.counts = {"listed": len(listed)} | checked  # the counts the refusal records
             raise Refused(Reason.LISTING_RECONCILIATION)
         kept = []
-        run.counts = {"fetched": 0}  # what an abort records; replaced by the final counts
+        run.counts = {"fetched": 0} | checked  # what an abort records; replaced by the final counts
         for discussion_id, listed_at in listed.items():
             fetched = fetch_discussion(gh, discussion_id, span, category_id)
             if fetched is None:  # moved out of the category since it was listed
@@ -355,7 +358,7 @@ def collect_metadata(
             run.counts["fetched"] += 1  # fetched in full
             kept.append(fetched)
         bots = bot_list(kept)
-        run.counts = {"listed": len(listed), "bots": len(bots)}
+        run.counts = {"listed": len(listed), "bots": len(bots)} | checked
         # Provenance first: a failure here must leave no raw file behind (ADR 0030).
         shared = shared_fields(clock, gh, specwalk_commit, identities["corpus_sha"])
         shared["attempt"] = run.id  # binds both manifests and the raw file to this one attempt

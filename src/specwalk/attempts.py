@@ -38,8 +38,19 @@ COMMANDS: dict[Command, Allowed] = {
     Command.COLLECT_METADATA: Allowed(
         frozenset({"metadata"}),
         frozenset({"development"}),
-        # ADR 0034; listed_so_far and probe_mode record how far an aborted listing got (#77)
-        frozenset({"listed", "bots", "fetched", "crossed", "listed_so_far", "probe_mode"}),
+        # ADR 0034; listed_so_far and probe_mode record how far an aborted listing got (#77);
+        # search_in_category, the search hits checked against the listing (ADR 0037)
+        frozenset(
+            {
+                "listed",
+                "bots",
+                "fetched",
+                "crossed",
+                "listed_so_far",
+                "probe_mode",
+                "search_in_category",
+            }
+        ),
     ),
 }
 

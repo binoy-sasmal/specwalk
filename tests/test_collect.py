@@ -490,7 +490,7 @@ IDENTITIES = json.dumps(PINNED_IDS | {"corpus_sha": PINNED_SHA}).encode()
 FROZEN_AT = "2026-12-08T10:00:00Z"
 FROZEN_BY = {"comment_id": "IC_frozen", "created_at": FROZEN_AT}
 SENTINEL = "SENTINEL-login-12"
-COUNTS = {"listed": 2, "bots": 1}
+COUNTS = {"listed": 2, "bots": 1, "search_in_category": 2}  # d2: off-category hit
 
 
 def phase1_fake(discussions: list[dict], frozen: bytes = IDENTITIES, **options) -> FakeGitHub:
@@ -845,7 +845,8 @@ def test_a_malformed_kept_scalar_aborts_before_anything_reaches_disk(
         run_phase1(tmp_path, gh)
     assert info.value.reason == reason
     assert not paths.RAW_DIR.exists()
-    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 0}  # #66
+    counts = entries(tmp_path / "manifests")[-1]["counts"]
+    assert counts == {"fetched": 0, "search_in_category": 1}  # #66, ADR 0037
     assert_no_sentinel(BAD, exc=info.value, capsys=capsys, folder=tmp_path)
 
 
@@ -877,7 +878,10 @@ def test_an_aborted_fetch_records_how_many_discussions_were_fetched(tmp_path):
         run_phase1(tmp_path, gh)
     outcome = entries(tmp_path / "manifests")[-1]
     # Only listed discussions are fetched: d1 in full, then d3 fails; d2 is in another category.
-    assert (outcome["reason"], outcome["counts"]) == ("transport_error", {"fetched": 1})
+    assert (outcome["reason"], outcome["counts"]) == (
+        "transport_error",
+        {"fetched": 1, "search_in_category": 2},  # the search check had completed (ADR 0037)
+    )
     assert not paths.RAW_DIR.exists()
 
 
@@ -1082,7 +1086,7 @@ def test_phase_1_reaches_probe_mode_and_stops_at_the_cutoff_end_to_end(tmp_path,
     manifest = json.loads(
         (tmp_path / "manifests" / "metadata-development.json").read_text(encoding="utf-8")
     )
-    assert manifest["counts"] == {"listed": 126, "bots": 1}
+    assert manifest["counts"] == {"listed": 126, "bots": 1, "search_in_category": 126}
     assert manifest["listing"]["probes"] > 0 and manifest["listing"]["pages"] == 1
     assert gh.requests[-1].target != listing._PROBE_QUERY  # fetches follow the listing
     assert (
@@ -1110,7 +1114,7 @@ def test_a_listed_discussion_found_in_another_category_aborts(tmp_path):
         Reason.LISTING_UNSTABLE,
         Detail.CATEGORY_CHANGED,
     )
-    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}  # d1 in full only
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1, "search_in_category": 2}
     assert not paths.RAW_DIR.exists()
 
 
@@ -1128,7 +1132,7 @@ def test_a_fetched_discussion_at_another_instant_than_listed_aborts(tmp_path):
     with pytest.raises(Aborted) as info:
         run_phase1(tmp_path, gh)
     assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
-    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1, "search_in_category": 2}
 
 
 FRACTIONAL = "2026-03-03T03:03:03.500Z"
@@ -1157,7 +1161,7 @@ def test_a_fractional_creation_time_is_compared_in_full_against_the_fetch(
     with pytest.raises(Aborted) as info:
         run_phase1(tmp_path, gh)
     assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
-    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}  # at the fetch
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1, "search_in_category": 2}
 
 
 def test_a_transport_failure_in_the_listing_records_how_far_it_got(tmp_path):
@@ -1198,7 +1202,10 @@ def test_a_listing_more_than_15_from_the_exploration_count_is_refused(
         run_phase1(tmp_path, gh)
     assert info.value.reason == Reason.LISTING_RECONCILIATION
     outcome = entries(tmp_path / "manifests")[-1]
-    assert (outcome["outcome"], outcome["counts"]) == ("refused", {"listed": 2})
+    assert (outcome["outcome"], outcome["counts"]) == (
+        "refused",
+        {"listed": 2, "search_in_category": 2},  # amends ADR 0034 (ADR 0037)
+    )
     assert not paths.RAW_DIR.exists()
     assert not any(gh_request.target == collect._DISCUSSION_QUERY for gh_request in gh.requests)
 
@@ -1240,3 +1247,82 @@ def test_only_stage_a_commands_print_warning_ids(monkeypatch, argv, kwargs):
     monkeypatch.setattr(cli, "HubDownloader", lambda: None)
     assert cli.main(argv) == 0
     assert made == [kwargs]
+
+
+# --- the in-category search-check count (#81, ADR 0037)
+
+
+def _search_hits(response: dict) -> list[dict]:
+    return response["data"]["search"]["nodes"]
+
+
+@pytest.mark.parametrize(
+    "keep",
+    [lambda hit: hit["id"] == "D_d2", lambda hit: False],
+    ids=["only-off-category-hits", "no-hits"],
+)
+def test_a_run_whose_search_checks_nothing_in_the_category_completes_and_records_zero(
+    tmp_path, keep
+):
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+
+    def filtered(request):
+        if request.target == search._SEARCH_QUERY:
+            hits = [h for h in _search_hits(respond(request)) if keep(h)]
+            return search_page(len(hits), hits)
+        return respond(request)
+
+    gh._respond = filtered
+    assert run_phase1(tmp_path, gh)[0] == 0  # neither refused nor aborted (#81 leaves that open)
+    manifests = tmp_path / "manifests"
+    manifest = json.loads((manifests / "metadata-development.json").read_text(encoding="utf-8"))
+    zero = {"listed": 2, "bots": 1, "search_in_category": 0}
+    assert manifest["counts"] == zero
+    assert (entries(manifests)[-1]["outcome"], entries(manifests)[-1]["counts"]) == (
+        "completed",
+        zero,
+    )
+
+
+def _listing_without_d3(request, response):
+    if request.target == listing._LISTING_QUERY:
+        page = response["data"]["repository"]["discussions"]
+        page["nodes"] = [n for n in page["nodes"] if n["id"] != "D_d3"]
+    return response
+
+
+def _search_shifts_d3(request, response):
+    if request.target == search._SEARCH_QUERY:
+        for hit in _search_hits(response):
+            if hit["id"] == "D_d3":
+                hit["createdAt"] = "2026-03-03T03:03:04Z"  # listed at :03
+    return response
+
+
+def _lookup_without_category(request, response):
+    if request.target == listing._CATEGORY_QUERY:
+        response["data"]["nodes"] = [
+            n | {"category": {"id": ""}} for n in response["data"]["nodes"]
+        ]
+    return response
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (_listing_without_d3, Reason.LISTING_INCOMPLETE),  # search found d3; the listing lacks it
+        (_search_shifts_d3, Reason.LISTING_UNSTABLE),  # time_mismatch inside the search check
+        (_lookup_without_category, Reason.LISTING_RESPONSE_INVALID),  # d2's lookup
+    ],
+    ids=["listing-incomplete", "time-mismatch", "lookup-invalid"],
+)
+def test_an_abort_in_the_search_check_records_no_in_category_count(tmp_path, change, reason):
+    """A search crossing records {"crossed": 1} only: see the crossing test above."""
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+    gh._respond = lambda request: change(request, respond(request))
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert info.value.reason == reason
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {}
