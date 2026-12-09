@@ -451,7 +451,8 @@ def test_a_fetch_that_differs_from_its_probe_aborts():
     assert (error.reason, error.detail) == (Reason.LISTING_UNSTABLE, Detail.PROBE_MISMATCH)
 
 
-def test_a_fetch_at_the_probe_cursor_with_no_discussion_aborts():
+def test_a_fetch_at_the_probe_cursor_with_no_discussion_is_a_premature_end():
+    """Re-audit L04: emptiness has one detail; probe_mismatch is a node at another instant."""
     items = ending({"id": "D_x", "createdAt": "2026-05-31T08:00:00Z"})
 
     def tamper(request, response):
@@ -460,7 +461,7 @@ def test_a_fetch_at_the_probe_cursor_with_no_discussion_aborts():
         return response
 
     error, _ = aborted(served(items, tamper))
-    assert (error.reason, error.detail) == (Reason.LISTING_UNSTABLE, Detail.PROBE_MISMATCH)
+    assert (error.reason, error.detail) == (Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
 
 
 @pytest.mark.parametrize(
@@ -640,6 +641,24 @@ def test_a_hit_listed_at_another_instant_aborts():
 def test_a_hit_listed_at_the_same_instant_in_another_offset_passes():
     gh = search_and_lookup(HITS, {}, [])
     check_against_search(gh, PINNED, DEVELOPMENT, LISTED | {"D_a": "2026-01-05T01:00:00+01:00"}, {})
+
+
+FRACTIONAL = "2026-01-05T00:00:00.500Z"
+
+
+@pytest.mark.parametrize(
+    ("searched", "passes"), [(FRACTIONAL, True), ("2026-01-05T00:00:00.000Z", False)]
+)
+def test_a_fractional_creation_time_is_compared_in_full_against_search(searched, passes):
+    """Counterexample L02: the listing must keep .500Z, not the whole second."""
+    found, _, _ = run(served([{"id": "D_a", "createdAt": FRACTIONAL}]))
+    gh = search_and_lookup([{"id": "D_a", "createdAt": searched}], {}, [])
+    if passes:
+        check_against_search(gh, PINNED, DEVELOPMENT, found, {})
+        return
+    with pytest.raises(Aborted) as info:
+        check_against_search(gh, PINNED, DEVELOPMENT, found, {})
+    assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
 
 
 def found_in(category: str) -> dict:

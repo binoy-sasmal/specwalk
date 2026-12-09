@@ -1,7 +1,7 @@
 """Complete discussion-ID search over a window by server-side creation date (ADR 0027).
 
 Metadata only: IDs and creation times. A result outside its slice is kept only as a count; one at
-or after the cutoff aborts the run before its ID or time is stored anywhere.
+or after the window's end aborts the run before its ID or time is stored anywhere.
 """
 
 from collections.abc import Callable
@@ -64,8 +64,9 @@ def _count(page: dict) -> int:
     return count
 
 
-def _boundary(page: dict, counts: dict[str, int]) -> None:
-    """Boundary pass: any parseable time at or after the cutoff aborts before anything is read.
+def _boundary(page: dict, end: datetime, counts: dict[str, int]) -> None:
+    """Boundary pass: any parseable time at or after the window's end aborts before anything is
+    read. The end is the outer window's, never a slice's: hits outside a slice are only dropped.
 
     Like a listing crossing, it records `crossed`, the number of such nodes in the parsed page,
     in the attempt's counts and nothing else (ADR 0034).
@@ -75,7 +76,7 @@ def _boundary(page: dict, counts: dict[str, int]) -> None:
     crossed = sum(
         1
         for node in page["nodes"]
-        if isinstance(node, dict) and (m := _created(node)) is not None and m >= CUTOFF
+        if isinstance(node, dict) and (m := _created(node)) is not None and m >= end
     )
     if crossed:  # keep nothing of these nodes
         counts["crossed"] = crossed
@@ -125,6 +126,7 @@ def _page_through(
     count: int,
     nodes: list[tuple[str, str]],
     times: dict[str, datetime],
+    end: datetime,
     counts: dict[str, int],
 ) -> tuple[dict[str, str], int]:
     """Every unique Discussion on every page (ID -> createdAt) and the duplicates seen.
@@ -143,7 +145,7 @@ def _page_through(
         if cursor is None:
             return seen, duplicates
         page = fetch(query, cursor)
-        _boundary(page, counts)
+        _boundary(page, end, counts)
         if _count(page) != count:
             raise Aborted(Reason.PAGER_INVALID, Detail.COUNT_CHANGED)
         nodes = _checked(page, times)
@@ -172,7 +174,14 @@ def find_discussions(
         requests += 1
         variables = {"query": query, "first": PAGE, "after": after}
         # Boundary-sensitive: a single attempt, so no retry receives a page twice (ADR 0034).
-        return gh.graphql(_SEARCH_QUERY, variables, single_attempt=True)["data"]["search"]
+        response = gh.graphql(_SEARCH_QUERY, variables, single_attempt=True)
+        try:
+            connection = response["data"]["search"]
+        except (KeyError, TypeError):
+            raise Aborted(Reason.SEARCH_RESPONSE_INVALID) from None
+        if not isinstance(connection, dict):
+            raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
+        return connection
 
     found: dict[str, str] = {}
     times: dict[str, datetime] = {}  # every ID checked, kept or not; in memory only
@@ -187,7 +196,7 @@ def find_discussions(
         query = search_query(piece)
         first = fetch(query, None)
         # All three passes before the cap branch: a capped page is evidence too (ADR 0029).
-        _boundary(first, counts)
+        _boundary(first, span[1], counts)
         record = {
             "query": query,
             "start": iso_z(piece[0]),
@@ -211,7 +220,7 @@ def find_discussions(
             pending[:0] = [(child, shared) for child in children]
             continue
         seen, duplicates = _page_through(
-            fetch, query, first, record["reported"], nodes, times, counts
+            fetch, query, first, record["reported"], nodes, times, span[1], counts
         )
         if len(seen) != record["reported"]:  # completeness before the client-side drop
             raise Aborted(Reason.SEARCH_INCOMPLETE)

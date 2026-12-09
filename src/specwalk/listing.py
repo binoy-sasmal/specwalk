@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 
 from specwalk.attempts import Aborted, Detail, Reason, Refused
-from specwalk.clock import iso_z
 from specwalk.corpus import NAME, OWNER
 from specwalk.github import GitHub, is_legacy_id
 from specwalk.paging import next_cursor
@@ -98,8 +97,9 @@ def _boundary(nodes: list, end: datetime, counts: dict[str, int]) -> None:
 
 def _checked(
     nodes: list, end: datetime, counts: dict[str, int], first: int
-) -> list[tuple[str, datetime]]:
-    """Boundary pass, then the page size asked for, then each node's shape."""
+) -> list[tuple[str, datetime, str]]:
+    """Boundary pass, then the page size asked for, then each node's shape. Each node's time is
+    kept as received, once it parses, so no fraction of a second is lost."""
     _boundary(nodes, end, counts)
     if len(nodes) > first:  # the server ignored `first`
         raise Aborted(Reason.LISTING_RESPONSE_INVALID)
@@ -113,7 +113,7 @@ def _checked(
             if is_legacy_id(node_id):
                 raise Refused(Reason.LEGACY_NODE_ID)
             raise Aborted(Reason.LISTING_RESPONSE_INVALID)
-        checked.append((node_id, moment))
+        checked.append((node_id, moment, node["createdAt"]))
     return checked
 
 
@@ -165,13 +165,13 @@ def list_discussions(
         discussions = _connection(gh.graphql(_LISTING_QUERY, variables, single_attempt=True))
         page = _checked(discussions["nodes"], end, counts, first)
         # Only a shift to another instant shows; a discussion tied at the same instant can't.
-        if probed is not None and (len(page) != 1 or page[0][1] != probed):
+        if probed is not None and page and page[0][1] != probed:  # empty: a premature end, below
             raise Aborted(Reason.LISTING_UNSTABLE, Detail.PROBE_MISMATCH)
         info = discussions.get("pageInfo")
         more = info.get("hasNextPage") if isinstance(info, dict) else None
         if not page and (cursor is not None or more is True):  # a next page was advertised
             raise Aborted(Reason.LISTING_UNSTABLE, Detail.PREMATURE_END)
-        for node_id, moment in page:
+        for node_id, moment, created in page:
             if last is not None and moment < last:
                 raise Aborted(Reason.LISTING_UNSTABLE, Detail.ORDER_DECREASED)
             if node_id in seen:
@@ -181,7 +181,7 @@ def list_discussions(
             if moment < start:
                 before += 1
             else:
-                found[node_id] = iso_z(moment)
+                found[node_id] = created
         cursor = next_cursor(discussions.get("pageInfo"), cursors)
         if cursor is None:
             break

@@ -13,7 +13,7 @@ import specwalk.search
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.github import FakeGitHub
 from specwalk.search import find_discussions, search_query
-from specwalk.windows import WINDOWS, split
+from specwalk.windows import WINDOWS, month_slices, split
 
 SECOND = timedelta(seconds=1)
 CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)
@@ -857,3 +857,76 @@ def test_the_guard_trips_on_a_search_page_larger_than_10():
     variables = {"query": search_query(DECEMBER), "after": None, "first": 100}
     gh.graphql(specwalk.search._SEARCH_QUERY, variables, single_attempt=True)
     assert listing_violations(gh) == ["a search page asked for more than allowed"]
+
+
+# --- the outer window's end, not only the cutoff, bounds search (re-audit L01)
+
+PRE_WINDOW = WINDOWS["pre-window"]
+PRE_END = "2025-12-01T00:00:00Z"
+
+
+def test_a_result_after_the_pre_window_end_returned_to_every_slice_aborts_on_the_first():
+    """Counterexample L01: a March 2026 result in every monthly slice of the pre-window pool."""
+    march = node(900, "2026-03-15T00:00:00Z")
+    gh = world([], extra={start: [march] for start, _ in month_slices(PRE_WINDOW)})
+    counts: dict[str, int] = {}
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, PRE_WINDOW, counts)
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+    assert counts == {"crossed": 1}
+    assert len(gh.requests) == 1
+
+
+@pytest.mark.parametrize("created", [PRE_END, "2025-12-01T01:00:00+01:00"])
+def test_a_result_exactly_at_the_pre_window_end_aborts_on_a_first_page(created):
+    gh = world([], extra={at(2025, 11, 1): [node(1, created)]})
+    counts: dict[str, int] = {}
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, PRE_WINDOW, counts)
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+    assert counts == {"crossed": 1}
+
+
+def test_a_result_exactly_at_the_pre_window_end_aborts_on_a_later_page():
+    first = search_page(2, [node(1, "2025-06-02T00:00:00Z")], "p1", True)
+    gh = scripted(first, search_page(2, [node(2, PRE_END)]))
+    counts: dict[str, int] = {}
+    with pytest.raises(Aborted) as info:
+        find_discussions(gh, PRE_WINDOW, counts)
+    assert info.value.reason == Reason.SEARCH_BOUNDARY_VIOLATION
+    assert counts == {"crossed": 1}
+
+
+def test_the_last_second_of_the_pre_window_is_kept():
+    ids, _ = find_discussions(world([node(1, "2025-11-30T23:59:59Z")]), PRE_WINDOW, counts := {})
+    assert list(ids) == ["D_kwDO000001"] and counts == {}
+
+
+def test_results_outside_their_slice_but_inside_the_outer_window_are_still_dropped():
+    wrong = [node(7, "2025-05-31T23:59:59Z"), node(8, "2025-09-15T00:00:00Z")]
+    gh = world([], extra={at(2025, 6, 1): wrong})
+    counts: dict[str, int] = {}
+    ids, records = find_discussions(gh, PRE_WINDOW, counts)
+    assert ids == {} and counts == {}
+    assert (records[0]["out_of_window"], records[0]["kept"]) == (2, 0)
+
+
+# --- the search envelope (re-audit L05)
+
+ENVELOPES = [{"data": {"search": None}}, {"data": {}}, {"data": None}, {}, {"data": {"search": []}}]
+ENVELOPE_IDS = ["null-search", "missing-search", "null-data", "missing-data", "list"]
+
+
+@pytest.mark.parametrize("response", ENVELOPES, ids=ENVELOPE_IDS)
+def test_a_first_page_without_a_search_connection_aborts_as_an_invalid_response(response):
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(response), DECEMBER, {})
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID
+
+
+@pytest.mark.parametrize("response", ENVELOPES, ids=ENVELOPE_IDS)
+def test_a_later_page_without_a_search_connection_aborts_as_an_invalid_response(response):
+    first = search_page(2, [node(1, "2025-12-02T00:00:00Z")], "p1", True)
+    with pytest.raises(Aborted) as info:
+        find_discussions(scripted(first, response), DECEMBER, {})
+    assert info.value.reason == Reason.SEARCH_RESPONSE_INVALID

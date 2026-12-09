@@ -1131,6 +1131,35 @@ def test_a_fetched_discussion_at_another_instant_than_listed_aborts(tmp_path):
     assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}
 
 
+FRACTIONAL = "2026-03-03T03:03:03.500Z"
+
+
+@pytest.mark.parametrize(
+    ("fetched_at", "passes"), [(FRACTIONAL, True), ("2026-03-03T03:03:03.000Z", False)]
+)
+def test_a_fractional_creation_time_is_compared_in_full_against_the_fetch(
+    tmp_path, fetched_at, passes
+):
+    """Counterexample L02: listed at .500Z; the same instant passes, .000Z aborts."""
+    gh = phase1_fake([*WORLD[:2], WORLD[2] | {"createdAt": FRACTIONAL}])
+    respond = gh._respond
+
+    def fetched(request):
+        response = respond(request)
+        if request.target == collect._DISCUSSION_QUERY and request.variables["id"] == "D_d3":
+            response["data"]["node"]["createdAt"] = fetched_at
+        return response
+
+    gh._respond = fetched
+    if passes:
+        run_phase1(tmp_path, gh)
+        return
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh)
+    assert (info.value.reason, info.value.detail) == (Reason.LISTING_UNSTABLE, Detail.TIME_MISMATCH)
+    assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}  # at the fetch
+
+
 def test_the_reconciliation_constants_are_the_exploration_count_and_15():
     assert REAL_RECONCILIATION == (631, 15)
 
