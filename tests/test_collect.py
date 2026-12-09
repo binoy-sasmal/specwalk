@@ -1252,16 +1252,28 @@ def test_only_stage_a_commands_print_warning_ids(monkeypatch, argv, kwargs):
 # --- the in-category search-check count (#81, ADR 0037)
 
 
-def test_a_run_whose_search_finds_nothing_in_the_category_completes_and_records_zero(tmp_path):
+def _search_hits(response: dict) -> list[dict]:
+    return response["data"]["search"]["nodes"]
+
+
+@pytest.mark.parametrize(
+    "keep",
+    [lambda hit: hit["id"] == "D_d2", lambda hit: False],
+    ids=["only-off-category-hits", "no-hits"],
+)
+def test_a_run_whose_search_checks_nothing_in_the_category_completes_and_records_zero(
+    tmp_path, keep
+):
     gh = phase1_fake(WORLD)
     respond = gh._respond
 
-    def no_hits(request):
+    def filtered(request):
         if request.target == search._SEARCH_QUERY:
-            return search_page(0, [])
+            hits = [h for h in _search_hits(respond(request)) if keep(h)]
+            return search_page(len(hits), hits)
         return respond(request)
 
-    gh._respond = no_hits
+    gh._respond = filtered
     assert run_phase1(tmp_path, gh)[0] == 0  # neither refused nor aborted (#81 leaves that open)
     manifests = tmp_path / "manifests"
     manifest = json.loads((manifests / "metadata-development.json").read_text(encoding="utf-8"))
@@ -1273,19 +1285,44 @@ def test_a_run_whose_search_finds_nothing_in_the_category_completes_and_records_
     )
 
 
-def test_an_abort_in_the_search_check_records_no_in_category_count(tmp_path):
+def _listing_without_d3(request, response):
+    if request.target == listing._LISTING_QUERY:
+        page = response["data"]["repository"]["discussions"]
+        page["nodes"] = [n for n in page["nodes"] if n["id"] != "D_d3"]
+    return response
+
+
+def _search_shifts_d3(request, response):
+    if request.target == search._SEARCH_QUERY:
+        for hit in _search_hits(response):
+            if hit["id"] == "D_d3":
+                hit["createdAt"] = "2026-03-03T03:03:04Z"  # listed at :03
+    return response
+
+
+def _lookup_without_category(request, response):
+    if request.target == listing._CATEGORY_QUERY:
+        response["data"]["nodes"] = [
+            n | {"category": {"id": ""}} for n in response["data"]["nodes"]
+        ]
+    return response
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (_listing_without_d3, Reason.LISTING_INCOMPLETE),  # search found d3; the listing lacks it
+        (_search_shifts_d3, Reason.LISTING_UNSTABLE),  # time_mismatch inside the search check
+        (_lookup_without_category, Reason.LISTING_RESPONSE_INVALID),  # d2's lookup
+    ],
+    ids=["listing-incomplete", "time-mismatch", "lookup-invalid"],
+)
+def test_an_abort_in_the_search_check_records_no_in_category_count(tmp_path, change, reason):
+    """A search crossing records {"crossed": 1} only: see the crossing test above."""
     gh = phase1_fake(WORLD)
     respond = gh._respond
-
-    def listing_without_d3(request):
-        response = respond(request)
-        if request.target == listing._LISTING_QUERY:
-            page = response["data"]["repository"]["discussions"]
-            page["nodes"] = [n for n in page["nodes"] if n["id"] != "D_d3"]
-        return response
-
-    gh._respond = listing_without_d3
+    gh._respond = lambda request: change(request, respond(request))
     with pytest.raises(Aborted) as info:
         run_phase1(tmp_path, gh)
-    assert info.value.reason == Reason.LISTING_INCOMPLETE  # search found d3; the listing lacks it
+    assert info.value.reason == reason
     assert entries(tmp_path / "manifests")[-1]["counts"] == {}

@@ -340,8 +340,10 @@ def collect_metadata(
         category_id = identities["category_node_id"]
         run.counts = {}  # a crossing records `crossed` here before it aborts (ADR 0034)
         listed, listing = list_discussions(gh, category_id, span, run.counts)
-        search_check, in_category = check_against_search(gh, category_id, span, listed, run.counts)
-        checked = {"search_in_category": in_category}  # recorded from here on (ADR 0037)
+        search_check, search_in_category = check_against_search(
+            gh, category_id, span, listed, run.counts
+        )
+        checked = {"search_in_category": search_in_category}  # recorded from here on (ADR 0037)
         if abs(len(listed) - EXPLORATION_DEVELOPMENT_COUNT) > RECONCILIATION_TOLERANCE:
             run.counts = {"listed": len(listed)} | checked  # the counts the refusal records
             raise Refused(Reason.LISTING_RECONCILIATION)

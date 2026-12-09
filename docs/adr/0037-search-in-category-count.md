@@ -35,7 +35,9 @@ Binoy decided on 2026-12-09 (plan for #81).
 - **Tests.** All with synthetic data:
   - all, some and none of the hits in the category, and no hits at all;
   - negative controls showing that the count is the intersection, not the number listed or the number of hits;
-  - end to end: a completed run, a zero-hit run that completes, the refusal, a fetch abort, and a `listing_incomplete` abort that records neither key.
+  - end to end: a completed run, the refusal and a fetch abort;
+  - end to end, a run that completes with 0: once with only off-category hits, once with no hits;
+  - end to end, three aborts inside the search check (`listing_incomplete`, a time mismatch and an invalid category lookup) that record `{}`. A search crossing still records `{"crossed": 1}` only.
 
 ## Consequences
 

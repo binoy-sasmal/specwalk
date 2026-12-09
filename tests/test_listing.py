@@ -744,8 +744,8 @@ def test_the_search_check_counts_the_hits_it_checked_against_the_listing(
     hits, categories, listed, expected
 ):
     gh = search_and_lookup(hits, categories, [])
-    _, in_category = check_against_search(gh, PINNED, DEVELOPMENT, listed, {})
-    assert in_category == expected
+    _, search_in_category = check_against_search(gh, PINNED, DEVELOPMENT, listed, {})
+    assert search_in_category == expected
 
 
 def test_a_missing_hit_in_another_category_passes_after_one_lookup():
