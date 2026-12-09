@@ -18,7 +18,7 @@ from specwalk.windows import Span, window
 
 PAGE = 100
 MARGIN = timedelta(days=60)  # near mode once the last discussion read is this close to the end
-# ~100 far pages and ~640 near-mode requests at 2025 volume; stops a pager that never ends.
+# ~100 far pages and ~420 near-mode requests at development-window volume; stops a pager that never ends.
 MAX_REQUESTS = 3000
 _LOOKUP_BATCH = 100
 
