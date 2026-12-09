@@ -422,10 +422,18 @@ def test_graphql_error_types_decide_the_category_only_when_stderr_did_not(types,
         {"category": SENTINEL},
         {"graphql_errors": (SENTINEL,)},
         {"failure_kind": SENTINEL},
+        {"stdout_kind": SENTINEL},
         {"exit_status": SENTINEL},
         {"exit_status": True},
     ],
-    ids=["category", "graphql-errors", "failure-kind", "exit-status", "exit-status-bool"],
+    ids=[
+        "category",
+        "graphql-errors",
+        "failure-kind",
+        "stdout-kind",
+        "exit-status",
+        "exit-status-bool",
+    ],
 )
 def test_transport_error_accepts_only_its_closed_sets(fields):
     with pytest.raises(ValueError) as info:
@@ -604,7 +612,7 @@ PARTIAL_PAST_CUTOFF = json.dumps(
 ).encode()
 
 
-def test_a_single_attempt_call_is_never_retried(sleeps):
+def test_a_boundary_failure_carrying_data_is_never_retried(sleeps):
     gateway_with_data = (1, PARTIAL_PAST_CUTOFF, b"gh: HTTP 502: Bad Gateway")
     runner = SequenceRunner(gateway_with_data, OK, OK)
     with pytest.raises(TransportError) as info:
@@ -613,11 +621,21 @@ def test_a_single_attempt_call_is_never_retried(sleeps):
     assert (runner.calls, sleeps) == (1, [])  # the partial body was received once, not three times
 
 
-def test_a_single_attempt_timeout_is_not_retried(sleeps):
+def test_a_boundary_timeout_with_no_output_is_retried(sleeps):
     runner = SequenceRunner(subprocess.TimeoutExpired(["gh"], 120), OK)
-    with pytest.raises(TransportTimeout):
+    assert GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True) == {
+        "data": {"x": 1}
+    }
+    assert (runner.calls, sleeps) == (2, [2])
+
+
+def test_a_boundary_timeout_after_partial_output_is_not_retried(sleeps):
+    partial = subprocess.TimeoutExpired(["gh"], 120, output=PARTIAL_PAST_CUTOFF[:40])
+    runner = SequenceRunner(partial, OK)
+    with pytest.raises(TransportTimeout) as info:
         GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
     assert (runner.calls, sleeps) == (1, [])
+    assert info.value.stdout_kind == "other"
 
 
 def test_the_listing_receives_a_failed_boundary_page_once(sleeps):
@@ -634,3 +652,125 @@ def test_the_listing_receives_a_failed_boundary_page_once(sleeps):
     with pytest.raises(TransportError):
         GhTransport(runner=ordinary).graphql("{ x }", {})
     assert ordinary.calls == 3
+
+
+def test_the_listing_continues_after_a_no_data_failure(sleeps):
+    """ADR 0035: a boundary page whose failed response carried no data is requested again."""
+    from specwalk.listing import list_discussions
+    from specwalk.windows import WINDOWS
+
+    info = {"hasNextPage": False, "endCursor": None}
+    empty = {"data": {"repository": {"discussions": {"pageInfo": info, "nodes": []}}}}
+    runner = SequenceRunner(BAD_GATEWAY, (0, json.dumps(empty).encode(), b""))
+    found, _ = list_discussions(GhTransport(runner=runner), "DIC_x", WINDOWS["development"], {})
+    assert (found, runner.calls) == ({}, 2)
+
+
+# --- #77, ADR 0035: no-data retries, stdout_kind and GitHub's generic error
+
+GENERIC = (
+    "Something went wrong while executing your query. This may be the result of a timeout, or it"
+    " could be a GitHub bug. Please include `ABCD:1234:5678` when reporting this issue."
+)
+GENERIC_STDERR = f"gh: {GENERIC}".encode()
+
+
+def body(**fields) -> bytes:
+    return json.dumps(fields).encode()
+
+
+NO_DATA = {
+    "empty-stdout": (1, b"", b"gh: HTTP 502: Bad Gateway"),
+    "data-null": (1, body(data=None, errors=[{"message": GENERIC}]), GENERIC_STDERR),
+    "data-missing": (1, body(errors=[{"message": GENERIC}]), GENERIC_STDERR),
+}
+
+
+@pytest.mark.parametrize("failure", NO_DATA.values(), ids=NO_DATA.keys())
+def test_a_boundary_call_retries_a_server_error_that_carried_no_data(sleeps, failure):
+    runner = SequenceRunner(failure, OK)
+    assert GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True) == {
+        "data": {"x": 1}
+    }
+    assert (runner.calls, sleeps) == (2, [2])
+
+
+def test_a_boundary_call_aborts_after_three_no_data_failures_in_a_row(sleeps):
+    runner = SequenceRunner(*NO_DATA.values(), OK)
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+    assert info.value.category == "server_error"
+    assert (runner.calls, sleeps) == (3, [2, 4])
+
+
+MAY_CARRY_DATA = {
+    "502-with-data": (1, PARTIAL_PAST_CUTOFF, b"gh: HTTP 502: Bad Gateway"),
+    "generic-with-data": (1, body(data={"x": 1}, errors=[{"message": GENERIC}]), GENERIC_STDERR),
+    "proxy-page": (1, b"<html>502 Bad Gateway</html>", b""),  # not provably free of data
+}
+
+
+@pytest.mark.parametrize("failure", MAY_CARRY_DATA.values(), ids=MAY_CARRY_DATA.keys())
+def test_a_boundary_call_never_retries_a_failure_that_may_carry_data(sleeps, failure):
+    runner = SequenceRunner(failure, OK, OK)
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+    assert info.value.category == "server_error"
+    assert (runner.calls, sleeps) == (1, [])
+
+
+def test_a_boundary_failure_with_unrecognised_stderr_is_not_retried(sleeps):
+    runner = SequenceRunner((1, b"", b"gh: something else broke"), OK)
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {}, single_attempt=True)
+    assert info.value.category == "other"
+    assert (runner.calls, sleeps) == (1, [])
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "stderr"),
+    [
+        (1, b"", GENERIC_STDERR),
+        (0, body(data=None, errors=[{"message": GENERIC}]), b""),
+        (1, body(data=None, errors=[{"message": GENERIC.upper()}]), b"gh: failed"),
+    ],
+    ids=["stderr", "message-on-exit-0", "message-any-case"],
+)
+def test_github_s_generic_error_is_a_server_error(sleeps, returncode, stdout, stderr):
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=StubRunner(returncode, stdout, stderr)).graphql("{ x }", {})
+    assert info.value.category == "server_error"
+
+
+def test_the_generic_error_s_text_is_never_kept(sleeps):
+    text = f"{GENERIC} {SENTINEL}"
+    runner = StubRunner(1, body(data=None, errors=[{"message": text}]), f"gh: {text}".encode())
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=runner).graphql("{ x }", {})
+    assert info.value.category == "server_error"
+    assert_no_sentinel(SENTINEL, exc=info.value)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "kind"),
+    [
+        (b"", "empty"),
+        (b"  \n", "empty"),
+        (body(data=None, errors=[{"message": "x"}]), "json"),
+        (body(errors=[]), "json"),
+        (body(data={"x": 1}), "json_without_errors"),
+        (b"[1]", "json_without_errors"),
+        (b"<html>502</html>", "other"),
+        (b"\xc3\x28", "other"),  # not UTF-8
+    ],
+)
+def test_every_transport_failure_records_what_stdout_was(stdout, kind):
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=StubRunner(1, stdout, b"gh: failed")).graphql("{ x }", {})
+    assert info.value.stdout_kind == kind
+
+
+def test_a_failure_where_gh_never_ran_has_no_stdout_kind():
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=StubRunner(raises=FileNotFoundError(2, "x", "gh"))).graphql("{ x }", {})
+    assert info.value.stdout_kind is None

@@ -35,8 +35,10 @@ _sleep = time.sleep  # looked up at call time so tests can replace it
 
 
 class TransportError(Exception):
-    """A failed GitHub call. Carries only fixed values: exit status, failure kind, category and
-    error types. exit_status and failure_kind are None when gh never ran or never exited."""
+    """A failed GitHub call. Carries only fixed values: exit status, failure kind, category,
+    error types and what stdout was. exit_status and failure_kind are None when gh never ran or
+    never exited; stdout_kind is None when gh never ran. `no_data`: the failed response provably
+    carried no data, so a boundary-sensitive call may be retried (ADR 0035)."""
 
     def __init__(
         self,
@@ -45,6 +47,8 @@ class TransportError(Exception):
         category: str = "other",
         graphql_errors: tuple[str, ...] = (),
         failure_kind: str | None = None,
+        stdout_kind: str | None = None,
+        no_data: bool = False,
     ):
         # Closed sets, checked with fixed messages: these values reach the error record.
         if category not in _CATEGORIES:
@@ -53,6 +57,8 @@ class TransportError(Exception):
             raise ValueError("unknown GraphQL error type")
         if failure_kind is not None and failure_kind not in _FAILURE_KINDS:
             raise ValueError("unknown transport failure kind")
+        if stdout_kind is not None and stdout_kind not in _STDOUT_KINDS:
+            raise ValueError("unknown stdout kind")
         if exit_status is not None and type(exit_status) is not int:
             raise ValueError("exit status must be an integer")
         super().__init__(f"{message}: {category} (exit status {exit_status})")
@@ -60,12 +66,23 @@ class TransportError(Exception):
         self.category = category
         self.graphql_errors = graphql_errors
         self.failure_kind = failure_kind
+        self.stdout_kind = stdout_kind
+        self.no_data = no_data
 
 
 class TransportTimeout(TransportError):
-    def __init__(self):
+    def __init__(self, stdout: bytes | None = None):
+        """`stdout`: what gh wrote before it was stopped; only its kind is kept."""
         message = f"gh call timed out after {GH_TIMEOUT_SECONDS}s"
-        super().__init__(None, message, "timeout", failure_kind="timeout")
+        output = stdout or b""
+        super().__init__(
+            None,
+            message,
+            "timeout",
+            failure_kind="timeout",
+            stdout_kind=_stdout_kind(output),
+            no_data=_no_data(output),
+        )
 
 
 # What went wrong with gh's result (ADR 0033): it failed, its output didn't decode or parse,
@@ -73,11 +90,14 @@ class TransportTimeout(TransportError):
 _FAILURE_KINDS = frozenset(
     {"nonzero_exit", "invalid_json", "invalid_utf8", "graphql_errors", "timeout"}
 )
+_STDOUT_KINDS = frozenset({"empty", "json", "json_without_errors", "other"})  # #77
 _CATEGORIES = frozenset(
     {"auth", "rate_limit", "network", "not_found", "timeout", "server_error", "other"}
 )
 _HTTP_5XX = re.compile(r"\bhttp 5\d\d\b")  # gh's stderr status line, e.g. "HTTP 502: Bad Gateway"
 _GATEWAY_BODIES = ("502 bad gateway", "504 gateway time")  # proxy error pages, read on failure only
+# GitHub's generic error, usually a timeout on its side (#77); matched, never kept.
+_GENERIC_ERROR = "something went wrong while executing your query"
 # First match wins. Only the category name is kept, never the text it matched.
 _STDERR_CATEGORIES = [
     ("rate_limit", ("rate limit", "http 429")),
@@ -142,6 +162,42 @@ def _graphql_error_types(stdout: bytes) -> tuple[str, ...]:
     return tuple(sorted({_graphql_error_kind(e) for e in errors}))
 
 
+def _body(stdout: bytes) -> tuple[bool, object]:
+    """(parsed, value): whether stdout is JSON, and what it holds."""
+    try:
+        return True, json.loads(stdout)
+    except (ValueError, RecursionError):  # undecodable bytes are a ValueError too
+        return False, None
+
+
+def _stdout_kind(stdout: bytes) -> str:
+    if not stdout.strip():
+        return "empty"
+    parsed, body = _body(stdout)
+    if not parsed:
+        return "other"
+    return "json" if isinstance(body, dict) and "errors" in body else "json_without_errors"
+
+
+def _no_data(stdout: bytes) -> bool:
+    """Provably no data: stdout empty, or a JSON object whose `data` is null or missing."""
+    if not stdout.strip():
+        return True
+    parsed, body = _body(stdout)
+    return parsed and isinstance(body, dict) and body.get("data") is None
+
+
+def _says_generic_error(stdout: bytes) -> bool:
+    _, body = _body(stdout)
+    errors = body.get("errors") if isinstance(body, dict) else None
+    return isinstance(errors, list) and any(
+        isinstance(e, dict)
+        and isinstance(e.get("message"), str)
+        and _GENERIC_ERROR in e["message"].lower()
+        for e in errors
+    )
+
+
 def _parses(stdout: bytes) -> bool:
     try:
         json.loads(stdout)
@@ -160,7 +216,7 @@ def _category(
         text = stderr.decode("utf-8", errors="replace").lower()
         # A proxy error page isn't JSON; a JSON body's data could quote the gateway words.
         body = "" if _parses(stdout) else stdout.decode("utf-8", errors="replace").lower()
-    if _HTTP_5XX.search(text):
+    if _HTTP_5XX.search(text) or _GENERIC_ERROR in text or _says_generic_error(stdout):
         return "server_error"
     for name, needles in _STDERR_CATEGORIES:
         if any(needle in text for needle in needles):
@@ -177,7 +233,12 @@ def _failure(returncode: int, kind: str, stdout: bytes, stderr: bytes) -> Transp
     graphql_errors = _graphql_error_types(stdout)
     category = _category(returncode, stdout, stderr, graphql_errors)
     return TransportError(
-        returncode, category=category, graphql_errors=graphql_errors, failure_kind=kind
+        returncode,
+        category=category,
+        graphql_errors=graphql_errors,
+        failure_kind=kind,
+        stdout_kind=_stdout_kind(stdout),
+        no_data=_no_data(stdout),
     )
 
 
@@ -278,14 +339,16 @@ class GhTransport:
     def graphql(
         self, query: str, variables: dict[str, Any], *, single_attempt: bool = False
     ) -> Any:
-        """`single_attempt`: no retry, so a boundary-sensitive call is received at most once
-        (ADR 0034)."""
+        """`single_attempt`: a boundary-sensitive call (ADR 0034). It is retried only after a
+        server error or timeout whose response provably carried no data, so no data is ever
+        received twice (ADR 0035)."""
         # The body goes on stdin as UTF-8 JSON: no argument quoting or code-page issues.
         body = json.dumps({"query": query, "variables": variables}, ensure_ascii=False)
         # Next-format global IDs: legacy IDs (MDE…) are deprecated and must not be recorded.
         args = ["gh", "api", "graphql", "-H", "X-Github-Next-Global-ID: 1", "--input", "-"]
-        delays = () if single_attempt else RETRY_DELAYS
-        response = self._call(args, body.encode("utf-8"), _parse_graphql, delays)
+        response = self._call(
+            args, body.encode("utf-8"), _parse_graphql, single_attempt=single_attempt
+        )
         _report_warnings(response, self._warning_ids)
         return response
 
@@ -300,15 +363,18 @@ class GhTransport:
         args: list[str],
         stdin: bytes | None = None,
         parse: Callable[[str], Any] = json.loads,
-        delays: tuple[int, ...] = RETRY_DELAYS,
+        *,
+        single_attempt: bool = False,
     ) -> Any:
         # Every failure is raised outside an except block, so no exception holding
         # gh output is chained onto the TransportError.
-        for delay in (*delays, None):
+        for delay in (*RETRY_DELAYS, None):
             value, error = self._once(args, stdin, parse)
             if error is None:
                 return value
             if delay is None or error.category not in _RETRIED:
+                raise error
+            if single_attempt and not error.no_data:  # a response with data is received once
                 raise error
             _sleep(delay)
 
@@ -338,8 +404,9 @@ class GhTransport:
         try:
             # _run_gh is looked up at call time so the test guard can replace it.
             return (self._runner or _run_gh)(args, stdin)
-        except subprocess.TimeoutExpired:
-            return TransportTimeout()
+        except subprocess.TimeoutExpired as expired:
+            # Returned, not raised here: nothing holding gh's output is chained onto it.
+            return TransportTimeout(expired.stdout if isinstance(expired.stdout, bytes) else None)
         except OSError:  # gh missing or not executable
             return TransportError(None, "gh could not be run")
 

@@ -1160,6 +1160,24 @@ def test_a_fractional_creation_time_is_compared_in_full_against_the_fetch(
     assert entries(tmp_path / "manifests")[-1]["counts"] == {"fetched": 1}  # at the fetch
 
 
+def test_a_transport_failure_in_the_listing_records_how_far_it_got(tmp_path):
+    """#77: the attempt log carries listed_so_far and probe_mode for a listing abort."""
+    gh = phase1_fake(WORLD)
+    respond = gh._respond
+
+    def failing(request):
+        if request.target == listing._LISTING_QUERY:
+            raise specwalk.github.TransportError(1, category="other")
+        return respond(request)
+
+    gh._respond = failing
+    with pytest.raises(specwalk.github.TransportError):
+        run_phase1(tmp_path, gh)
+    last = entries(tmp_path / "manifests")[-1]
+    assert (last["outcome"], last["reason"]) == ("aborted", "transport_error")
+    assert last["counts"] == {"listed_so_far": 0, "probe_mode": 0}
+
+
 def test_the_reconciliation_constants_are_the_exploration_count_and_15():
     assert REAL_RECONCILIATION == (631, 15)
 
