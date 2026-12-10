@@ -564,6 +564,22 @@ WORLD = [
 ]
 
 
+def test_a_duplicate_key_in_the_frozen_identities_aborts_before_any_listing(tmp_path):
+    """Pinned as `unexpected_error` in both phases (a classified reason is issue #103): a later
+    key would otherwise hide an earlier one. No value reaches the log or an error."""
+    dup = b'{"category_node_id": "DIC_pinned", "category_node_id": "SENTINEL-dup-key"}'
+    gh = phase1_fake(WORLD, frozen=dup)
+    with pytest.raises(ValueError) as info:
+        run_phase1(tmp_path, gh, identities=dup)
+    assert [r.target for r in gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
+    last = entries(tmp_path / "manifests")[-1]
+    assert (last["outcome"], last["reason"]) == ("aborted", "unexpected_error")
+    assert_no_sentinel("SENTINEL-dup-key", exc=info.value)
+    assert (
+        b"SENTINEL-dup-key" not in (tmp_path / "manifests" / "attempts.jsonl").read_bytes()
+    )  # the input holds it
+
+
 def test_phase_1_refuses_before_any_discussion_call_unless_identities_is_frozen(tmp_path):
     gh = phase1_fake(WORLD, frozen=b"an older identities.json")
     with pytest.raises(Refused) as info:

@@ -20,6 +20,7 @@ class Command(StrEnum):
     STAGE_A_PLATFORMS = "stage-a-platforms"
     STAGE_A_EMBEDDING = "stage-a-embedding"
     COLLECT_METADATA = "collect-metadata"
+    COLLECT_TEXT = "collect-text"
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,30 @@ COMMANDS: dict[Command, Allowed] = {
                 "listed_so_far",
                 "probe_mode",
                 "search_in_category",
+            }
+        ),
+    ),
+    Command.COLLECT_TEXT: Allowed(
+        frozenset({"text"}),
+        frozenset({"development"}),
+        # Phase 2: one count per case outcome (the exclusion keys are eligibility.Exclusion's
+        # values, pinned by a test), then the texts and replies kept or dropped.
+        frozenset(
+            {
+                "discussions",
+                "eligible",
+                "texts",
+                "reserved",
+                "replies_dropped",
+                "no_current_answer",
+                "null_actor_or_missing_timestamp",
+                "answer_at_or_after_end",
+                "answerer_or_chooser_not_on_roster",
+                "question_author_on_roster_bot_or_deleted",
+                "question_or_answer_after_end",
+                "locked_spam_or_off_topic",
+                "deleted_since_metadata",
+                "answer_changed_since_metadata",
             }
         ),
     ),
@@ -86,6 +111,13 @@ class Reason(StrEnum):
     METADATA_ID_CONFLICT = "metadata_id_conflict"
     IDENTITIES_CORPUS_MISMATCH = "identities_corpus_mismatch"
     IDENTITIES_IDS_INVALID = "identities_ids_invalid"
+    IDENTITIES_ROSTER_INVALID = "identities_roster_invalid"
+    BOTS_INVALID = "bots_invalid"
+    METADATA_RAW_UNBOUND = "metadata_raw_unbound"
+    RESERVE_MISSING = "reserve_missing"
+    TEXT_OUTSIDE_TIME_RULE = "text_outside_time_rule"
+    TEXT_NODE_INVALID = "text_node_invalid"
+    COLLECTION_COUNT_MISMATCH = "collection_count_mismatch"
     WORKTREE_DIRTY = "worktree_dirty"
     CATEGORY_NOT_UNIQUE = "category_not_unique"
     LEGACY_NODE_ID = "legacy_node_id"
@@ -145,6 +177,20 @@ class Detail(StrEnum):
     CATEGORY_CHANGED = "category_changed"
     PREMATURE_END = "premature_end"
     TIME_MISMATCH = "time_mismatch"
+    ROSTER_MISSING = "roster_missing"
+    ROSTER_MALFORMED = "roster_malformed"
+    ROSTER_DUPLICATE_ID = "roster_duplicate_id"
+    ROSTER_SIZE = "roster_size"
+    BOTS_MALFORMED = "bots_malformed"
+    USER_ADDITIONS_NOT_EMPTY = "user_additions_not_empty"
+    ATTEMPT_MALFORMED = "attempt_malformed"
+    CORPUS_MISMATCH = "corpus_mismatch"
+    RAW_FILE_MISSING = "raw_file_missing"
+    PHASE1_MANIFEST_DIFFERS = "phase1_manifest_differs"
+    RAW_COUNT_DIFFERS = "raw_count_differs"
+    RAW_BOTS_DIFFER = "raw_bots_differ"
+    RAW_CATEGORY_DIFFERS = "raw_category_differs"
+    RAW_DUPLICATE_ID = "raw_duplicate_id"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -198,6 +244,32 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
             Detail.TIME_MISMATCH,
         }
     ),
+    Reason.IDENTITIES_ROSTER_INVALID: frozenset(
+        {
+            Detail.ROSTER_MISSING,
+            Detail.ROSTER_MALFORMED,
+            Detail.ROSTER_DUPLICATE_ID,
+            Detail.ROSTER_SIZE,
+        }
+    ),
+    Reason.BOTS_INVALID: frozenset(
+        {
+            Detail.BOTS_MALFORMED,
+            Detail.USER_ADDITIONS_NOT_EMPTY,
+            Detail.ATTEMPT_MALFORMED,
+            Detail.CORPUS_MISMATCH,
+        }
+    ),
+    Reason.METADATA_RAW_UNBOUND: frozenset(
+        {
+            Detail.RAW_FILE_MISSING,
+            Detail.PHASE1_MANIFEST_DIFFERS,
+            Detail.RAW_COUNT_DIFFERS,
+            Detail.RAW_BOTS_DIFFER,
+            Detail.RAW_CATEGORY_DIFFERS,
+            Detail.RAW_DUPLICATE_ID,
+        }
+    ),
 }
 
 
@@ -226,6 +298,7 @@ REFUSALS = frozenset(
         Reason.MODEL_DIR_NOT_EMPTY,
         Reason.EMBEDDING_NO_WEIGHTS,
         Reason.LISTING_RECONCILIATION,
+        Reason.RESERVE_MISSING,
     }
 )
 

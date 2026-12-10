@@ -153,6 +153,21 @@ def test_detail_comes_from_a_closed_set():
         "category_changed",
         "premature_end",
         "time_mismatch",
+        # phase 2 (ADR 0045)
+        "roster_missing",
+        "roster_malformed",
+        "roster_duplicate_id",
+        "roster_size",
+        "bots_malformed",
+        "user_additions_not_empty",
+        "attempt_malformed",
+        "corpus_mismatch",
+        "raw_file_missing",
+        "phase1_manifest_differs",
+        "raw_count_differs",
+        "raw_bots_differ",
+        "raw_category_differs",
+        "raw_duplicate_id",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -203,6 +218,26 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.CATEGORY_CHANGED,
             Detail.PREMATURE_END,
             Detail.TIME_MISMATCH,
+        },
+        Reason.IDENTITIES_ROSTER_INVALID: {
+            Detail.ROSTER_MISSING,
+            Detail.ROSTER_MALFORMED,
+            Detail.ROSTER_DUPLICATE_ID,
+            Detail.ROSTER_SIZE,
+        },
+        Reason.BOTS_INVALID: {
+            Detail.BOTS_MALFORMED,
+            Detail.USER_ADDITIONS_NOT_EMPTY,
+            Detail.ATTEMPT_MALFORMED,
+            Detail.CORPUS_MISMATCH,
+        },
+        Reason.METADATA_RAW_UNBOUND: {
+            Detail.RAW_FILE_MISSING,
+            Detail.PHASE1_MANIFEST_DIFFERS,
+            Detail.RAW_COUNT_DIFFERS,
+            Detail.RAW_BOTS_DIFFER,
+            Detail.RAW_CATEGORY_DIFFERS,
+            Detail.RAW_DUPLICATE_ID,
         },
     }
 
@@ -260,7 +295,13 @@ def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its
                 | {"search_in_category"}  # ADR 0037
             ),
         ),
+        # Its count keys are pinned in test_collect_text.py (the Exclusion order and
+        # test_every_exclusion_key_is_a_permitted_count), not repeated here.
+        Command.COLLECT_TEXT: attempts.COMMANDS[Command.COLLECT_TEXT],
     }
+    assert Command.COLLECT_TEXT.value == "collect-text"
+    assert attempts.COMMANDS[Command.COLLECT_TEXT].phases == frozenset({"text"})
+    assert attempts.COMMANDS[Command.COLLECT_TEXT].windows == frozenset({"development"})
 
 
 def test_an_aborted_run_records_its_counts_so_far(tmp_path, synthetic_rules):
@@ -389,6 +430,7 @@ REFUSALS_TODAY = frozenset(
         Reason.MODEL_DIR_NOT_EMPTY,
         Reason.EMBEDDING_NO_WEIGHTS,
         Reason.LISTING_RECONCILIATION,
+        Reason.RESERVE_MISSING,
     }
 )
 
