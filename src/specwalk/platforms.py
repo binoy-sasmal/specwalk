@@ -21,6 +21,8 @@ PLATFORM_DIR = "lib/modules/platform"
 FORM = ".github/DISCUSSION_TEMPLATE/request-help.yml"
 FORM_FIELD = "self-hosted-platform"
 OVERRIDE_FILE = "platform-overrides.json"  # in manifests/, written and reviewed by the author
+# Listed (the literal reading of ADR 0025) but holding helper code: never a mapping target.
+HELPER_MODULES = frozenset({"utils"})
 
 
 def normalise(text: str) -> str:
@@ -79,14 +81,16 @@ def alias_table(
     """Each option's alias key and module (None: platform-unknown).
 
     A derived mapping needs exactly one module named in the option. An override may only fill
-    an option with no derived mapping, with a listed module or null (ADR 0025).
+    an option with no derived mapping, with a listed module or null (ADR 0025). Neither may be
+    a helper-only module (ADR 0039).
     """
-    derived = {normalise(o): _derive(o, platforms) for o in options}
+    targets = [module for module in platforms if module not in HELPER_MODULES]
+    derived = {normalise(o): _derive(o, targets) for o in options}
     filled: dict[str, str | None] = {}
     for raw_key, value in overrides.items():
         key = normalise(raw_key)
         gap = key in derived and derived[key] is None and key not in filled
-        if not (gap and (value is None or (isinstance(value, str) and value in platforms))):
+        if not (gap and (value is None or (isinstance(value, str) and value in targets))):
             raise Refused(Reason.PLATFORM_OVERRIDE_INVALID)
         filled[key] = value
     unmapped = [o for o in options if derived[normalise(o)] is None and normalise(o) not in filled]

@@ -11,7 +11,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from specwalk import paths
-from specwalk.attempts import Aborted, Command, Detail, Reason, Refused, attempt
+from specwalk.attempts import (
+    Aborted,
+    Command,
+    Detail,
+    Reason,
+    Refused,
+    attempt,
+    require_counts,
+)
 from specwalk.clock import Clock, iso_z, utc_now
 from specwalk.corpus import CUTOFF, PINNED_SHA
 from specwalk.frozen_setup import Phase, require_frozen
@@ -93,6 +101,19 @@ _DISCUSSION_KEYS = (
 _COMMENT_KEYS = ("id", "createdAt", "lastEditedAt", "isAnswer", "author")
 _POST_KEYS = ("id", "createdAt", "lastEditedAt", "author")  # an answer or a reply
 _LOCK_REASONS = ("OFF_TOPIC", "RESOLVED", "SPAM", "TOO_HEATED")  # the schema's LockReason enum
+
+
+def _completion_line(counts: dict[str, int]) -> str:
+    """The phase-1 completion line: counts only, each noun singular for 1 (ADR 0039)."""
+
+    def n(count: int, noun: str) -> str:
+        return f"{count} {noun}" + ("" if count == 1 else "s")
+
+    return (
+        f"phase 1 complete: {n(counts['listed'], 'discussion')} listed and kept, "
+        f"{n(counts['bots'], 'bot')}, "
+        f"{n(counts['search_in_category'], 'search hit')} confirmed in the listing"
+    )
 
 
 def _utc(value: object) -> bool:
@@ -359,6 +380,7 @@ def collect_metadata(
             kept.append(fetched)
         bots = bot_list(kept)
         run.counts = {"listed": len(listed), "bots": len(bots)} | checked
+        require_counts(Command.COLLECT_METADATA, run.counts)  # before any file is written (#85)
         # Provenance first: a failure here must leave no raw file behind (ADR 0030).
         shared = shared_fields(clock, gh, specwalk_commit, identities["corpus_sha"])
         shared["attempt"] = run.id  # binds both manifests and the raw file to this one attempt
@@ -379,10 +401,7 @@ def collect_metadata(
                 "raw_file": raw_name,
             },
         )
-    counts = run.counts
-    print(
-        f"phase 1 complete: {counts['listed']} discussions listed and kept, {counts['bots']} bots"
-    )
+    print(_completion_line(run.counts))
     print(
         f"next: commit manifests/bots.json and manifests/{PHASE_MANIFEST} and merge them to main; "
         "phase 2 refuses until bots.json is frozen"

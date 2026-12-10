@@ -17,10 +17,19 @@ class HubFile(NamedTuple):
 FileMetadata = dict[str, HubFile]
 
 
+def _quiet() -> None:
+    """No third-party progress bars or log lines on the console (ADR 0039)."""
+    from huggingface_hub import utils
+
+    utils.disable_progress_bars()
+    utils.logging.set_verbosity_error()
+
+
 def _hf_download(repo_id: str, revision: str, dest: Path) -> str:
     # Imported here so huggingface_hub reads HF_HUB_OFFLINE only when a download is attempted.
     from huggingface_hub import HfApi, snapshot_download
 
+    _quiet()
     commit = HfApi().model_info(repo_id, revision=revision).sha
     if commit is None:
         raise RuntimeError("revision did not resolve to a commit")
@@ -31,6 +40,7 @@ def _hf_download(repo_id: str, revision: str, dest: Path) -> str:
 def _hf_files(repo_id: str, commit: str) -> FileMetadata:
     from huggingface_hub import HfApi
 
+    _quiet()
     info = HfApi().model_info(repo_id, revision=commit, files_metadata=True)
     return {
         s.rfilename: HubFile(s.lfs.sha256 if s.lfs else None, s.blob_id)

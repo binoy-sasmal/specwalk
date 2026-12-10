@@ -1,9 +1,12 @@
+import ast
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from conftest import assert_no_sentinel, exception_texts
 
+import specwalk
 from specwalk import attempts
 from specwalk.attempts import Aborted, Allowed, Command, Detail, Reason, Refused, attempt
 from specwalk.github import TransportError, TransportTimeout
@@ -220,8 +223,8 @@ def test_a_detail_outside_its_reason_is_rejected(error, reason, detail):
 
 @pytest.mark.parametrize("reason", list(Reason))
 def test_every_reason_may_come_without_a_detail(reason):
-    assert Aborted(reason).detail is None
-    assert Refused(reason).detail is None
+    outcome = Refused if reason in REFUSALS_TODAY else Aborted  # its bound outcome (ADR 0039)
+    assert outcome(reason).detail is None
 
 
 def test_earlier_entries_stay_byte_identical(tmp_path):
@@ -359,3 +362,83 @@ def test_counts_accept_only_the_commands_keys_and_integers(tmp_path, synthetic_r
         {},
     )
     assert_no_sentinel(SENTINEL, exc=info.value, folder=tmp_path)
+
+
+# Each reason is bound to one outcome: the classification as raised today (#56, ADR 0039).
+# Reclassifying any reason is a separate owner decision.
+REFUSALS_TODAY = frozenset(
+    {
+        Reason.WINDOW_GUARD,
+        Reason.WORKTREE_DIRTY,
+        Reason.CORPUS_READINGS_DISAGREE,
+        Reason.CORPUS_NOT_PINNED,
+        Reason.CORPUS_COMMIT_NOT_FOUND,
+        Reason.CORPUS_DATE_TIE,
+        Reason.CATEGORY_NOT_UNIQUE,
+        Reason.LEGACY_NODE_ID,
+        Reason.ROSTER_NOT_FOUND,
+        Reason.ROSTER_UNPARSEABLE,
+        Reason.ROSTER_UNRESOLVED,
+        Reason.TIMESTAMP_MISSING,
+        Reason.TIMESTAMP_NOT_FIRST,
+        Reason.TIMESTAMP_HISTORY_MISMATCH,
+        Reason.SETUP_NOT_FROZEN,
+        Reason.PLATFORM_FORM_UNPARSEABLE,
+        Reason.PLATFORM_OVERRIDE_INVALID,
+        Reason.PLATFORM_UNMAPPED,
+        Reason.MODEL_DIR_NOT_EMPTY,
+        Reason.EMBEDDING_NO_WEIGHTS,
+        Reason.LISTING_RECONCILIATION,
+    }
+)
+
+
+def test_the_refusal_reasons_are_the_ones_raised_today():
+    assert attempts.REFUSALS == REFUSALS_TODAY
+
+
+@pytest.mark.parametrize("reason", list(Reason), ids=str)
+def test_each_reason_constructs_only_with_its_own_outcome(reason):
+    allowed, other = (Refused, Aborted) if reason in REFUSALS_TODAY else (Aborted, Refused)
+    assert allowed(reason).reason == reason
+    with pytest.raises(ValueError, match="^reason not allowed for this outcome$"):
+        other(reason)
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [(Refused, Reason.TRANSPORT_ERROR), (Aborted, Reason.WORKTREE_DIRTY)],
+    ids=["refused-transport-error", "aborted-worktree-dirty"],
+)
+def test_a_reason_paired_with_the_wrong_outcome_fails(kind, reason):
+    with pytest.raises(ValueError, match="^reason not allowed for this outcome$"):
+        kind(reason)
+
+
+def _mismatched_raises(source: str) -> list[int]:
+    """Lines constructing Refused or Aborted with a literal Reason.X of the other outcome."""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args):
+            continue
+        first = node.args[0]
+        if node.func.id not in ("Refused", "Aborted") or not (
+            isinstance(first, ast.Attribute)
+            and isinstance(first.value, ast.Name)
+            and first.value.id == "Reason"
+        ):
+            continue
+        if (Reason[first.attr] in REFUSALS_TODAY) != (node.func.id == "Refused"):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_every_literal_refusal_and_abort_in_the_source_matches_the_binding():
+    """Covers paths no test runs; the constructor check covers the rest at run time."""
+    for path in sorted(Path(specwalk.__file__).parent.rglob("*.py")):
+        assert _mismatched_raises(path.read_text(encoding="utf-8")) == [], path.name
+
+
+def test_a_mismatched_literal_raise_is_caught():
+    source = "raise Refused(Reason.TRANSPORT_ERROR)\nraise Aborted(Reason.WINDOW_GUARD)\n"
+    assert _mismatched_raises(source) == [1, 2]

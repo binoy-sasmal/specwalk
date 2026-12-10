@@ -77,10 +77,11 @@ def setup_embedding(
         corpus_sha = check_corpus_commit(gh)
         commit = require_commit_id(downloader.download(MODEL, REQUESTED_REVISION, dest))
         files = file_digests(dest)
-        if not any(f["weights"] for f in files.values()):  # section 10 records weight digests
-            raise Refused(Reason.EMBEDDING_NO_WEIGHTS)
+        # The Hub inventory first: an incomplete download is bad data, not a rule (ADR 0039).
         if not matches_hub(dest, files, downloader.file_metadata(MODEL, commit)):
             raise Aborted(Reason.EMBEDDING_DIGEST_MISMATCH)  # bad data, not a rule (ADR 0020)
+        if not any(f["weights"] for f in files.values()):  # section 10 records weight digests
+            raise Refused(Reason.EMBEDDING_NO_WEIGHTS)
         manifest = shared_fields(clock, gh, specwalk_commit, corpus_sha) | {
             "model": MODEL,
             "requested_revision": REQUESTED_REVISION,

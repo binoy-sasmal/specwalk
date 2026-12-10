@@ -21,8 +21,19 @@ from specwalk.paths import REPO_ROOT  # noqa: E402
 GUARDED = [REPO_ROOT / "data", REPO_ROOT / "manifests"]
 WRITES: list[str] = []  # guarded paths a test wrote to, even if the code swallowed the error
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
-# The path argument of each guarded audit event; os.replace raises "os.rename".
-_PATH_EVENTS = {"os.mkdir": (0,), "os.rename": (0, 1), "os.remove": (0,)}
+# The path arguments of each guarded audit event (ADR 0039): os.replace raises "os.rename",
+# links are checked at their destination, and shutil.rmtree is caught by its own event because
+# it deletes through dir_fd with relative names.
+_PATH_EVENTS = {
+    "os.mkdir": (0,),
+    "os.rename": (0, 1),
+    "os.remove": (0,),
+    "os.rmdir": (0,),
+    "os.truncate": (0,),
+    "os.link": (1,),
+    "os.symlink": (1,),
+    "shutil.rmtree": (0,),
+}
 
 
 def _guarded(path: object) -> bool:
@@ -36,8 +47,8 @@ def _guarded(path: object) -> bool:
 def _write_guard(event: str, args: tuple) -> None:
     """Fails any write under the repo's data/ or manifests/, without listing either folder.
 
-    shortcut: sees this process's Python file APIs only, not subprocesses or other deletes
-    (shutil.rmtree); widen it if a test ever spawns a writer.
+    shortcut: sees this process's Python file APIs only, not subprocesses; widen it if a test
+    ever spawns a writer.
     """
     if event == "open":
         targets = [args[0]] if isinstance(args[2], int) and args[2] & _WRITE_FLAGS else []
@@ -52,12 +63,16 @@ def _write_guard(event: str, args: tuple) -> None:
 sys.addaudithook(_write_guard)  # once per session: an audit hook can't be removed
 
 
+def _assert_no_writes() -> None:
+    assert not WRITES, "a test wrote under the repo's data/ or manifests/"
+
+
 @pytest.fixture(autouse=True)
 def repo_data_untouched():
     """Fails a test that wrote under the repo's data folders, even if the code caught the error."""
     WRITES.clear()
     yield
-    assert not WRITES, "a test wrote under the repo's data/ or manifests/"
+    _assert_no_writes()
 
 
 @pytest.fixture(autouse=True)

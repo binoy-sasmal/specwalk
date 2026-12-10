@@ -3,6 +3,7 @@
 Synthetic logins, IDs and times only.
 """
 
+import dataclasses
 import json
 import subprocess
 from datetime import datetime
@@ -15,8 +16,8 @@ from test_search import search_page
 from test_stage_a import SHARED, clean, clock, entries
 
 import specwalk.github
-from specwalk import cli, collect, listing, paths, protocol_timestamps, search
-from specwalk.attempts import Aborted, Detail, Reason, Refused
+from specwalk import attempts, cli, collect, listing, paths, protocol_timestamps, search
+from specwalk.attempts import Aborted, Command, Detail, Reason, Refused
 from specwalk.collect import bot_list, collect_metadata, fetch_discussion
 from specwalk.corpus import PINNED_SHA
 from specwalk.github import FakeGitHub
@@ -688,7 +689,8 @@ def test_phase_1_sends_only_metadata_queries_besides_the_gate(tmp_path):
 def test_phase_1_prints_counts_and_the_merge_instruction_only(tmp_path, capsys):
     run_phase1(tmp_path, phase1_fake(WORLD))
     assert capsys.readouterr().out.splitlines() == [
-        "phase 1 complete: 2 discussions listed and kept, 1 bots",
+        "phase 1 complete: 2 discussions listed and kept, 1 bot, 2 search hits confirmed in "
+        "the listing",
         "next: commit manifests/bots.json and manifests/metadata-development.json and merge them "
         "to main; phase 2 refuses until bots.json is frozen",
     ]
@@ -1321,3 +1323,46 @@ def test_an_abort_in_the_search_check_records_no_in_category_count(tmp_path, cha
         run_phase1(tmp_path, gh)
     assert info.value.reason == reason
     assert entries(tmp_path / "manifests")[-1]["counts"] == {}
+
+
+# --- counts are validated before any file is written (#85, ADR 0039)
+
+
+def test_a_final_count_the_command_does_not_permit_aborts_before_any_file_is_written(
+    tmp_path, monkeypatch
+):
+    permitted = attempts.COMMANDS[Command.COLLECT_METADATA]
+    without_bots = dataclasses.replace(permitted, counts=permitted.counts - {"bots"})
+    monkeypatch.setitem(attempts.COMMANDS, Command.COLLECT_METADATA, without_bots)
+
+    with pytest.raises(ValueError, match="attempt log counts must be the command's keys"):
+        run_phase1(tmp_path, phase1_fake(WORLD))
+
+    manifests = tmp_path / "manifests"
+    assert not paths.RAW_DIR.exists()
+    assert not (manifests / "bots.json").exists()
+    assert not (manifests / "metadata-development.json").exists()
+    outcome = entries(manifests)[-1]
+    assert (outcome["outcome"], outcome["reason"], outcome["counts"]) == (
+        "aborted",
+        "unexpected_error",
+        {},  # the unpermitted counts are not logged either
+    )
+
+
+@pytest.mark.parametrize(
+    ("listed", "bots", "hits", "line"),
+    [
+        (1, 1, 1, "1 discussion listed and kept, 1 bot, 1 search hit confirmed in the listing"),
+        (2, 2, 2, "2 discussions listed and kept, 2 bots, 2 search hits confirmed in the listing"),
+        (
+            631,
+            0,
+            0,
+            "631 discussions listed and kept, 0 bots, 0 search hits confirmed in the listing",
+        ),
+    ],
+)
+def test_the_completion_line_counts_each_noun_in_the_right_number(listed, bots, hits, line):
+    counts = {"listed": listed, "bots": bots, "search_in_category": hits}
+    assert collect._completion_line(counts) == "phase 1 complete: " + line
