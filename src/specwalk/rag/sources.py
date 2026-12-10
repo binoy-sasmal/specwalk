@@ -1,0 +1,180 @@
+"""The source gate (ADR 0041): before the seal, agent and RAG runs read synthetic fixtures and the
+frozen corpus only. Every agent and RAG loader reads through this module; anything else is
+refused before a file is opened."""
+
+import json
+import os
+import re
+import subprocess
+from enum import StrEnum
+from pathlib import Path
+
+from specwalk.corpus import PINNED_SHA
+from specwalk.paths import REPO_ROOT
+
+# Module attributes, read at call time so tests can point them into a temporary folder.
+DATA_DIR = REPO_ROOT / "data"
+FORBIDDEN_DIRS = (REPO_ROOT / "sealed", REPO_ROOT / "holdout")
+FORBIDDEN_SUFFIXES = frozenset({".age", ".key"})
+SYNTHETIC_DIR = REPO_ROOT / "tests" / "fixtures" / "synthetic"
+CORPUS_DIR = REPO_ROOT / "corpus"  # gitignored: the docs are fetched, never vendored (ADR 0006)
+CORPUS_SHA = PINNED_SHA
+# shortcut: the lean variant holds the hand-written usage docs only; the generated reference
+# docs of pre-registration section 4 are #96, due before the P0.5 gate.
+CORPUS_PREFIX = "docs/usage/"
+CORPUS_VARIANT = "usage-md"
+_SYNTHETIC_ID = re.compile(r"syn-[a-z0-9-]+")
+
+
+class Source(StrEnum):
+    SYNTHETIC = "synthetic"
+    FROZEN_CORPUS = "frozen_corpus"
+
+
+class Reason(StrEnum):
+    FORBIDDEN = "source_forbidden"  # data/, sealed/, holdout/, a key or an encrypted file
+    UNKNOWN = "source_unknown"  # outside both allowed roots
+    NOT_SYNTHETIC = "record_not_synthetic"  # a record without the marker or a syn- ID
+    MALFORMED_RECORD = "record_malformed"
+    NOT_A_COMMIT_ID = "corpus_not_a_commit_id"
+    CORPUS_EXISTS = "corpus_exists"
+    CORPUS_FETCH_FAILED = "corpus_fetch_failed"
+    CORPUS_SHA_MISMATCH = "corpus_sha_mismatch"
+    CORPUS_MISSING = "corpus_missing"  # no repository, or the pinned commit isn't in it
+    CORPUS_HAS_REMOTE = "corpus_has_remote"  # a remote could serve a lazy fetch
+    CORPUS_BLOB_MISSING = "corpus_blob_missing"
+    CORPUS_NOT_UTF8 = "corpus_not_utf8"
+
+
+class _GateError(Exception):
+    """The message is the fixed reason code, never the path or the text."""
+
+    def __init__(self, reason: Reason):
+        super().__init__(reason.value)
+        self.reason = reason
+
+
+class SourceRefused(_GateError):
+    """A gate rule judged the source and said no."""
+
+
+class SourceAborted(_GateError):
+    """The source was incomplete or malformed, so no rule could be applied (decision rule 1)."""
+
+
+def _inside(path: Path, roots: tuple[Path, ...]) -> bool:
+    return any(path.is_relative_to(root) for root in roots)  # case-insensitive on Windows
+
+
+def _real(path: Path) -> Path:
+    return Path(os.path.realpath(path))  # follows symlinks and junctions; opens no file
+
+
+def _admit(path: str | os.PathLike) -> tuple[Source, Path]:
+    """The source and the resolved path to read; checked lexically first, then resolved."""
+    lexical = Path(os.path.abspath(path))
+    real = _real(lexical)
+    forbidden = (DATA_DIR, *FORBIDDEN_DIRS)
+    for candidate, roots in ((lexical, forbidden), (real, tuple(map(_real, forbidden)))):
+        if candidate.suffix.lower() in FORBIDDEN_SUFFIXES or _inside(candidate, roots):
+            raise SourceRefused(Reason.FORBIDDEN)
+    for source, root in (
+        (Source.SYNTHETIC, SYNTHETIC_DIR),
+        (Source.FROZEN_CORPUS, CORPUS_DIR / CORPUS_SHA),
+    ):
+        if _inside(lexical, (root,)) and _inside(real, (_real(root),)):
+            return source, real
+    raise SourceRefused(Reason.UNKNOWN)
+
+
+def admit(path: str | os.PathLike) -> Source:
+    """Which allowed source `path` belongs to; refuses anything else without opening it."""
+    return _admit(path)[0]
+
+
+def read_text(path: str | os.PathLike) -> str:
+    """A file's text, from either allowed source."""
+    return _admit(path)[1].read_text(encoding="utf-8")
+
+
+def read_records(path: str | os.PathLike) -> list[dict]:
+    """Synthetic JSONL records; each must carry `"synthetic": true` and a `syn-` ID."""
+    source, real = _admit(path)
+    if source is not Source.SYNTHETIC:
+        raise SourceRefused(Reason.UNKNOWN)
+    records = []
+    for line in real.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            raise SourceAborted(Reason.MALFORMED_RECORD) from None  # the error quotes the text
+        if not (
+            isinstance(record, dict)
+            and record.get("synthetic") is True
+            and isinstance(record.get("id"), str)
+            and _SYNTHETIC_ID.fullmatch(record["id"])
+        ):
+            raise SourceRefused(Reason.NOT_SYNTHETIC)
+        records.append(record)
+    return records
+
+
+def git_offline(git_dir: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    """Raw stdout of git on exactly `git_dir`, never a parent repository, and never fetching.
+
+    Git before 2.45 ignores GIT_NO_LAZY_FETCH, so `read_corpus` also refuses any remote.
+    """
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+    result = subprocess.run(
+        ["git", f"--git-dir={git_dir}", *args],
+        input=stdin,
+        env=env,
+        capture_output=True,
+        check=True,
+    )
+    return result.stdout
+
+
+def read_corpus() -> dict[str, str]:
+    """Markdown under CORPUS_PREFIX at CORPUS_SHA, by path, read from git objects only.
+
+    The commit ID binds every blob, so nothing later than the pinned commit can enter, and an
+    edit to the working tree is never read.
+    """
+    _, root = _admit(CORPUS_DIR / CORPUS_SHA)
+    git_dir = root / ".git"
+    try:
+        git_offline(git_dir, "cat-file", "-e", f"{CORPUS_SHA}^{{commit}}")
+    except (subprocess.CalledProcessError, OSError):
+        raise SourceAborted(Reason.CORPUS_MISSING) from None
+    if git_offline(git_dir, "remote").strip():
+        raise SourceAborted(Reason.CORPUS_HAS_REMOTE)
+    listing = git_offline(git_dir, "ls-tree", "-r", "-z", "--full-tree", CORPUS_SHA)
+    wanted = []  # (path, blob id)
+    for entry in listing.split(b"\0"):
+        if not entry:
+            continue
+        meta, path = entry.decode("utf-8").split("\t", 1)
+        kind, oid = meta.split()[1:]
+        if kind == "blob" and path.startswith(CORPUS_PREFIX) and path.endswith(".md"):
+            wanted.append((path, oid))
+    batch = git_offline(
+        git_dir, "cat-file", "--batch", stdin=b"".join(f"{oid}\n".encode() for _, oid in wanted)
+    )
+    files, at = {}, 0
+    for path, oid in wanted:
+        end = batch.index(b"\n", at)
+        header = batch[at:end].split()
+        if header[1:2] != [b"blob"]:  # "<oid> missing": a blob the build never fetched
+            raise SourceAborted(Reason.CORPUS_BLOB_MISSING)
+        if header[0] != oid.encode():
+            raise SourceAborted(Reason.CORPUS_SHA_MISMATCH)
+        size = int(header[2])
+        try:
+            files[path] = batch[end + 1 : end + 1 + size].decode("utf-8")
+        except UnicodeDecodeError:
+            raise SourceAborted(Reason.CORPUS_NOT_UTF8) from None
+        at = end + 1 + size + 1
+    return files
