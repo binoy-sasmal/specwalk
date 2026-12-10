@@ -317,6 +317,31 @@ def test_a_blob_that_does_not_hash_to_its_id_is_an_object_mismatch(remote, corpu
     assert caught.value.reason is Reason.CORPUS_OBJECT_MISMATCH
 
 
+@pytest.mark.parametrize("two", [False, True])
+def test_a_truncated_blob_is_malformed_not_a_mismatch(remote, corpus_dir, monkeypatch, two):
+    build_corpus(remote[0].as_uri())
+    second = b"# Next\n"
+    entries = [("docs/usage/x.md", GOOD)] + ([("docs/usage/y.md", second)] if two else [])
+    listing = b"".join(f"100644 blob {blob_oid(c)}\t{p}\0".encode() for p, c in entries)
+    # the first header claims 7 bytes (GOOD's length) but the blob is served truncated to 4
+    batch = f"{blob_oid(GOOD)} blob {len(GOOD)}\n".encode() + GOOD[:4] + b"\n"
+    if two:
+        batch += f"{blob_oid(second)} blob {len(second)}\n".encode() + second + b"\n"
+    real = sources.git_offline
+
+    def fake(git_dir, *args, **kwargs):
+        if args[0] == "ls-tree":
+            return listing
+        if args[0] == "cat-file" and "--batch" in args:
+            return batch
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", fake)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MALFORMED
+
+
 def test_a_non_utf8_blob_aborts_with_its_own_code(remote, corpus_dir, monkeypatch):
     build_corpus(remote[0].as_uri())
     bad = b"\xff\xfe\n"
