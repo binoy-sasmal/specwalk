@@ -1,4 +1,4 @@
-# 0043. RAG module, first build: source gate, lean corpus, in-memory index
+# 0044. RAG module, first build: source gate, lean corpus, in-memory index
 
 **Status:** Accepted (2026-12-10, Binoy; milestone C1, #91). Supersedes ADR 0007 only for the RAG index: in-memory exact search instead of Postgres + pgvector.
 

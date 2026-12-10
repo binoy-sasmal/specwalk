@@ -17,4 +17,4 @@ Run Postgres + pgvector (and Langfuse, if tracing is used) with Docker Compose. 
 
 ## Notes
 
-Note 2026-12-10 (ADR 0043): the RAG module's index uses in-memory exact search, so Postgres + pgvector is not needed for the first release. Langfuse, if tracing is used, still runs with Docker Compose. The rest of this ADR is unchanged.
+Note 2026-12-10 (ADR 0044): the RAG module's index uses in-memory exact search, so Postgres + pgvector is not needed for the first release. Langfuse, if tracing is used, still runs with Docker Compose. The rest of this ADR is unchanged.
