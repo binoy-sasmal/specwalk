@@ -161,6 +161,13 @@ _Avoid_: evalgate-rag (no longer used)
 **Parallel build**:
 Building and testing agent and RAG code before the holdout is sealed, on synthetic data and the frozen corpus docs only. No Renovate discussion reaches any agent or RAG run until the seal (ADR 0041).
 
+**Source gate**:
+`specwalk.rag.sources`, the one module through which every agent and RAG loader reads. It admits synthetic fixtures and the frozen corpus only, and refuses everything else, including anything under `data/`, before a file is opened (ADR 0043).
+
+**Synthetic fixture**:
+Invented text about an invented tool, under `tests/fixtures/synthetic/`. Every record carries `"synthetic": true` and a `syn-` ID. It is never built from a real discussion or from Renovate docs text (ADR 0041, ADR 0043).
+_Avoid_: Synthetic case (a designer-added case is meant), sentinel (a marker string used to prove text doesn't leak)
+
 **Freeze artifact**:
 The file, created at the P3 freeze, holding the frozen-run values named in pre-registration §10.
 
@@ -174,6 +181,9 @@ _Avoid_: Provider, model (when the job is meant)
 
 **Authoritative corpus commit**:
 The commit the reference case's corpus is built from: the last commit on the default branch with a committer date before the cutoff (pre-registration section 4), pinned as `6f9411c7d48238544861baca9b6b484d73899b39`. Stage A setup recomputes it under both readings and stops unless both give the pinned SHA.
+
+**Corpus variant**:
+Which part of the docs at the authoritative corpus commit a RAG run uses, recorded in its fingerprint. `usage-md` is the lean variant: the markdown under `docs/usage/` only, without the generated reference docs of pre-registration section 4 (ADR 0043, #96).
 
 **First-parent reading**:
 The authoritative corpus commit found by following each commit's first parent from the default branch head to the first commit with a committer date before the cutoff.
