@@ -87,12 +87,12 @@ def validated[M: BaseModel](model: type[M], data: object, reason: Reason) -> M:
     raise RagAborted(reason, detail)
 
 
-_STRICT = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
+STRICT = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
 _HEX40, _HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 
 
 class RagConfig(BaseModel):
-    model_config = _STRICT
+    model_config = STRICT
 
     max_chars: PositiveInt
     retrieval_top_k: PositiveInt  # chunks returned; not the generator's sampling top-k
@@ -113,7 +113,7 @@ def parse_config(data: object) -> RagConfig:
 
 
 class CorpusIdentity(BaseModel):
-    model_config = _STRICT
+    model_config = STRICT
 
     source: Source
     sha: str

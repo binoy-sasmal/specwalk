@@ -10,7 +10,10 @@ import pytest
 
 from specwalk.rag import __main__ as entry
 from specwalk.rag import corpus_build, sources
+from specwalk.rag.config import frozen_corpus, parse_config
 from specwalk.rag.corpus_build import build_corpus
+from specwalk.rag.retrieve import FakeEmbedder, Index
+from specwalk.rag.run import fingerprint, run_identity
 from specwalk.rag.sources import Reason, SourceAborted, SourceRefused, read_corpus
 
 
@@ -315,6 +318,25 @@ def test_a_blob_that_does_not_hash_to_its_id_is_an_object_mismatch(remote, corpu
     with pytest.raises(SourceAborted) as caught:
         read_corpus()
     assert caught.value.reason is Reason.CORPUS_OBJECT_MISMATCH
+
+
+def test_the_fingerprint_records_the_corpus_file_count(remote, corpus_dir, monkeypatch):
+    _, pinned, later, _ = remote
+    build_corpus(remote[0].as_uri())
+    corpus = frozen_corpus()
+    assert corpus.identity.file_count == 2 == len(read_corpus())
+    assert (corpus.identity.sha, corpus.identity.variant) == (pinned, "usage-md")
+    cfg = parse_config(
+        {"max_chars": 800, "retrieval_top_k": 3, "bm25_weight": 1, "dense_weight": 1}
+    )
+    args = {"prompt_template_sha256": "c" * 64, "provider": "p", "model": "m", "parameters": {}}
+    first = fingerprint(run_identity(Index.build(corpus, cfg, FakeEmbedder()), **args))
+    monkeypatch.setattr(sources, "CORPUS_SHA", later)  # negative control: a third file
+    build_corpus(remote[0].as_uri())
+    newer = frozen_corpus()
+    assert newer.identity.file_count == 3
+    second = fingerprint(run_identity(Index.build(newer, cfg, FakeEmbedder()), **args))
+    assert first != second
 
 
 @pytest.mark.parametrize("two", [False, True])
