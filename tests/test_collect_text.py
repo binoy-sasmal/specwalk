@@ -453,12 +453,23 @@ def test_a_reply_now_chosen_counts_as_answer_changed_since_metadata(reader_open)
     assert (pool, counts["answer_changed_since_metadata"]) == ([], 1)
 
 
-@pytest.mark.parametrize("which", ["D_d1", "DC_c11", "DC_r13"], ids=["question", "answer", "reply"])
-def test_a_not_found_node_excludes_the_case_as_deleted_since_metadata(reader_open, which):
-    """The reply row follows D7 literally until O3 is answered."""
+@pytest.mark.parametrize("which", ["D_d1", "DC_c11"], ids=["question", "answer"])
+def test_a_not_found_question_or_answer_excludes_the_case_as_deleted_since_metadata(
+    reader_open, which
+):
     d = case(1, replies=[kid(1, 3)])
     pool, _, counts, _ = one(d, {which: not_found()}, seed=None)
     assert (pool, counts["deleted_since_metadata"], counts["texts"]) == ([], 1, 0)
+
+
+def test_a_not_found_reply_is_dropped_and_counted_and_the_case_stays_eligible(reader_open):
+    """Owner decision O3, 2026-12-10: D7 applies to the question and the answer only."""
+    d = case(1, replies=[kid(1, 3), kid(1, 4)])
+    (record,), _, counts, gh = one(d, {"DC_r13": not_found()}, seed=None)
+    assert [r["id"] for r in record["replies"]] == ["DC_c12", "DC_r14"]
+    assert requested(gh)[-1] == "DC_r14"  # later replies are still fetched
+    assert (counts["replies_dropped"], counts["deleted_since_metadata"]) == (1, 0)
+    assert (counts["eligible"], counts["texts"]) == (1, 4)
 
 
 @pytest.mark.parametrize(

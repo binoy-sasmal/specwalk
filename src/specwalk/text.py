@@ -161,7 +161,7 @@ def _fetch_case(gh: GitHub, plan, end: datetime) -> tuple[Exclusion | None, dict
     replies, dropped = [], plan.dropped
     for node, parent in plan.replies:
         got = _read_text(gh, node, end, "reply")
-        if got is Read.CHANGED:  # a late edit drops only this reply
+        if got in (Read.CHANGED, Read.DELETED):  # a late edit or a deletion drops only this reply
             dropped += 1
         elif isinstance(got, Read):
             return _OUTCOME[got], {}, 0
