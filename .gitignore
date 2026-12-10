@@ -36,6 +36,9 @@ manifests/.*.tmp
 # Third-party docs fetched at build time (AGPL-3.0): never vendored
 corpus/
 
+# RAG run outputs: indexes and results built from the corpus (ADR 0044)
+runs/
+
 # Editors and OS
 .vscode/
 .idea/
