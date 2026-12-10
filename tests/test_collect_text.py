@@ -12,7 +12,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import assert_no_sentinel, exception_texts
+from conftest import assert_no_sentinel
 from test_collect import PINNED_IDS, bot, comment, discussion, reply, user
 from test_frozen_setup import stamp
 from test_stage_a import SHARED, clean, entries
@@ -20,7 +20,6 @@ from test_stage_a import SHARED, clean, entries
 import specwalk.github
 from specwalk import attempts, cli, collect, paths, protocol_timestamps, reserve, text
 from specwalk.attempts import Aborted, Command, Detail, Reason, Refused
-from specwalk.collect import collect_metadata  # noqa: F401  (phase 1 still importable here)
 from specwalk.corpus import PINNED_SHA
 from specwalk.eligibility import Exclusion
 from specwalk.github import FakeGitHub, GhTransport, TransportError
@@ -337,6 +336,16 @@ def test_any_other_transport_error_propagates(reader_open, error):
         text._read_text(FakeGitHub(respond), meta, DEV[1], "question")
 
 
+def test_not_found_in_another_transport_category_is_not_a_deletion(reader_open):
+    meta, _ = good("question")
+
+    def respond(request):
+        raise TransportError(1, category="rate_limit", graphql_errors=("NOT_FOUND",))
+
+    with pytest.raises(TransportError):
+        text._read_text(FakeGitHub(respond), meta, DEV[1], "question")
+
+
 @pytest.mark.parametrize("exit_status", [0, 1], ids=["exit0", "exit1"])
 def test_gh_transport_turns_a_real_not_found_body_into_the_exclusion(
     reader_open, exit_status, monkeypatch
@@ -418,6 +427,7 @@ def test_an_answer_changed_since_metadata_excludes_the_case_and_drops_its_questi
     assert requested(gh) == ["D_d1", "DC_c11"]  # no reply was requested
     assert (pool, reserved, counts["answer_changed_since_metadata"]) == ([], [], 1)
     assert counts["texts"] == 0
+    assert "SENTINEL-question-text" not in repr((pool, reserved)) and LATE not in repr(pool)
 
 
 def test_an_answer_edited_since_metadata_excludes_the_case(reader_open):
@@ -574,6 +584,16 @@ def test_a_planted_double_count_aborts(reader_open, monkeypatch):
     with pytest.raises(Aborted) as info:
         core(text_fake(world), world)
     assert info.value.reason == Reason.COLLECTION_COUNT_MISMATCH
+    assert not (paths.RAW_DIR / "text").exists()  # the core writes nothing
+
+
+def test_a_planted_double_count_end_to_end_writes_no_file(tmp_path, reader_open, monkeypatch):
+    monkeypatch.setattr(
+        text, "_exclude", lambda counts, why: counts.__setitem__(why, counts[why] + 2)
+    )
+    run = Run(tmp_path, WORLD)  # D_d3 has no answer
+    assert abort_of(run).reason == Reason.COLLECTION_COUNT_MISMATCH
+    assert text_files() == [] and not (run.manifests / "text-development.json").exists()
 
 
 def test_the_count_invariant_holds_for_a_mixed_world(reader_open):
@@ -751,6 +771,23 @@ def test_phase_2_aborts_on_a_bad_roster_before_any_text_request(
     error = abort_of(run)
     assert (error.reason, error.detail) == (Reason.IDENTITIES_ROSTER_INVALID, detail)
     assert requested(run.gh) == []
+
+
+def test_phase_2_aborts_on_a_duplicate_key_in_identities_before_any_text_request(
+    tmp_path, reader_open
+):
+    """Pinned as `unexpected_error` (a classified reason is issue #103); no value is shown."""
+    dup = b'{"category_node_id": "DIC_pinned", "category_node_id": "SENTINEL-dup-key"}'
+    run = Run(tmp_path, WORLD, identities=dup)
+    with pytest.raises(ValueError) as info:
+        run.go()
+    assert requested(run.gh) == []
+    last = entries(run.manifests)[-1]
+    assert (last["outcome"], last["reason"]) == ("aborted", "unexpected_error")
+    assert_no_sentinel("SENTINEL-dup-key", exc=info.value)
+    assert (
+        b"SENTINEL-dup-key" not in (run.manifests / "attempts.jsonl").read_bytes()
+    )  # the input holds it
 
 
 def bots_with(**changes) -> dict:
@@ -945,8 +982,10 @@ NAMES = {"development", "text-development.json", "platform-overrides.json"} | {
 }
 
 
-def leaf_ok(value, attempt_id: str) -> bool:
-    if value is None or type(value) is int:
+def leaf_ok(value, attempt_id: str, path: tuple = ()) -> bool:
+    if value is None:  # only an unnamed override has no file and no hash
+        return path in {("override", "file"), ("override", "sha256")}
+    if type(value) is int:
         return True
     if not isinstance(value, str):
         return False
@@ -962,15 +1001,16 @@ def leaf_ok(value, attempt_id: str) -> bool:
     )
 
 
-def leaves(value):
+def leaves(value, path: tuple = ()):
+    """(path, leaf) pairs; list items share their list's path."""
     if isinstance(value, dict):
-        for item in value.values():
-            yield from leaves(item)
+        for key, item in value.items():
+            yield from leaves(item, (*path, key))
     elif isinstance(value, list):
         for item in value:
-            yield from leaves(item)
+            yield from leaves(item, path)
     else:
-        yield value
+        yield path, value
 
 
 def test_the_manifest_holds_counts_and_identifiers_only(tmp_path, reader_open):
@@ -978,10 +1018,12 @@ def test_the_manifest_holds_counts_and_identifiers_only(tmp_path, reader_open):
     run.go()
     manifest = read_json(run.manifests / "text-development.json")
     attempt_id = run.attempt_id()
-    assert all(leaf_ok(leaf, attempt_id) for leaf in leaves(manifest))
-    for planted in ("D_d1", "DC_c11", "free text of a discussion"):  # negative controls
-        assert not leaf_ok(planted, attempt_id)
-        assert not all(leaf_ok(x, attempt_id) for x in leaves(manifest | {"planted": planted}))
+    assert all(leaf_ok(leaf, attempt_id, path) for path, leaf in leaves(manifest))
+    for planted in ("D_d1", "DC_c11", "free text of a discussion", None):  # negative controls
+        assert not leaf_ok(planted, attempt_id, ("planted",))
+        assert not all(
+            leaf_ok(x, attempt_id, p) for p, x in leaves(manifest | {"planted": planted})
+        )
     assert "D_d" not in json.dumps(manifest)
 
 
@@ -1153,4 +1195,3 @@ def test_a_planted_leak_would_be_found_by_the_sentinel_check(tmp_path):
     (tmp_path / "out.txt").write_text(SECRET_BODY)
     with pytest.raises(AssertionError):
         assert_no_sentinel(SECRET_BODY, folder=tmp_path)
-    assert exception_texts(ValueError("x"))

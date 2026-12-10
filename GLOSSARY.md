@@ -281,7 +281,7 @@ The one registered document that reads discussion text: `node(id:)` with scalar 
 `text._read_text`, the only function that sends the text query. It refuses until the P1a reserve manifest exists and aborts before sending a node that fails the time rule against phase 1's metadata (ADR 0045).
 
 **Time rule**:
-A text may be used only if it was created before the window's end and its `lastEditedAt` is absent or before the end; an unreadable time aborts (pre-registration section 5, ADR 0045).
+A text may be used only if it was created before the window's end and its `lastEditedAt` is absent or before the end; an unreadable time aborts, the fail-closed default while O7 is open (ADR 0045; pre-registration section 5).
 
 **Exclusion reason**:
 The one count under which an ineligible case is recorded, the first rule it fails in a fixed order; the keys are `eligibility.Exclusion` (ADR 0045).

@@ -295,9 +295,9 @@ def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its
                 | {"search_in_category"}  # ADR 0037
             ),
         ),
-        Command.COLLECT_TEXT: attempts.COMMANDS[
-            Command.COLLECT_TEXT
-        ],  # pinned in test_collect_text
+        # Its count keys are pinned in test_collect_text.py (the Exclusion order and
+        # test_every_exclusion_key_is_a_permitted_count), not repeated here.
+        Command.COLLECT_TEXT: attempts.COMMANDS[Command.COLLECT_TEXT],
     }
     assert Command.COLLECT_TEXT.value == "collect-text"
     assert attempts.COMMANDS[Command.COLLECT_TEXT].phases == frozenset({"text"})

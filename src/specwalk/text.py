@@ -110,7 +110,8 @@ def _read_text(gh: GitHub, meta: dict, end: datetime, role: str) -> dict | Read:
     try:
         response = gh.graphql(_TEXT_QUERY, {"id": meta["id"]}, single_attempt=True)
     except TransportError as error:
-        if error.graphql_errors == ("NOT_FOUND",):  # exactly that: a mixed set is another failure
+        # exactly NOT_FOUND, and categorised so: a mixed set or another category is another failure
+        if error.graphql_errors == ("NOT_FOUND",) and error.category == "not_found":
             return Read.DELETED
         raise
     data = response.get("data") if isinstance(response, dict) else None
@@ -223,7 +224,8 @@ def select_and_fetch(
         counts["discussions"] != counts["eligible"] + sum(counts[e.value] for e in Exclusion)
         or counts["eligible"] != len(cases)
         or counts["reserved"] != len(reserved)
-        or counts["texts"] != sum(2 + len(c["replies"]) for c in cases)
+        or counts["texts"]
+        != sum(2 + len(c["replies"]) for c in cases)  # both from `texts`: a guard
     ):
         raise Aborted(Reason.COLLECTION_COUNT_MISMATCH)
     return sorted(pool, key=lambda c: c["id"]), sorted(reserved, key=lambda c: c["id"])

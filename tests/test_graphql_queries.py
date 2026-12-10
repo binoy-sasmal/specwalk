@@ -749,9 +749,10 @@ def test_text_query_matches_its_pin():
     ids=["comments", "nested-answer", "replies", "alias", "body-html", "nodes"],
 )
 def test_a_changed_text_query_fails_its_pin_or_list(schema, changed):
-    parsed = parse(changed)
-    assert validate(schema, parsed) == [] or True  # the pin is the check
+    assert validate(schema, parse(changed)) == []
     assert _normalised(changed) != TEXT_PINNED
+    if "b: body" not in changed:  # an alias is caught by the pin alone: the field is allowed
+        assert _unlisted(schema, changed, TEXT_ALLOWED) != []
 
 
 def test_the_text_query_selects_no_connection(schema):

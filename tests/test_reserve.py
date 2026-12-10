@@ -58,6 +58,11 @@ def test_a_wrong_reading_of_the_formula_flips_a_vector():
     short_seed = hashlib.sha256(("renovate-prereg-v2|" + PINNED_SHA).encode()).hexdigest()[:15]
     for wrong in (no_pipe, long_seed, short_seed):
         assert [reading(wrong, v) % 5 == 0 for v in vectors] != right
+    reversed_order = [
+        int.from_bytes(hashlib.sha256((v + SEED).encode()).digest(), "big") % 5 == 0
+        for v in vectors
+    ]
+    assert reversed_order != right  # the ID must follow the seed
     first_eight = [
         int.from_bytes(hashlib.sha256((SEED + v).encode()).digest()[:8], "big") % 5 == 0
         for v in vectors
@@ -73,10 +78,12 @@ def test_a_non_discussion_id_is_an_internal_assertion(node_id):
 
 
 def test_a_planted_bad_id_is_logged_as_unexpected_error_and_never_shown(tmp_path):
+    """Not end to end: `text._rebuilt` already rejects a non-`D_` ID as `metadata_node_invalid`
+    before the reserve is asked, so the assertion is reached only by a code defect."""
     planted = "SENTINEL-legacy-id"
     log = tmp_path / "attempts.jsonl"
     with pytest.raises(ValueError) as info:
-        with attempt(log, clock, Command.COLLECT_METADATA):
+        with attempt(log, clock, Command.COLLECT_TEXT):
             reserve.is_reserved(SEED, planted)
     last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
     assert (last["outcome"], last["reason"]) == ("aborted", "unexpected_error")
