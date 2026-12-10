@@ -56,6 +56,12 @@ The project owner (Binoy) makes the decisions. Your job is to propose, ask and i
 - Stop only for stop-list items and protocol decisions.
 - One independent audit per milestone, before any live run.
 
+### Amendment 2026-12-10: orchestrated merges (ADR 0043)
+- An orchestrator session runs the track workers and the reviewer by `docs/orchestration/PLAYBOOK.md`.
+- The orchestrator may merge a code-only PR, and only through `uv run python scripts/merge_pr.py <number>`. This is a deliberate exception to "Never merging" and to the stop list's "Merging".
+- Raw `gh pr merge` is denied on purpose. `merge_pr.py` is the one sanctioned route to a merge, not a way around that deny. Never merge another way: not by `gh api`, another script or a wrapper.
+- If the script refuses or aborts, the PR waits for Binoy. Everything else on the stop list, and every PR that touches `docs/pre-registration.md`, `docs/plan.md`, any `CLAUDE.md`, `manifests/`, `.claude/` or `.github/`, still waits for Binoy.
+
 ## 2. How we work
 
 - **Think before coding.** State assumptions, surface ambiguity and trade-offs, ask rather than guess.

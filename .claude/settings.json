@@ -24,7 +24,13 @@
       "Edit(./sealed/**)",
       "Edit(./holdout/**)",
       "Bash(gh repo delete:*)",
-      "PowerShell(gh repo delete:*)"
+      "PowerShell(gh repo delete:*)",
+      "Bash(gh pr merge:*)",
+      "PowerShell(gh pr merge:*)"
+    ],
+    "allow": [
+      "Bash(uv run python scripts/merge_pr.py:*)",
+      "PowerShell(uv run python scripts/merge_pr.py:*)"
     ],
     "ask": [
       "Bash(gh repo:*)",
