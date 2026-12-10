@@ -1,6 +1,6 @@
 # 0008. evalgate-rag stays a separate repository
 
-**Status:** Accepted (2026-12-05, Binoy)
+**Status:** Accepted (2026-12-05, Binoy). Superseded by ADR 0040 (2026-12-10).
 
 ## Context
 

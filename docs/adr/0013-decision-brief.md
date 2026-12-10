@@ -37,3 +37,7 @@ Specwalk produces a **decision brief**: a one-to-two-page document for the decis
 - P1b's approval binding covers both levels. Item approvals bind to the spec revision they confirm, and the decision approval binds to the brief's hash.
 - Generation can enforce the refusal only once the code applies the definition of a consequential spec item. It needs the dependency chain, and a way to mark items about data access, permissions or the costly error.
 - An approval shows the exact artifact being approved: the brief for the build decision, and the spec items for item approvals. The brief links to the full spec revision it was generated from (plan section 11).
+
+## Notes
+
+Note 2026-12-10 (ADR 0042): in the first release, approval is one decision-owner approval bound to the hash of the spec revision or brief shown. The two levels of approval and P1b's binding of both levels move to Later, with the full P1b. The rest of this ADR is unchanged.

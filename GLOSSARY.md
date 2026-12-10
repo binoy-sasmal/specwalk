@@ -154,6 +154,13 @@ The RAG arm whose one configuration difference comes from a tested discovery dec
 A configuration value chosen without case-specific evidence, recorded as such in `decisions.md` rather than as a decision.
 _Avoid_: Default (reserved for the default RAG arm)
 
+**RAG module**:
+Specwalk's own retrieval-augmented generation pipeline and its authorised runner, built in this repository: hybrid BM25 and dense retrieval with the pinned embedding model, a reranker pinned at P0.5 and the generator of pre-registration §10. Both RAG arms are configurations of it (ADR 0040).
+_Avoid_: evalgate-rag (no longer used)
+
+**Parallel build**:
+Building and testing agent and RAG code before the holdout is sealed, on synthetic data and the frozen corpus docs only. No Renovate discussion reaches any agent or RAG run until the seal (ADR 0041).
+
 **Freeze artifact**:
 The file, created at the P3 freeze, holding the frozen-run values named in pre-registration §10.
 

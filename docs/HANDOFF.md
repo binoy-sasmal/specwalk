@@ -2,9 +2,11 @@
 
 *Written 2026-12-05, at the end of the planning phase. Read with `docs/plan.md` (v3.8) and `docs/pre-registration.md` (v3).*
 
+*Update 2026-12-10: plan v4.0 replaces evalgate-rag with Specwalk's own RAG module (ADR 0040), allows agent and RAG code to be built before the seal on synthetic data only (ADR 0041), and cuts the first release to P0 → P0.5 → P1a → P3 (ADR 0042). Where this handoff differs from the plan, the plan wins.*
+
 ## What Specwalk is
 
-A multi-agent discovery system for the phase before an AI system is built: it interviews stakeholders, checks their claims against the real data, and produces a spec, a golden eval set (development + sealed acceptance) and architecture decisions written as falsifiable predictions. A downstream RAG build (evalgate-rag) tests those decisions. Goal: an FDE / applied-AI-engineer portfolio project that is also usable by others through an Agent Skill backed by an MCP server.
+A multi-agent discovery system for the phase before an AI system is built: it interviews stakeholders, checks their claims against the real data, and produces a spec, a golden eval set (development + sealed acceptance) and architecture decisions written as falsifiable predictions. A downstream RAG build, Specwalk's own RAG module, tests those decisions. Goal: an FDE / applied-AI-engineer portfolio project that is also usable by others through an Agent Skill backed by an MCP server.
 
 ## How the plan got here
 
@@ -17,7 +19,7 @@ A multi-agent discovery system for the phase before an AI system is built: it in
 | Area | Decision |
 |---|---|
 | Name | **Specwalk**: repo `specwalk`, package and CLI `specwalk`, benchmark `specwalk-bench`, Agent Skill `specwalk` |
-| Agents (5) | Supervisor (proposes; a deterministic state machine decides), interviewer, data scout, experiment agent (runs falsifiable experiments on evalgate-rag through an authorised runner), eval designer (development set only). Critic replaced by deterministic validators plus an optional semantic checker. |
+| Agents (5) | Supervisor (proposes; a deterministic state machine decides), interviewer, data scout, experiment agent (runs falsifiable experiments on Specwalk's RAG module through an authorised runner), eval designer (development set only). Critic replaced by deterministic validators plus an optional semantic checker. |
 | Core multi-agent story | The scout finds evidence contradicting a stakeholder; the system decides whether the conflict is worth a stakeholder's question. |
 | Main comparison | Interviewer + scout vs. a single agent with the same tools, routing, evidence access and budget. Other ablations are lighter checks. |
 | Reference case | Public: `renovatebot/renovate` "Request Help" Discussions + versioned docs. Solo setup: a time-based holdout replaces a custodian; a coding agent from a different vendor does the handover test; simulators are grounded in real threads; Hyper-τ-bench is the external evaluation. |
