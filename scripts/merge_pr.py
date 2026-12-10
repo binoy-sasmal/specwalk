@@ -3,8 +3,9 @@
 Usage: uv run python scripts/merge_pr.py <pr-number>
 
 Gates: the PR is open, not a draft and based on main; every check the main ruleset requires
-reported success; the latest reviewer verdict comment approves the current head commit; and no
-changed file (old or new path) is protected. The merge is pinned to the checked head commit.
+reported success; the latest reviewer verdict comment from the owner's account approves the
+current head commit; and no changed file (old or new path) is protected. The merge is pinned to
+the checked head commit.
 
 Exit 0: merged. Exit 1: refused (complete data, and a gate said no). Exit 2: aborted (gh failed,
 or its data was missing, malformed or incomplete). Output is fixed text, check names and paths.
@@ -22,7 +23,9 @@ PROTECTED_FILES = ("docs/pre-registration.md", "docs/plan.md")
 PROTECTED_DIRS = ("manifests/", ".claude/", ".github/")
 # Any CLAUDE.md, at any depth: each one instructs agents.
 PROTECTED_NAMES = ("claude.md",)
-# The orchestrator posts the read-only reviewer's verdict as the first line of a PR comment.
+# The orchestrator posts the read-only reviewer's verdict as the first line of a PR comment,
+# from the owner's account. The repo is public: a verdict from any other account is ignored.
+VERDICT_AUTHOR = REPO.split("/")[0]
 VERDICT = re.compile(r"Reviewer verdict: (APPROVE|REQUEST_CHANGES) for ([0-9a-f]{40})")
 SHA = re.compile(r"[0-9a-f]{40}")
 PR_NUMBER = re.compile(r"[1-9][0-9]*")
@@ -125,7 +128,10 @@ def changed_paths(text: str, expected: int) -> list[str]:
 
 def latest_verdict(comments: list) -> tuple[str, str] | None:
     for comment in reversed(comments):
+        author = _field(_field(comment, "author", dict), "login", str)
         lines = _field(comment, "body", str).strip().splitlines()
+        if author != VERDICT_AUTHOR:
+            continue
         match = VERDICT.fullmatch(lines[0].strip()) if lines else None
         if match:
             return match[1], match[2]

@@ -21,8 +21,12 @@ Work milestone by milestone, in the order of plan v4.0 and the GitHub issues. Th
 3. **Build test-first.** The worker branches from `origin/main`, writes the failing tests, then the code, runs every check, pushes and opens the PR.
 4. **Review the PR.** Check branch hygiene (below) first. Write `git diff origin/main...HEAD` from the worker's worktree to a file in the session scratchpad, and give the reviewer the PR number, head commit, worktree path and diff file.
 5. **Fix.** The worker fixes every blocker and should-fix on the same branch. Each push changes the head commit, so go back to step 4.
-6. **Record the verdict.** Post the reviewer's final line, word for word, as the **first line** of a PR comment, then its findings below it. Only the orchestrator posts it, and only as the reviewer returned it.
+6. **Record the verdict.** Post the reviewer's final line, word for word, as the **first line** of a PR comment, then its findings below it. Only the orchestrator posts it, and only as the reviewer returned it. Workers never post verdicts or run the merge script.
 7. **Merge** with `uv run python scripts/merge_pr.py <number>`, or queue the PR for the owner (below).
+
+**Keep the worker alive.** A worker's worktree is removed when the worker ends without changes, so a plan-only step leaves nothing behind, and a new worker starts in a fresh worktree from the default branch. So:
+- continue the same worker with SendMessage from plan to build and through every fix round, and give the reviewer the diff while its worktree still exists;
+- if a worker must be replaced, the new one runs `git fetch origin` and `git switch <ticket branch>` before anything else, and its plan names that branch.
 
 After a milestone: one independent audit before any live run (CLAUDE.md, Milestone workflow), then report once in the owner queue.
 
@@ -61,7 +65,7 @@ Issue #98, "Owner queue", pinned. The orchestrator rewrites its body in place, i
 `scripts/merge_pr.py` is the only route to a merge: raw `gh pr merge` is denied in `.claude/settings.json`. It merges, pinned to the checked head commit, only if:
 - the PR is open, not a draft, and based on `main`;
 - every check the `main` ruleset requires reported success (an empty required list aborts);
-- the latest reviewer verdict comment approves the current head commit;
+- the latest reviewer verdict comment from the owner's account approves the current head commit (verdicts from other accounts are ignored: the repo is public);
 - no changed file, under its old or new path, is `docs/pre-registration.md`, `docs/plan.md`, any `CLAUDE.md`, or under `manifests/`, `.claude/` or `.github/`.
 
 Otherwise it refuses (exit 1) or aborts (exit 2) and prints the reason. A refused or aborted PR goes to the owner queue with the reason. Do not work around it. The script never deletes branches.

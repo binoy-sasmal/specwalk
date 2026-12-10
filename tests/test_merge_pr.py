@@ -25,8 +25,16 @@ def check_run(name, conclusion="SUCCESS", status="COMPLETED"):
     return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
 
 
-def verdict(word, sha=HEAD):
-    return {"body": f"Reviewer verdict: {word} for {sha}\n\nNo findings."}
+OWNER = "binoy-sasmal"
+OUTSIDER = "someone-else"
+
+
+def comment(body, login=OWNER):
+    return {"author": {"login": login}, "body": body}
+
+
+def verdict(word, sha=HEAD, login=OWNER):
+    return comment(f"Reviewer verdict: {word} for {sha}\n\nNo findings.", login)
 
 
 def pr(**overrides):
@@ -202,8 +210,10 @@ def test_an_empty_required_check_list_aborts(capsys):
     ("comments", "code"),
     [
         ([], "no_approval"),
-        ([{"body": "LGTM"}], "no_approval"),
-        ([{"body": "Some text. Reviewer verdict: APPROVE for " + HEAD}], "no_approval"),
+        ([comment("LGTM")], "no_approval"),
+        ([comment("Some text. Reviewer verdict: APPROVE for " + HEAD)], "no_approval"),
+        ([verdict("APPROVE", login=OUTSIDER)], "no_approval"),
+        ([verdict("REQUEST_CHANGES"), verdict("APPROVE", login=OUTSIDER)], "changes_requested"),
         ([verdict("APPROVE", OLD)], "stale_approval"),
         ([verdict("APPROVE"), verdict("REQUEST_CHANGES")], "changes_requested"),
         ([verdict("APPROVE"), verdict("APPROVE", OLD)], "stale_approval"),
@@ -217,7 +227,7 @@ def test_without_a_current_reviewer_approval_the_pr_is_refused(comments, code, c
 
 
 def test_the_latest_verdict_wins_when_it_approves():
-    comments = [verdict("REQUEST_CHANGES", OLD), {"body": "fixed"}, verdict("APPROVE")]
+    comments = [verdict("REQUEST_CHANGES", OLD), comment("fixed"), verdict("APPROVE")]
     assert run(FakeGh(view=pr(comments=comments))) == 0
 
 
@@ -253,6 +263,8 @@ def test_a_file_list_shorter_than_the_pr_says_aborts(capsys):
         pr(statusCheckRollup=None),
         pr(statusCheckRollup=[{"__typename": "Mystery", "name": REQUIRED[0]}]),
         {k: v for k, v in pr().items() if k != "comments"},
+        pr(comments=[{"body": "Reviewer verdict: APPROVE for " + HEAD}]),
+        pr(comments=[{"author": None, "body": "x"}]),
     ],
 )
 def test_a_malformed_pr_view_aborts(view, capsys):

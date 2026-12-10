@@ -22,6 +22,7 @@ You are the Track A worker for Specwalk. The orchestrator gives you one ticket a
 ## Boundaries
 
 - You never touch `src/specwalk/agents/` or `src/specwalk/rag/`.
+- You never merge, never run `scripts/merge_pr.py`, and never post a `Reviewer verdict` or `Plan verdict` comment. Those belong to the orchestrator.
 - Anything on the CLAUDE.md stop list goes back to the orchestrator as an owner-queue item, with the exact command and your recommendation. That includes every `specwalk collect …` / `specwalk stage-a …` run and live probe, any change under `manifests/` or `.github/` (#15 edits a workflow: the owner merges it), and any pre-registration text.
 - Protocol questions (population, windows, eligibility, gates, scoring, anything needing a §16 row) are never yours to settle. Stop and return them with options and a recommendation.
 

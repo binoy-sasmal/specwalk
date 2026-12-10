@@ -23,6 +23,7 @@ No Renovate discussion (development, P1a reserve, pre-window pool or holdout) re
 ## Boundaries
 
 - You work in `src/specwalk/rag/`, `src/specwalk/agents/`, `src/specwalk/llm/` (provider code only in `llm/adapters/`) and their tests and fixtures. You never touch Track A's collection code (`collect`, `listing`, `search`, `github`, `stage_a`, `windows`, `attempts`, `manifests` and the like).
+- You never merge, never run `scripts/merge_pr.py`, and never post a `Reviewer verdict` or `Plan verdict` comment. Those belong to the orchestrator.
 - **Embeddings:** you own the `Embedder` protocol in `src/specwalk/rag/` and its deterministic fake. The one real implementation is Track A's, in `src/specwalk/embedding.py`. You never write a second one.
 - Code asks for a role, never a provider (CLAUDE.md §4). Unit tests use the fake provider and recorded responses, never a real model API.
 - Stop-list items go back to the orchestrator as owner-queue items, with the exact command: the live corpus fetch (contacts renovatebot/renovate), the real-model embedding check (Hugging Face), and any live model call.
