@@ -34,13 +34,22 @@ class Source(StrEnum):
 class Reason(StrEnum):
     FORBIDDEN = "source_forbidden"  # data/, sealed/, holdout/, a key or an encrypted file
     UNKNOWN = "source_unknown"  # outside both allowed roots
+    HARD_LINKED = "source_hard_linked"  # a file with a second name, maybe one under data/
+    CORPUS_VIA_GIT_ONLY = "corpus_read_via_git_only"  # corpus text comes from read_corpus alone
     NOT_SYNTHETIC = "record_not_synthetic"  # a record without the marker or a syn- ID
     MALFORMED_RECORD = "record_malformed"
+    NOT_UTF8 = "source_not_utf8"  # a synthetic file; a corpus blob is CORPUS_NOT_UTF8
     NOT_A_COMMIT_ID = "corpus_not_a_commit_id"
     CORPUS_EXISTS = "corpus_exists"
     CORPUS_FETCH_FAILED = "corpus_fetch_failed"
-    CORPUS_SHA_MISMATCH = "corpus_sha_mismatch"
-    CORPUS_MISSING = "corpus_missing"  # no repository, or the pinned commit isn't in it
+    CORPUS_SHA_MISMATCH = "corpus_sha_mismatch"  # the fetch returned another commit
+    CORPUS_OBJECT_MISMATCH = "corpus_object_mismatch"  # the object store returned another blob
+    CORPUS_CLEANUP_FAILED = "corpus_cleanup_failed"  # a leftover partial build can't be removed
+    CORPUS_MISSING = "corpus_missing"  # no repository folder
+    CORPUS_COMMIT_ABSENT = "corpus_commit_absent"  # a repository without the pinned commit
+    CORPUS_EMPTY = "corpus_empty"  # no markdown blob under the prefix
+    CORPUS_GIT_FAILED = "corpus_git_failed"  # a git call on an existing corpus failed
+    CORPUS_MALFORMED = "corpus_malformed"  # git output of an unexpected shape
     CORPUS_HAS_REMOTE = "corpus_has_remote"  # a remote could serve a lazy fetch
     CORPUS_BLOB_MISSING = "corpus_blob_missing"
     CORPUS_NOT_UTF8 = "corpus_not_utf8"
@@ -83,6 +92,12 @@ def _admit(path: str | os.PathLike) -> tuple[Source, Path]:
         (Source.FROZEN_CORPUS, CORPUS_DIR / CORPUS_SHA),
     ):
         if _inside(lexical, (root,)) and _inside(real, (_real(root),)):
+            try:
+                linked = real.is_file() and os.stat(real).st_nlink > 1
+            except OSError:
+                linked = False
+            if linked:  # realpath doesn't resolve hard links; a second name may sit under data/
+                raise SourceRefused(Reason.HARD_LINKED)
             return source, real
     raise SourceRefused(Reason.UNKNOWN)
 
@@ -93,17 +108,23 @@ def admit(path: str | os.PathLike) -> Source:
 
 
 def read_text(path: str | os.PathLike) -> str:
-    """A file's text, from either allowed source."""
-    return _admit(path)[1].read_text(encoding="utf-8")
+    """A synthetic file's text. Corpus text comes from `read_corpus`, never from the folder."""
+    source, real = _admit(path)
+    if source is not Source.SYNTHETIC:
+        raise SourceRefused(Reason.CORPUS_VIA_GIT_ONLY)
+    try:
+        return real.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise SourceAborted(Reason.NOT_UTF8) from None
 
 
 def read_records(path: str | os.PathLike) -> list[dict]:
     """Synthetic JSONL records; each must carry `"synthetic": true` and a `syn-` ID."""
     source, real = _admit(path)
     if source is not Source.SYNTHETIC:
-        raise SourceRefused(Reason.UNKNOWN)
+        raise SourceRefused(Reason.CORPUS_VIA_GIT_ONLY)
     records = []
-    for line in real.read_text(encoding="utf-8").splitlines():
+    for line in read_text(real).splitlines():
         if not line.strip():
             continue
         try:
@@ -121,12 +142,17 @@ def read_records(path: str | os.PathLike) -> list[dict]:
     return records
 
 
+def git_env() -> dict[str, str]:
+    """The environment without inherited GIT_* variables (GIT_DIR, GIT_WORK_TREE and the like)."""
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+
+
 def git_offline(git_dir: Path, *args: str, stdin: bytes | None = None) -> bytes:
     """Raw stdout of git on exactly `git_dir`, never a parent repository, and never fetching.
 
     Git before 2.45 ignores GIT_NO_LAZY_FETCH, so `read_corpus` also refuses any remote.
     """
-    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+    env = {**git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
     result = subprocess.run(
         ["git", f"--git-dir={git_dir}", *args],
         input=stdin,
@@ -145,36 +171,55 @@ def read_corpus() -> dict[str, str]:
     """
     _, root = _admit(CORPUS_DIR / CORPUS_SHA)
     git_dir = root / ".git"
+    if not git_dir.is_dir():
+        raise SourceAborted(Reason.CORPUS_MISSING)
+
+    def git(*args: str, stdin: bytes | None = None) -> bytes:
+        try:
+            return git_offline(git_dir, *args, stdin=stdin)
+        except (subprocess.CalledProcessError, OSError):
+            raise SourceAborted(Reason.CORPUS_GIT_FAILED) from None
+
     try:
         git_offline(git_dir, "cat-file", "-e", f"{CORPUS_SHA}^{{commit}}")
-    except (subprocess.CalledProcessError, OSError):
-        raise SourceAborted(Reason.CORPUS_MISSING) from None
-    if git_offline(git_dir, "remote").strip():
-        raise SourceAborted(Reason.CORPUS_HAS_REMOTE)
-    listing = git_offline(git_dir, "ls-tree", "-r", "-z", "--full-tree", CORPUS_SHA)
+    except subprocess.CalledProcessError:
+        raise SourceAborted(Reason.CORPUS_COMMIT_ABSENT) from None
+    except OSError:
+        raise SourceAborted(Reason.CORPUS_GIT_FAILED) from None
+    if git("remote").strip():
+        raise SourceRefused(Reason.CORPUS_HAS_REMOTE)
+    listing = git("ls-tree", "-r", "-z", "--full-tree", CORPUS_SHA)
     wanted = []  # (path, blob id)
-    for entry in listing.split(b"\0"):
-        if not entry:
-            continue
-        meta, path = entry.decode("utf-8").split("\t", 1)
-        kind, oid = meta.split()[1:]
-        if kind == "blob" and path.startswith(CORPUS_PREFIX) and path.endswith(".md"):
-            wanted.append((path, oid))
-    batch = git_offline(
-        git_dir, "cat-file", "--batch", stdin=b"".join(f"{oid}\n".encode() for _, oid in wanted)
-    )
+    try:
+        for entry in listing.split(b"\0"):
+            if not entry:
+                continue
+            meta, path = entry.decode("utf-8").split("\t", 1)
+            kind, oid = meta.split()[1:]
+            if kind == "blob" and path.startswith(CORPUS_PREFIX) and path.endswith(".md"):
+                wanted.append((path, oid))
+    except ValueError:  # includes UnicodeDecodeError; the message may quote a path
+        raise SourceAborted(Reason.CORPUS_MALFORMED) from None
+    if not wanted:
+        raise SourceAborted(Reason.CORPUS_EMPTY)  # no independent expected count exists (ADR 0044)
+    batch = git("cat-file", "--batch", stdin=b"".join(f"{oid}\n".encode() for _, oid in wanted))
     files, at = {}, 0
-    for path, oid in wanted:
-        end = batch.index(b"\n", at)
-        header = batch[at:end].split()
-        if header[1:2] != [b"blob"]:  # "<oid> missing": a blob the build never fetched
-            raise SourceAborted(Reason.CORPUS_BLOB_MISSING)
-        if header[0] != oid.encode():
-            raise SourceAborted(Reason.CORPUS_SHA_MISMATCH)
-        size = int(header[2])
-        try:
-            files[path] = batch[end + 1 : end + 1 + size].decode("utf-8")
-        except UnicodeDecodeError:
-            raise SourceAborted(Reason.CORPUS_NOT_UTF8) from None
-        at = end + 1 + size + 1
+    try:
+        for path, oid in wanted:
+            end = batch.index(b"\n", at)
+            header = batch[at:end].split()
+            if header[1:2] != [b"blob"]:  # "<oid> missing": a blob the build never fetched
+                raise SourceAborted(Reason.CORPUS_BLOB_MISSING)
+            if header[0] != oid.encode():
+                raise SourceAborted(Reason.CORPUS_OBJECT_MISMATCH)
+            size = int(header[2])
+            try:
+                files[path] = batch[end + 1 : end + 1 + size].decode("utf-8")
+            except UnicodeDecodeError:
+                raise SourceAborted(Reason.CORPUS_NOT_UTF8) from None
+            at = end + 1 + size + 1
+    except (ValueError, IndexError):
+        raise SourceAborted(Reason.CORPUS_MALFORMED) from None
+    if at != len(batch):
+        raise SourceAborted(Reason.CORPUS_MALFORMED)
     return files

@@ -166,7 +166,37 @@ def test_malformed_record_aborts_without_quoting_it(roots):
 def test_frozen_corpus_files_are_not_records(roots):
     path = write_jsonl(roots / "corpus" / PINNED / "q.jsonl", RECORD)
     assert admit(path) is Source.FROZEN_CORPUS
-    assert refused(read_records, path) is Reason.UNKNOWN
+    assert refused(read_records, path) is Reason.CORPUS_VIA_GIT_ONLY
+
+
+def test_corpus_text_is_read_from_git_objects_never_from_files(roots, no_reads):
+    for name in ("docs/usage/x.md", ".git/config"):
+        path = roots / "corpus" / PINNED / name
+        assert refused(read_text, path) is Reason.CORPUS_VIA_GIT_ONLY
+
+
+def test_the_same_corpus_path_is_still_admitted(roots):  # negative control: the gate itself
+    assert admit(roots / "corpus" / PINNED / "docs" / "usage" / "x.md") is Source.FROZEN_CORPUS
+
+
+def test_a_hard_link_from_an_allowed_root_to_a_data_file_is_refused(roots):
+    target = write_jsonl(roots / "data" / "raw" / "q.jsonl", RECORD)
+    link = roots / "synthetic" / "q.jsonl"
+    os.link(target, link)
+    assert refused(admit, link) is Reason.HARD_LINKED
+    assert refused(read_records, link) is Reason.HARD_LINKED
+    assert refused(read_text, link) is Reason.HARD_LINKED
+    target.unlink()  # one name left: the same file is admitted
+    assert read_records(link) == [RECORD]
+
+
+def test_a_file_that_is_not_utf8_aborts_with_a_reason(roots):
+    path = roots / "synthetic" / "bad.md"
+    path.write_bytes(b"\xff\xfe")
+    for call in (read_text, read_records):
+        with pytest.raises(SourceAborted) as caught:
+            call(path)
+        assert caught.value.reason is Reason.NOT_UTF8
 
 
 def test_refusal_never_shows_the_path(roots):
@@ -204,19 +234,20 @@ _SUBPROCESS = {"sources.py", "corpus_build.py"}
 def gate_violations(package: Path) -> list[str]:
     """File reads outside the gate, and subprocess imports outside the allowed modules."""
     problems = []
-    for module in sorted(package.glob("*.py")):
+    for module in sorted(package.rglob("*.py")):
+        name = module.relative_to(package).as_posix()  # subpackages count too
         tree = ast.parse(module.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if module.name not in _GATED and isinstance(node, ast.Call):
+            if name not in _GATED and isinstance(node, ast.Call):
                 func = node.func
                 if (isinstance(func, ast.Name) and func.id == "open") or (
                     isinstance(func, ast.Attribute) and func.attr in _READS
                 ):
-                    problems.append(f"{module.name}:{node.lineno} reads a file")
-            if module.name not in _SUBPROCESS and isinstance(node, ast.Import | ast.ImportFrom):
+                    problems.append(f"{name}:{node.lineno} reads a file")
+            if name not in _SUBPROCESS and isinstance(node, ast.Import | ast.ImportFrom):
                 names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
                 if "subprocess" in names:
-                    problems.append(f"{module.name}:{node.lineno} imports subprocess")
+                    problems.append(f"{name}:{node.lineno} imports subprocess")
     return problems
 
 
@@ -230,3 +261,9 @@ def test_the_architecture_check_bites(tmp_path):
         encoding="utf-8",
     )
     assert len(gate_violations(tmp_path)) == 3
+
+
+def test_the_architecture_check_reaches_subpackages(tmp_path):
+    (tmp_path / "index").mkdir()
+    (tmp_path / "index" / "sources.py").write_text("open('y')\n", encoding="utf-8")
+    assert gate_violations(tmp_path) == ["index/sources.py:1 reads a file"]

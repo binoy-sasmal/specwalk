@@ -7,6 +7,7 @@ never receives a later commit, so no post-cutoff commit message reaches the work
 import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -21,11 +22,24 @@ REMOTE = RENOVATE  # tests replace this with a blocked URL
 def _git(work: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "-C", str(work), *args],
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env={**sources.git_env(), "GIT_TERMINAL_PROMPT": "0"},
         capture_output=True,
         check=True,
     )
     return result.stdout.decode("utf-8").strip()
+
+
+def _remove(work: Path) -> None:
+    """Delete a partial build; git's object files are read-only, which Windows won't delete."""
+
+    def writable(func, path, error):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+
+    if work.exists():
+        shutil.rmtree(work, onexc=writable)
+    if work.exists():
+        raise SourceAborted(Reason.CORPUS_CLEANUP_FAILED)
 
 
 def build_corpus(remote: str | None = None) -> Path:
@@ -38,7 +52,7 @@ def build_corpus(remote: str | None = None) -> Path:
     if dest.exists():
         raise SourceRefused(Reason.CORPUS_EXISTS)
     work = sources.CORPUS_DIR / f".{sha}.partial"
-    shutil.rmtree(work, ignore_errors=True)  # our own leftover from an interrupted build
+    _remove(work)  # our own leftover from an interrupted build
     work.mkdir(parents=True)
     try:
         _git(work, "init", "-q")
@@ -53,5 +67,5 @@ def build_corpus(remote: str | None = None) -> Path:
     except subprocess.CalledProcessError:
         raise SourceAborted(Reason.CORPUS_FETCH_FAILED) from None  # stderr may hold the URL
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        _remove(work)
     return dest

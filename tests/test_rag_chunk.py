@@ -72,3 +72,23 @@ def test_blank_sections_make_no_chunk():
 def test_identity_names_the_parameters():
     assert chunker_identity(800) != chunker_identity(1200)
     assert "800" in chunker_identity(800)
+
+
+def test_an_inline_code_span_starting_a_line_is_not_a_fence():
+    chunks = chunk_markdown("d.md", "```foo``` is inline\n\n# Real heading\n\ntext\n", 2000)
+    assert [c.headings for c in chunks] == [(), ("Real heading",)]
+
+
+def test_a_real_backtick_fence_with_an_info_string_still_fences():
+    chunks = chunk_markdown("d.md", "```json\n# not a heading\n```\n# Real\n", 2000)
+    assert [c.headings for c in chunks] == [(), ("Real",)]
+
+
+def test_line_numbers_count_newlines_only():
+    odd = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"  # splitlines() breaks on all of these
+    chunks = chunk_markdown("d.md", f"# T\n\nfirst{odd}line\r\n\n## U\n\nlast\n", 2000)
+    assert [(c.headings, c.start, c.end) for c in chunks] == [
+        (("T",), 1, 3),
+        (("T", "U"), 5, 7),
+    ]
+    assert chunks[0].text == f"# T\n\nfirst{odd}line"

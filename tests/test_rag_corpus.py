@@ -1,5 +1,7 @@
 """The frozen corpus: fetched as one commit by its SHA, then read offline from git objects only."""
 
+import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -15,6 +17,7 @@ def git(root: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         cwd=root,
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
         capture_output=True,
         check=True,
         text=True,
@@ -119,7 +122,7 @@ def test_the_reader_never_fetches_a_missing_blob(remote, corpus_dir, monkeypatch
 def test_the_reader_refuses_a_corpus_with_a_remote(remote, corpus_dir):
     dest = build_corpus(remote[0].as_uri())
     git(dest, "remote", "add", "origin", remote[0].as_uri())
-    with pytest.raises(SourceAborted) as caught:
+    with pytest.raises(SourceRefused) as caught:  # a rule judged complete data
         read_corpus()
     assert caught.value.reason is Reason.CORPUS_HAS_REMOTE
 
@@ -128,6 +131,15 @@ def test_a_missing_corpus_aborts(corpus_dir):
     with pytest.raises(SourceAborted) as caught:
         read_corpus()
     assert caught.value.reason is Reason.CORPUS_MISSING
+
+
+def test_a_commit_absent_from_the_corpus_has_its_own_reason(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    (corpus_dir / remote[1]).rename(corpus_dir / remote[2])  # a repository without that commit
+    monkeypatch.setattr(sources, "CORPUS_SHA", remote[2])
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_COMMIT_ABSENT
 
 
 def test_a_corpus_folder_without_its_own_repository_never_reads_the_parent(
@@ -158,3 +170,103 @@ def test_the_entry_point_prints_the_commit_and_a_count(remote, corpus_dir, monke
     assert capsys.readouterr().out == f"corpus {remote[1]} variant usage-md markdown files 2\n"
     assert entry.main(["corpus-build"]) == 1
     assert capsys.readouterr().err == "refused: corpus_exists\n"
+
+
+def test_a_stale_read_only_partial_build_is_cleaned_up(remote, corpus_dir):
+    stale = corpus_dir / f".{remote[1]}.partial" / ".git" / "objects" / "pack"
+    stale.mkdir(parents=True)
+    pack = stale / "pack-x.pack"
+    pack.write_bytes(b"x")
+    pack.chmod(stat.S_IREAD)  # git's object files are read-only; rmtree skips them on Windows
+    dest = build_corpus(remote[0].as_uri())
+    assert dest.is_dir()
+    assert not list(corpus_dir.glob(".*"))
+
+
+def test_a_leftover_that_cannot_be_removed_aborts_with_a_reason(remote, corpus_dir, monkeypatch):
+    (corpus_dir / f".{remote[1]}.partial").mkdir(parents=True)
+    monkeypatch.setattr(corpus_build.shutil, "rmtree", lambda *a, **k: None)
+    with pytest.raises(SourceAborted) as caught:
+        build_corpus(remote[0].as_uri())
+    assert caught.value.reason is Reason.CORPUS_CLEANUP_FAILED
+
+
+def test_an_empty_corpus_aborts_instead_of_returning_nothing(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    monkeypatch.setattr(sources, "CORPUS_PREFIX", "docs/nothing-here/")
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_EMPTY
+
+
+def test_the_entry_point_fails_when_the_corpus_is_empty(remote, corpus_dir, monkeypatch, capsys):
+    monkeypatch.setattr(corpus_build, "REMOTE", remote[0].as_uri())
+    monkeypatch.setattr(sources, "CORPUS_PREFIX", "docs/nothing-here/")
+    assert entry.main(["corpus-build"]) == 1
+    assert capsys.readouterr().err == "aborted: corpus_empty\n"
+
+
+def test_a_failing_later_git_call_is_an_abort_not_a_raw_error(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    real = sources.git_offline
+
+    def failing(git_dir, *args, **kwargs):
+        if args[0] == "ls-tree":
+            raise subprocess.CalledProcessError(128, "git")
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", failing)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_GIT_FAILED
+
+
+@pytest.mark.parametrize("command, output", [("ls-tree", b"no-tab-here\0"), ("cat-file", b"")])
+def test_a_malformed_listing_or_batch_is_an_abort(remote, corpus_dir, monkeypatch, command, output):
+    build_corpus(remote[0].as_uri())
+    real = sources.git_offline
+
+    def broken(git_dir, *args, **kwargs):
+        if args[0] == command and (command == "ls-tree" or "--batch" in args):
+            return output
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", broken)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MALFORMED
+
+
+def test_a_path_that_is_not_utf8_is_an_abort(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    real = sources.git_offline
+
+    def broken(git_dir, *args, **kwargs):
+        if args[0] == "ls-tree":
+            return b"100644 blob " + b"a" * 40 + b"\tdocs/usage/\xff.md\0"
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", broken)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MALFORMED
+
+
+def test_the_fetch_object_and_gate_mismatches_have_different_codes():
+    assert Reason.CORPUS_SHA_MISMATCH is not Reason.CORPUS_OBJECT_MISMATCH
+
+
+def test_inherited_git_variables_never_redirect_the_build(
+    remote, corpus_dir, monkeypatch, tmp_path
+):
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    git(decoy, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(decoy / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(decoy))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(decoy / ".git" / "index"))
+    dest = build_corpus(remote[0].as_uri())
+    assert sorted(read_corpus()) == ["docs/usage/a.md", "docs/usage/sub/b.md"]
+    assert (dest / ".git").is_dir()
+    assert git(decoy, "remote") == ""  # the decoy kept no remote and no sparse settings
+    assert not (decoy / ".git" / "FETCH_HEAD").exists()
