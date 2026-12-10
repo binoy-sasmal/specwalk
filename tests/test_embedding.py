@@ -155,3 +155,15 @@ def test_cli_runs_the_embedding_command_and_reports_a_refusal_by_its_code(monkey
     assert cli.main(["stage-a", "embedding"]) == 1
     assert called == ["HubDownloader"]
     assert capsys.readouterr().err.strip() == "refused: embedding_no_weights"
+
+
+def test_an_incomplete_download_missing_every_weight_aborts_rather_than_refusing(tmp_path):
+    """The Hub inventory is compared before weights are judged missing (#56, ADR 0039)."""
+    manifests = tmp_path / "manifests"
+    on_disk = {"config.json": b"{}"}  # the Hub serves FILES, weights included
+
+    with pytest.raises(Aborted) as info:
+        run(FakeDownloader(on_disk, commit=COMMIT, lfs=LFS, served=FILES), manifests)
+
+    assert info.value.reason == Reason.EMBEDDING_DIGEST_MISMATCH
+    assert_stopped(manifests, "aborted", "embedding_digest_mismatch")

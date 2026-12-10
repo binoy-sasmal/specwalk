@@ -238,10 +238,10 @@ _Avoid_: Run log, audit log
 The outcome of a run that finished its work.
 
 **Refused**:
-The outcome of a run that a rule stopped on purpose before it did the forbidden work, for example a window that reaches the cutoff. Recorded with a fixed reason code.
+The outcome of a run that a rule stopped on purpose before it did the forbidden work, for example a window that reaches the cutoff. Recorded with a fixed reason code, one of a fixed set of refusal reasons (ADR 0039).
 
 **Aborted**:
-The outcome of a run stopped by a failure: a transport error, a timeout, a failure a check detected (for example an incomplete commit history), an unexpected error or an interruption. Recorded with a fixed reason code; the console shows only that code and the name of the error record.
+The outcome of a run stopped by a failure: a transport error, a timeout, a failure a check detected (for example an incomplete commit history), an unexpected error or an interruption. Recorded with a fixed reason code, never one of the refusal reasons (ADR 0039); the console shows only that code and the name of the error record.
 _Avoid_: Failed (as an outcome name)
 
 **Error record**:

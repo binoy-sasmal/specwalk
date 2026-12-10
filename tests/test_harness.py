@@ -1,6 +1,7 @@
 """The test harness itself: no real services, ignored data folders, CLI entry point."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -92,3 +93,93 @@ def test_cli_help_exits_cleanly(capsys):
         main(["--help"])
     assert info.value.code == 0
     assert "specwalk" in capsys.readouterr().out
+
+
+# J01 (#56): every guarded operation, against a temporary stand-in root; the real repo folders
+# are never touched. Files are made before the root is guarded.
+@pytest.fixture
+def standin(tmp_path, monkeypatch):
+    root, outside = tmp_path / "standin", tmp_path / "outside"
+    (root / "dir").mkdir(parents=True)
+    (root / "tree" / "sub").mkdir(parents=True)
+    (root / "file").write_bytes(b"x")
+    outside.mkdir()
+    (outside / "file").write_bytes(b"x")
+    (outside / "dir").mkdir()
+    (outside / "tree" / "sub").mkdir(parents=True)
+    (outside / "src").mkdir()
+    (outside / "src" / "file").write_bytes(b"x")  # a real source for the outside control
+    monkeypatch.setattr(conftest, "GUARDED", [root])
+    yield root, outside
+    conftest.WRITES.clear()  # these tests expect the guard to record; the fixture's own check
+    # is exercised by test_a_swallowed_guard_error_still_fails_teardown
+
+
+OPERATIONS = {
+    "open-write": lambda r, o: (r / "file").open("ab").close(),
+    "mkdir": lambda r, o: os.mkdir(r / "new"),
+    "rename-into": lambda r, o: os.rename(o / "file", r / "moved"),
+    "rename-out-of": lambda r, o: os.rename(r / "file", o / "moved"),
+    "replace-into": lambda r, o: os.replace(o / "file", r / "moved"),  # the os.rename event
+    "remove": lambda r, o: os.remove(r / "file"),
+    "rmdir": lambda r, o: os.rmdir(r / "dir"),
+    "rmtree": lambda r, o: shutil.rmtree(r / "tree"),
+    "truncate": lambda r, o: os.truncate(r / "file", 0),
+    "link": lambda r, o: os.link(o / "file", r / "hard"),
+    "symlink": lambda r, o: os.symlink(o / "file", r / "soft"),  # audited before the OS call
+}
+
+
+@pytest.mark.parametrize("operation", sorted(OPERATIONS))
+def test_every_guarded_operation_under_a_guarded_root_fails_and_is_recorded(standin, operation):
+    root, outside = standin
+    with pytest.raises(AssertionError, match="repo's data/ or manifests/"):
+        OPERATIONS[operation](root, outside)
+    assert conftest.WRITES and all(Path(w).is_relative_to(root) for w in conftest.WRITES)
+    assert (root / "file").read_bytes() == b"x" and (root / "dir").is_dir()  # nothing changed
+
+
+@pytest.mark.parametrize("operation", sorted(OPERATIONS))
+def test_the_same_operation_outside_the_guarded_root_passes(standin, operation):
+    root, outside = standin
+    try:
+        OPERATIONS[operation](outside, outside / "src")
+    except OSError:  # symlinks need a privilege on Windows; the guard did not fire
+        if operation != "symlink":
+            raise
+    assert conftest.WRITES == []
+
+
+def test_a_swallowed_guard_error_still_fails_teardown(standin):
+    root, _ = standin
+    try:
+        os.mkdir(root / "new")
+    except AssertionError:
+        pass  # code under test swallowed the guard's error
+    with pytest.raises(AssertionError, match="repo's data/ or manifests/"):
+        conftest._assert_no_writes()
+
+
+# Agent deny rules (#56, ADR 0039). Shell rules match command text only: a convenience barrier,
+# not an OS boundary. This checks the configuration, not its enforcement.
+SETTINGS = REPO_ROOT / ".claude" / "settings.json"
+DENIED = [
+    "Read(./.env)",
+    "Read(./.env.*)",
+    "Read(./**/.env)",
+    "Read(./**/.env.*)",
+    "Read(./models/**)",
+    "Read(./data/raw/**)",
+    *(
+        f"{tool}({pattern})"
+        for tool in ("Bash", "PowerShell")
+        for pattern in ("*/.env*", "* .env*", "*\\.env*", "*models/*", "*models\\*")
+    ),
+]
+
+
+@pytest.mark.parametrize("rule", DENIED)
+def test_the_agent_settings_deny_environment_files_models_and_raw_data(rule):
+    import json
+
+    assert rule in json.loads(SETTINGS.read_text(encoding="utf-8"))["permissions"]["deny"]

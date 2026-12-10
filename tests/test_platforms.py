@@ -6,7 +6,7 @@ import json
 import pytest
 from test_stage_a import GOOD_HISTORY, HEAD, SHARED, clean, clock, entries
 
-from specwalk import cli
+from specwalk import cli, platforms
 from specwalk.attempts import Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.frozen_setup import _override_name
@@ -354,3 +354,38 @@ def test_cli_runs_the_platforms_command_and_reports_a_refusal_by_its_code(monkey
     assert cli.main(["stage-a", "platforms"]) == 1
     assert called == ["platforms"]
     assert capsys.readouterr().err.strip() == "refused: platform_unmapped"
+
+
+# Helper-only modules (utils) are listed but never a mapping target (ADR 0025, ADR 0039).
+def test_an_override_to_a_helper_only_module_is_refused():
+    with pytest.raises(Refused) as info:
+        alias_table(["Other"], PLATFORMS, {"Other": "utils"})
+    assert info.value.reason == Reason.PLATFORM_OVERRIDE_INVALID
+
+
+def test_an_option_naming_only_a_helper_module_is_not_derived_to_it(capsys):
+    with pytest.raises(Refused) as info:
+        alias_table(["Utils Host"], PLATFORMS, {})
+    assert info.value.reason == Reason.PLATFORM_UNMAPPED
+    assert capsys.readouterr().out == "unmapped platform option: 'Utils Host'\n"
+
+
+def test_an_option_naming_only_a_helper_module_can_be_set_to_platform_unknown():
+    assert alias_table(["Utils Host"], PLATFORMS, {"Utils Host": None}) == {"utils host": None}
+
+
+def test_an_override_to_a_real_module_still_passes():  # control
+    assert alias_table(["Other"], PLATFORMS, {"Other": "hubhost"}) == {"other": "hubhost"}
+
+
+def test_an_option_naming_a_platform_and_a_helper_stays_ambiguous(capsys):
+    with pytest.raises(Refused) as caught:
+        alias_table(["HubHost Utils"], PLATFORMS, {})
+    assert caught.value.reason is Reason.PLATFORM_UNMAPPED
+    assert capsys.readouterr().out == "unmapped platform option: 'HubHost Utils'\n"
+    overridden = alias_table(["HubHost Utils"], PLATFORMS, {"HubHost Utils": "hubhost"})
+    assert overridden == {"hubhost utils": "hubhost"}
+
+
+def test_the_helper_only_modules_are_utils():
+    assert platforms.HELPER_MODULES == frozenset({"utils"})

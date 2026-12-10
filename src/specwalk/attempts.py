@@ -201,11 +201,44 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
 }
 
 
-def _checked(reason: Reason, detail: Detail | None) -> tuple[Reason, Detail | None]:
+# The reasons a refusal may carry: the classification as raised today (ADR 0039); every
+# other reason is an abort's. Reclassifying one is an owner decision.
+REFUSALS = frozenset(
+    {
+        Reason.WINDOW_GUARD,
+        Reason.WORKTREE_DIRTY,
+        Reason.CORPUS_READINGS_DISAGREE,
+        Reason.CORPUS_NOT_PINNED,
+        Reason.CORPUS_COMMIT_NOT_FOUND,
+        Reason.CORPUS_DATE_TIE,
+        Reason.CATEGORY_NOT_UNIQUE,
+        Reason.LEGACY_NODE_ID,
+        Reason.ROSTER_NOT_FOUND,
+        Reason.ROSTER_UNPARSEABLE,
+        Reason.ROSTER_UNRESOLVED,
+        Reason.TIMESTAMP_MISSING,
+        Reason.TIMESTAMP_NOT_FIRST,
+        Reason.TIMESTAMP_HISTORY_MISMATCH,
+        Reason.SETUP_NOT_FROZEN,
+        Reason.PLATFORM_FORM_UNPARSEABLE,
+        Reason.PLATFORM_OVERRIDE_INVALID,
+        Reason.PLATFORM_UNMAPPED,
+        Reason.MODEL_DIR_NOT_EMPTY,
+        Reason.EMBEDDING_NO_WEIGHTS,
+        Reason.LISTING_RECONCILIATION,
+    }
+)
+
+
+def _checked(
+    reason: Reason, detail: Detail | None, *, refusal: bool
+) -> tuple[Reason, Detail | None]:
     # Membership checks with fixed messages: an Enum lookup error would echo the value.
     if reason not in list(Reason):
         raise ValueError("unknown reason")
     reason = Reason(reason)
+    if (reason in REFUSALS) != refusal:
+        raise ValueError("reason not allowed for this outcome")
     if detail is None:
         return reason, None
     if detail not in DETAILS.get(reason, frozenset()):
@@ -217,7 +250,7 @@ class Refused(Exception):
     """A deliberate refusal; the reason is a fixed code."""
 
     def __init__(self, reason: Reason, detail: Detail | None = None):
-        self.reason, self.detail = _checked(reason, detail)
+        self.reason, self.detail = _checked(reason, detail, refusal=True)
         super().__init__(self.reason.value)
 
 
@@ -225,7 +258,7 @@ class Aborted(Exception):
     """A failure a check detected (not a rule firing); the reason is a fixed code."""
 
     def __init__(self, reason: Reason, detail: Detail | None = None):
-        self.reason, self.detail = _checked(reason, detail)
+        self.reason, self.detail = _checked(reason, detail, refusal=False)
         super().__init__(self.reason.value)
 
 
@@ -287,8 +320,7 @@ def attempt(
     outcome, reason, detail = "aborted", Reason.UNEXPECTED_ERROR, None
     try:
         yield run
-        if not _counts_allowed(run.counts, allowed):
-            raise ValueError("attempt log counts must be the command's keys, with integer values")
+        _require_counts(run.counts, allowed)
         outcome, reason = "completed", None
     except Refused as refusal:
         outcome, reason, detail = "refused", refusal.reason, refusal.detail
@@ -318,6 +350,17 @@ def attempt(
 
 
 _REFUSALS_WITH_COUNTS = frozenset({Reason.LISTING_RECONCILIATION})
+
+
+def require_counts(command: Command, counts: object) -> None:
+    """Fails unless `counts` are the command's permitted keys with integer values. A command
+    calls it before writing any file, so a bad count leaves nothing behind (#85, ADR 0039)."""
+    _require_counts(counts, COMMANDS[command])
+
+
+def _require_counts(counts: object, allowed: Allowed) -> None:
+    if not _counts_allowed(counts, allowed):
+        raise ValueError("attempt log counts must be the command's keys, with integer values")
 
 
 def _counts_allowed(counts: object, allowed: Allowed) -> bool:
