@@ -138,6 +138,14 @@ def test_the_merge_never_deletes_the_branch():
         ".claude/agents/track-a.md",
         ".github/workflows/ci.yml",
         "DOCS/Plan.md",
+        "scripts/merge_pr.py",
+        "tests/test_merge_pr.py",
+        ".gitignore",
+        "data/.gitignore",
+        "docs/orchestration/PLAYBOOK.md",
+        "docs/orchestration/codex-audits.md",
+        "docs/audit/codex-audit-2026-12-11.md",
+        "Docs/Audit/x.md",
     ],
 )
 def test_a_change_under_a_protected_path_is_refused(path, capsys):
@@ -148,15 +156,39 @@ def test_a_change_under_a_protected_path_is_refused(path, capsys):
     assert capsys.readouterr().out == f"refused: protected_path: {path}\n"
 
 
-def test_a_rename_out_of_a_protected_path_is_refused():
-    files = [{"filename": "src/x.json", "previous_filename": "manifests/x.json"}]
+@pytest.mark.parametrize(
+    "old",
+    [
+        "manifests/x.json",
+        "scripts/merge_pr.py",
+        "tests/test_merge_pr.py",
+        ".gitignore",
+        "docs/orchestration/PLAYBOOK.md",
+        "docs/audit/codex-audit-2026-12-09.md",
+    ],
+)
+def test_a_rename_out_of_a_protected_path_is_refused(old, capsys):
+    files = [{"filename": "src/x.txt", "previous_filename": old}]
     fake = FakeGh(view=pr(changedFiles=1), files=files)
     assert run(fake) == 1
+    assert capsys.readouterr().out == f"refused: protected_path: {old}\n"
     assert fake.merged == []
 
 
 @pytest.mark.parametrize(
-    "path", ["manifests-old/x.json", "docs/plan.md.txt", "docs/planning.md", "src/claude_md.py"]
+    "path",
+    [
+        "manifests-old/x.json",
+        "docs/plan.md.txt",
+        "docs/planning.md",
+        "src/claude_md.py",
+        "scripts/merge_pr.py.bak",
+        "scripts/other.py",
+        "tests/test_merge_pr_extra.py",
+        "src/gitignore.py",
+        "docs/orchestration-notes.md",
+        "docs/audits/x.md",
+    ],
 )
 def test_lookalike_paths_are_not_protected(path):
     fake = FakeGh(view=pr(changedFiles=1), files=[{"filename": path, "previous_filename": None}])
@@ -330,3 +362,8 @@ def test_raw_gh_pr_merge_is_denied_and_only_the_script_is_allowed(shell):
     permissions = SETTINGS["permissions"]
     assert f"{shell}(gh pr merge:*)" in permissions["deny"]
     assert f"{shell}(uv run python scripts/merge_pr.py:*)" in permissions["allow"]
+    assert f"{shell}(gh api*merge*)" in permissions["deny"]
+
+
+def test_reading_anything_under_data_is_denied():
+    assert "Read(./data/**)" in SETTINGS["permissions"]["deny"]

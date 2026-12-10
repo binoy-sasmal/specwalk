@@ -19,10 +19,16 @@ from collections.abc import Callable
 
 REPO = "binoy-sasmal/specwalk"
 BASE = "main"
-PROTECTED_FILES = ("docs/pre-registration.md", "docs/plan.md")
-PROTECTED_DIRS = ("manifests/", ".claude/", ".github/")
-# Any CLAUDE.md, at any depth: each one instructs agents.
-PROTECTED_NAMES = ("claude.md",)
+# This script and its tests are protected too, so no merge can loosen the gates it enforces.
+PROTECTED_FILES = (
+    "docs/pre-registration.md",
+    "docs/plan.md",
+    "scripts/merge_pr.py",
+    "tests/test_merge_pr.py",
+)
+PROTECTED_DIRS = ("manifests/", ".claude/", ".github/", "docs/orchestration/", "docs/audit/")
+# At any depth: every CLAUDE.md instructs agents, and a nested .gitignore can re-include data/raw/.
+PROTECTED_NAMES = ("claude.md", ".gitignore")
 # The orchestrator posts the read-only reviewer's verdict as the first line of a PR comment,
 # from the owner's account. The repo is public: a verdict from any other account is ignored.
 VERDICT_AUTHOR = REPO.split("/")[0]
