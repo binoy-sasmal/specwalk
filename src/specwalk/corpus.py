@@ -153,23 +153,39 @@ def check_corpus_commit(gh: GitHub) -> str:
     return first_parent
 
 
-_OBJECT_QUERY = """
-query($owner: String!, $name: String!, $expression: String!) {
-  repository(owner: $owner, name: $name) {
-    object(expression: $expression) {
+# The repository is fixed in the document, and _read_object fixes the commit (ADR 0038).
+_OBJECT_QUERY = f"""
+query($expression: String!) {{
+  repository(owner: "{OWNER}", name: "{NAME}") {{
+    object(expression: $expression) {{
       __typename
-      ... on Blob { text isTruncated }
-      ... on Tree { entries { name type } }
-    }
-  }
-}
+      ... on Blob {{ text isTruncated }}
+      ... on Tree {{ entries {{ name type }} }}
+    }}
+  }}
+}}
 """
+
+
+class UnpinnedExpression(Exception):
+    """An object expression not at the pinned commit (ADR 0038). Deliberately no ValueError,
+    which read_at_pinned raises for a missing file, so no handler can catch it."""
+
+    def __init__(self) -> None:
+        super().__init__("expression is not at the pinned commit")
 
 
 def read_at_pinned(gh: GitHub, path: str) -> str | dict[str, str]:
     """A text file's content, or a directory's entry names and types, at the pinned commit only."""
-    variables = {"owner": OWNER, "name": NAME, "expression": f"{PINNED_SHA}:{path}"}
-    obj = gh.graphql(_OBJECT_QUERY, variables)["data"]["repository"]["object"]
+    return _read_object(gh, f"{PINNED_SHA}:{path}")
+
+
+def _read_object(gh: GitHub, expression: str) -> str | dict[str, str]:
+    """The only sender of _OBJECT_QUERY: `<rev>:<path>` splits at the first colon, so the full
+    pinned SHA and a colon fix the revision; `^`, `~` and short SHAs are refused."""
+    if type(expression) is not str or not expression.startswith(f"{PINNED_SHA}:"):
+        raise UnpinnedExpression
+    obj = gh.graphql(_OBJECT_QUERY, {"expression": expression})["data"]["repository"]["object"]
     if obj is not None and obj["__typename"] == "Tree":
         return {entry["name"]: entry["type"] for entry in obj["entries"]}
     if obj is None or obj["__typename"] != "Blob" or obj["isTruncated"] or obj["text"] is None:

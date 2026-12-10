@@ -208,7 +208,7 @@ def test_fetch_comments_pages_through_issue_1():
     pages = [[note("IC_0"), note("IC_1")], [note("IC_2")]]
 
     def respond(request):
-        assert request.variables["owner"] == "binoy-sasmal"
+        assert request.variables.keys() == {"after"}  # the issue is fixed in the document
         index = int(request.variables["after"] or 0)
         info = {"hasNextPage": index + 1 < len(pages), "endCursor": str(index + 1)}
         comments = {"totalCount": 3, "pageInfo": info, "nodes": pages[index]}

@@ -19,19 +19,20 @@ STAGE_A_COMMIT = "a0198ed1919666e8b23adf21aefa257bc351a166"
 BOT = "github-actions"  # the Actions bot's login as GraphQL reports it
 HEADER = "**Protocol timestamp**"
 
-_COMMENTS_QUERY = """
-query($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
+# This repository's issue #1 is fixed in the document (ADR 0038).
+_COMMENTS_QUERY = f"""
+query($after: String) {{
+  repository(owner: "{REPO_OWNER}", name: "{REPO_NAME}") {{
+    issue(number: {ISSUE}) {{
       id
-      comments(first: 100, after: $after) {
+      comments(first: 100, after: $after) {{
         totalCount
-        pageInfo { hasNextPage endCursor }
-        nodes { id author { login } createdAt body }
-      }
-    }
-  }
-}
+        pageInfo {{ hasNextPage endCursor }}
+        nodes {{ id author {{ login }} createdAt body }}
+      }}
+    }}
+  }}
+}}
 """
 # Each field: its line's label, then the pattern the rest of that one line must match.
 _FIELDS = {
@@ -67,7 +68,7 @@ def fetch_comments(gh: GitHub) -> list[dict[str, Any]]:
     comments: list[dict[str, Any]] = []
     issue_ids: set[str] = set()
     cursors: set[str] = set()
-    variables = {"owner": REPO_OWNER, "name": REPO_NAME, "number": ISSUE, "after": None}
+    variables: dict[str, Any] = {"after": None}
     total, pages = None, 0
     while True:
         pages += 1
