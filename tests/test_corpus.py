@@ -1,11 +1,17 @@
+import json
+import re
 from datetime import datetime
+from pathlib import Path
 
 import pytest
+from conftest import assert_no_sentinel
 
-from specwalk.attempts import Aborted, Detail, Reason, Refused
+from specwalk import corpus
+from specwalk.attempts import Aborted, Detail, Reason, Refused, reason_for
 from specwalk.corpus import (
     PINNED_SHA,
     Commit,
+    UnpinnedExpression,
     check_complete,
     date_reading,
     fetch_history,
@@ -274,16 +280,8 @@ def test_read_at_pinned_returns_file_text_and_directory_listing():
     assert read_at_pinned(gh, "docs/usage/about-us.md") == "# About us\n"
     assert read_at_pinned(gh, "lib/modules/platform") == {"github": "tree", "index.ts": "blob"}
     assert [r.variables for r in gh.requests] == [
-        {
-            "owner": "renovatebot",
-            "name": "renovate",
-            "expression": f"{PINNED_SHA}:docs/usage/about-us.md",
-        },
-        {
-            "owner": "renovatebot",
-            "name": "renovate",
-            "expression": f"{PINNED_SHA}:lib/modules/platform",
-        },
+        {"expression": f"{PINNED_SHA}:docs/usage/about-us.md"},  # the repository is fixed
+        {"expression": f"{PINNED_SHA}:lib/modules/platform"},  # in the document (ADR 0038)
     ]
 
 
@@ -291,3 +289,85 @@ def test_read_at_pinned_returns_file_text_and_directory_listing():
 def test_read_at_pinned_rejects_missing_binary_or_truncated(path):
     with pytest.raises(ValueError):
         read_at_pinned(tree_fake(), path)
+
+
+# The object reader refuses any expression not at the pinned commit, before sending (ADR 0038).
+SENTINEL = "SENTINEL-expression-83"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        f"{'0' * 40}:x",
+        "HEAD:x",
+        "x",
+        ":x",
+        PINNED_SHA,
+        f"{PINNED_SHA[:7]}:x",
+        f"{PINNED_SHA}^:x",
+        f"{PINNED_SHA}~1:x",
+        f"{PINNED_SHA.upper()}:x",
+        None,
+        [f"{PINNED_SHA}:x"],
+    ],
+    ids=[
+        "another-sha",
+        "head",
+        "no-sha",
+        "empty-revision",
+        "no-colon",
+        "abbreviated",
+        "parent",
+        "ancestor",
+        "uppercase",
+        "none",
+        "list",
+    ],
+)
+def test_an_expression_not_at_the_pinned_commit_is_refused_before_sending(expression):
+    gh = tree_fake()
+    with pytest.raises(UnpinnedExpression):
+        corpus._read_object(gh, expression)
+    assert gh.requests == []
+
+
+def test_the_refusal_carries_a_fixed_message_and_no_expression():
+    with pytest.raises(UnpinnedExpression) as info:
+        corpus._read_object(tree_fake(), f"HEAD:{SENTINEL}")
+    assert str(info.value) == "expression is not at the pinned commit"
+    assert_no_sentinel(SENTINEL, exc=info.value)
+
+
+def test_the_refusal_is_an_unexpected_error_no_file_handler_catches():
+    error = UnpinnedExpression()
+    assert not isinstance(error, ValueError)  # read_at_pinned's missing-file error is one
+    assert reason_for(error) == Reason.UNEXPECTED_ERROR
+
+
+def test_an_expression_at_the_pinned_commit_is_sent():
+    gh = tree_fake()
+    assert corpus._read_object(gh, f"{PINNED_SHA}:docs/usage/about-us.md") == "# About us\n"
+    assert len(gh.requests) == 1
+
+
+# The pinned SHA itself: a full commit ID, and the one every frozen manifest records.
+MANIFESTS = Path(__file__).parents[1] / "manifests"  # the committed files, read only
+
+
+def test_the_pinned_sha_is_a_full_lowercase_commit_id():
+    assert re.fullmatch("[0-9a-f]{40}", PINNED_SHA)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "identities.json",  # stage A's record, which collection checks (the source of truth)
+        "bots.json",
+        "embedding.json",
+        "platforms.json",
+        "metadata-development.json",
+    ],
+)
+def test_the_pinned_sha_is_the_one_the_frozen_manifests_record(name):
+    manifest = json.loads((MANIFESTS / name).read_text(encoding="utf-8"))
+    assert manifest["corpus_sha"] == PINNED_SHA

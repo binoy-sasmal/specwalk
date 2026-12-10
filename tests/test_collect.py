@@ -671,12 +671,7 @@ def test_phase_1_sends_only_metadata_queries_besides_the_gate(tmp_path):
     run_phase1(tmp_path, gh)
     gate, *rest = gh.requests
     assert gate.target == protocol_timestamps._COMMENTS_QUERY
-    assert gate.variables == {
-        "owner": "binoy-sasmal",
-        "name": "specwalk",
-        "number": 1,
-        "after": None,
-    }
+    assert gate.variables == {"after": None}  # issue #1 of this repo is fixed in the document
     metadata = {
         listing._LISTING_QUERY,
         listing._PROBE_QUERY,

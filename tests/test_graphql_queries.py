@@ -170,8 +170,8 @@ SETUP = frozenset(
 EXEMPT = {
     # File text at the pinned commit.
     "corpus._OBJECT_QUERY": """
-query ($owner: String!, $name: String!, $expression: String!) {
-  repository(owner: $owner, name: $name) {
+query ($expression: String!) {
+  repository(owner: "renovatebot", name: "renovate") {
     object(expression: $expression) {
       __typename
       ... on Blob {
@@ -189,9 +189,9 @@ query ($owner: String!, $name: String!, $expression: String!) {
 }""".removeprefix("\n"),
     # This repository's issue #1 comment bodies; the gate runs it in setup and collection.
     "protocol_timestamps._COMMENTS_QUERY": """
-query ($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
+query ($after: String) {
+  repository(owner: "binoy-sasmal", name: "specwalk") {
+    issue(number: 1) {
       id
       comments(first: 100, after: $after) {
         totalCount
@@ -492,8 +492,24 @@ OBJECT = QUERIES["corpus._OBJECT_QUERY"]
             "corpus._OBJECT_QUERY",
             _replaced(OBJECT, "text isTruncated", "text isTruncated byteSize"),
         ),
+        # Another target (ADR 0038): the repository and issue are part of the pinned text.
+        ("corpus._OBJECT_QUERY", _replaced(OBJECT, '"renovatebot"', '"someone"')),
+        ("corpus._OBJECT_QUERY", _replaced(OBJECT, '"renovate"', '"other"')),
+        ("protocol_timestamps._COMMENTS_QUERY", _replaced(COMMENTS, '"binoy-sasmal"', '"someone"')),
+        ("protocol_timestamps._COMMENTS_QUERY", _replaced(COMMENTS, '"specwalk"', '"other"')),
+        ("protocol_timestamps._COMMENTS_QUERY", _replaced(COMMENTS, "number: 1)", "number: 2)")),
     ],
-    ids=["added-field", "alias", "argument", "added-blob-field"],
+    ids=[
+        "added-field",
+        "alias",
+        "argument",
+        "added-blob-field",
+        "object-owner",
+        "object-name",
+        "comments-owner",
+        "comments-name",
+        "comments-issue",
+    ],
 )
 def test_a_changed_exempt_document_fails_its_pin(schema, name, changed):
     assert validate(schema, parse(changed)) == []
@@ -581,3 +597,80 @@ def test_a_deprecated_field_is_caught(schema):
     query = _history_with("pushedDate")  # Commit.pushedDate is deprecated in the pinned schema
     assert validate(schema, parse(query)) == []
     assert _deprecated(schema, query) == [("Commit", "pushedDate")]
+
+
+def _variables(query: str) -> set[str]:
+    return {
+        v.variable.name.value
+        for d in parse(query).definitions
+        if isinstance(d, OperationDefinitionNode)
+        for v in d.variable_definitions or ()
+    }
+
+
+# The exempt documents take no target as a variable: their repository and issue are fixed in
+# the pinned text (ADR 0038).
+EXEMPT_VARIABLES = {
+    "corpus._OBJECT_QUERY": {"expression"},
+    "protocol_timestamps._COMMENTS_QUERY": {"after"},
+}
+
+
+@pytest.mark.parametrize("name", sorted(EXEMPT))
+def test_an_exempt_document_takes_no_target_variable(name):
+    assert _variables(QUERIES[name]) == EXEMPT_VARIABLES[name]
+
+
+@pytest.mark.parametrize(
+    ("name", "changed"),
+    [
+        (
+            "protocol_timestamps._COMMENTS_QUERY",
+            _replaced(COMMENTS, '"binoy-sasmal"', "$owner").replace(
+                "query($after: String)", "query($after: String, $owner: String!)"
+            ),
+        ),
+        (
+            "corpus._OBJECT_QUERY",
+            _replaced(OBJECT, '"renovatebot"', "$owner").replace(
+                "query($expression: String!)", "query($expression: String!, $owner: String!)"
+            ),
+        ),
+    ],
+    ids=["comments-owner", "object-owner"],
+)
+def test_an_exempt_document_with_a_target_variable_is_caught(schema, name, changed):
+    assert validate(schema, parse(changed)) == []
+    assert _variables(changed) != EXEMPT_VARIABLES[name]
+
+
+def _loading_functions(source: str, name: str) -> set[str]:
+    """The functions that load `name`, with "<module>" for a load at module level."""
+    found: set[str] = set()
+
+    def walk(node: ast.AST, where: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                walk(child, getattr(child, "name", "<lambda>"))
+                continue
+            if isinstance(child, ast.Name) and child.id == name and isinstance(child.ctx, ast.Load):
+                found.add(where)
+            walk(child, where)
+
+    walk(ast.parse(source), "<module>")
+    return found
+
+
+def test_only_the_guarded_reader_sends_the_object_query():
+    """`_read_object` refuses an expression not at the pinned commit (ADR 0038)."""
+    source = (SRC / "corpus.py").read_text(encoding="utf-8")
+    assert _loading_functions(source, "_OBJECT_QUERY") == {"_read_object"}
+
+
+def test_a_second_function_loading_the_object_query_is_caught():
+    source = (
+        '_OBJECT_QUERY = "query { a }"\n'
+        "def _read_object(gh, e):\n    return gh.graphql(_OBJECT_QUERY, {})\n"
+        "def other(gh):\n    return gh.graphql(_OBJECT_QUERY, {})\n"
+    )
+    assert _loading_functions(source, "_OBJECT_QUERY") == {"_read_object", "other"}
