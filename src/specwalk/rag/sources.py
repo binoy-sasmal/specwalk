@@ -2,14 +2,16 @@
 frozen corpus only. Every agent and RAG loader reads through this module; anything else is
 refused before a file is opened."""
 
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 from enum import StrEnum
 from pathlib import Path
 
-from specwalk.corpus import PINNED_SHA
+from specwalk.corpus import COMMIT_ID, PINNED_SHA
 from specwalk.paths import REPO_ROOT
 
 # Module attributes, read at call time so tests can point them into a temporary folder.
@@ -34,6 +36,7 @@ class Source(StrEnum):
 class Reason(StrEnum):
     FORBIDDEN = "source_forbidden"  # data/, sealed/, holdout/, a key or an encrypted file
     UNKNOWN = "source_unknown"  # outside both allowed roots
+    SOURCE_UNREADABLE = "source_unreadable"  # a file that exists but can't be checked
     HARD_LINKED = "source_hard_linked"  # a file with a second name, maybe one under data/
     CORPUS_VIA_GIT_ONLY = "corpus_read_via_git_only"  # corpus text comes from read_corpus alone
     NOT_SYNTHETIC = "record_not_synthetic"  # a record without the marker or a syn- ID
@@ -41,17 +44,18 @@ class Reason(StrEnum):
     NOT_UTF8 = "source_not_utf8"  # a synthetic file; a corpus blob is CORPUS_NOT_UTF8
     NOT_A_COMMIT_ID = "corpus_not_a_commit_id"
     CORPUS_EXISTS = "corpus_exists"
-    CORPUS_FETCH_FAILED = "corpus_fetch_failed"
+    CORPUS_BUILD_GIT_FAILED = "corpus_build_git_failed"  # a git step of the build failed
     CORPUS_SHA_MISMATCH = "corpus_sha_mismatch"  # the fetch returned another commit
     CORPUS_OBJECT_MISMATCH = "corpus_object_mismatch"  # the object store returned another blob
     CORPUS_CLEANUP_FAILED = "corpus_cleanup_failed"  # a leftover partial build can't be removed
     CORPUS_MISSING = "corpus_missing"  # no repository folder
     CORPUS_COMMIT_ABSENT = "corpus_commit_absent"  # a repository without the pinned commit
+    CORPUS_UNSUPPORTED_ENTRY = "corpus_unsupported_entry"  # a markdown path that is not a file
     CORPUS_EMPTY = "corpus_empty"  # no markdown blob under the prefix
     CORPUS_GIT_FAILED = "corpus_git_failed"  # a git call on an existing corpus failed
     CORPUS_MALFORMED = "corpus_malformed"  # git output of an unexpected shape
     CORPUS_HAS_REMOTE = "corpus_has_remote"  # a remote could serve a lazy fetch
-    CORPUS_BLOB_MISSING = "corpus_blob_missing"
+    CORPUS_BLOB_MISSING = "corpus_blob_missing"  # git answered "missing"
     CORPUS_NOT_UTF8 = "corpus_not_utf8"
 
 
@@ -82,21 +86,28 @@ def _real(path: Path) -> Path:
 def _admit(path: str | os.PathLike) -> tuple[Source, Path]:
     """The source and the resolved path to read; checked lexically first, then resolved."""
     lexical = Path(os.path.abspath(path))
-    real = _real(lexical)
     forbidden = (DATA_DIR, *FORBIDDEN_DIRS)
-    for candidate, roots in ((lexical, forbidden), (real, tuple(map(_real, forbidden)))):
+
+    def check(candidate: Path, roots: tuple[Path, ...]) -> None:
         if candidate.suffix.lower() in FORBIDDEN_SUFFIXES or _inside(candidate, roots):
             raise SourceRefused(Reason.FORBIDDEN)
+
+    check(lexical, forbidden)  # before any resolving: a path naming data/ is never touched
+    real = _real(lexical)
+    check(real, tuple(map(_real, forbidden)))
     for source, root in (
         (Source.SYNTHETIC, SYNTHETIC_DIR),
         (Source.FROZEN_CORPUS, CORPUS_DIR / CORPUS_SHA),
     ):
         if _inside(lexical, (root,)) and _inside(real, (_real(root),)):
             try:
-                linked = real.is_file() and os.stat(real).st_nlink > 1
+                info = os.stat(real)
+            except FileNotFoundError:
+                info = None  # nothing to link; a read fails on its own
             except OSError:
-                linked = False
-            if linked:  # realpath doesn't resolve hard links; a second name may sit under data/
+                raise SourceAborted(Reason.SOURCE_UNREADABLE) from None
+            # realpath doesn't resolve hard links; a second name may sit under data/
+            if info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                 raise SourceRefused(Reason.HARD_LINKED)
             return source, real
     raise SourceRefused(Reason.UNKNOWN)
@@ -144,7 +155,8 @@ def read_records(path: str | os.PathLike) -> list[dict]:
 
 def git_env() -> dict[str, str]:
     """The environment without inherited GIT_* variables (GIT_DIR, GIT_WORK_TREE and the like)."""
-    return {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    kept = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    return {**kept, "GIT_NO_REPLACE_OBJECTS": "1"}  # a replace ref would rebind the pinned ID
 
 
 def git_offline(git_dir: Path, *args: str, stdin: bytes | None = None) -> bytes:
@@ -152,7 +164,7 @@ def git_offline(git_dir: Path, *args: str, stdin: bytes | None = None) -> bytes:
 
     Git before 2.45 ignores GIT_NO_LAZY_FETCH, so `read_corpus` also refuses any remote.
     """
-    env = {**git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+    env = {**git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}  # no lazy fetch
     result = subprocess.run(
         ["git", f"--git-dir={git_dir}", *args],
         input=stdin,
@@ -169,6 +181,8 @@ def read_corpus() -> dict[str, str]:
     The commit ID binds every blob, so nothing later than the pinned commit can enter, and an
     edit to the working tree is never read.
     """
+    if not re.fullmatch(COMMIT_ID, CORPUS_SHA):
+        raise SourceRefused(Reason.NOT_A_COMMIT_ID)
     _, root = _admit(CORPUS_DIR / CORPUS_SHA)
     git_dir = root / ".git"
     if not git_dir.is_dir():
@@ -180,14 +194,14 @@ def read_corpus() -> dict[str, str]:
         except (subprocess.CalledProcessError, OSError):
             raise SourceAborted(Reason.CORPUS_GIT_FAILED) from None
 
+    if git("remote").strip():  # first: a lookup of a missing object could lazy-fetch
+        raise SourceRefused(Reason.CORPUS_HAS_REMOTE)
     try:
         git_offline(git_dir, "cat-file", "-e", f"{CORPUS_SHA}^{{commit}}")
     except subprocess.CalledProcessError:
         raise SourceAborted(Reason.CORPUS_COMMIT_ABSENT) from None
     except OSError:
         raise SourceAborted(Reason.CORPUS_GIT_FAILED) from None
-    if git("remote").strip():
-        raise SourceRefused(Reason.CORPUS_HAS_REMOTE)
     listing = git("ls-tree", "-r", "-z", "--full-tree", CORPUS_SHA)
     wanted = []  # (path, blob id)
     try:
@@ -195,8 +209,10 @@ def read_corpus() -> dict[str, str]:
             if not entry:
                 continue
             meta, path = entry.decode("utf-8").split("\t", 1)
-            kind, oid = meta.split()[1:]
+            mode, kind, oid = meta.split()
             if kind == "blob" and path.startswith(CORPUS_PREFIX) and path.endswith(".md"):
+                if mode not in ("100644", "100755"):  # a symlink would be read as markdown
+                    raise SourceAborted(Reason.CORPUS_UNSUPPORTED_ENTRY)
                 wanted.append((path, oid))
     except ValueError:  # includes UnicodeDecodeError; the message may quote a path
         raise SourceAborted(Reason.CORPUS_MALFORMED) from None
@@ -208,13 +224,17 @@ def read_corpus() -> dict[str, str]:
         for path, oid in wanted:
             end = batch.index(b"\n", at)
             header = batch[at:end].split()
-            if header[1:2] != [b"blob"]:  # "<oid> missing": a blob the build never fetched
+            if header[1:] == [b"missing"]:  # a blob the build never fetched
                 raise SourceAborted(Reason.CORPUS_BLOB_MISSING)
-            if header[0] != oid.encode():
-                raise SourceAborted(Reason.CORPUS_OBJECT_MISMATCH)
+            if len(header) != 3 or header[1] != b"blob":
+                raise SourceAborted(Reason.CORPUS_MALFORMED)
             size = int(header[2])
+            content = batch[end + 1 : end + 1 + size]
+            digest = hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()  # noqa: S324
+            if len(content) != size or header[0] != oid.encode() or digest != oid:
+                raise SourceAborted(Reason.CORPUS_OBJECT_MISMATCH)  # the ID binds the bytes
             try:
-                files[path] = batch[end + 1 : end + 1 + size].decode("utf-8")
+                files[path] = content.decode("utf-8")
             except UnicodeDecodeError:
                 raise SourceAborted(Reason.CORPUS_NOT_UTF8) from None
             at = end + 1 + size + 1

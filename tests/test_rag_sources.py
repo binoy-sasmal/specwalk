@@ -226,7 +226,18 @@ def test_the_same_file_inside_the_roots_is_admitted(roots):
 
 # --- every RAG module reads files only through the gate ---
 
-_READS = {"read_text", "read_bytes", "open"}
+# Any call that opens, lists or loads: by exact name, or a read*, load* or copy* prefix.
+_READS = {
+    "open", "listdir", "scandir", "walk", "iterdir", "glob", "rglob", "connect", "system", "popen",
+}  # fmt: skip
+_READ_PREFIXES = ("read", "load", "copy")
+_GATE_API = {"read_corpus", "read_records", "loads"}  # the gate itself, and json.loads
+
+
+def _reads(name: str) -> bool:
+    return name in _READS or (name.startswith(_READ_PREFIXES) and name not in _GATE_API)
+
+
 _GATED = {"sources.py"}  # the only RAG modules allowed to open files or run subprocesses
 _SUBPROCESS = {"sources.py", "corpus_build.py"}
 
@@ -240,9 +251,8 @@ def gate_violations(package: Path) -> list[str]:
         for node in ast.walk(tree):
             if name not in _GATED and isinstance(node, ast.Call):
                 func = node.func
-                if (isinstance(func, ast.Name) and func.id == "open") or (
-                    isinstance(func, ast.Attribute) and func.attr in _READS
-                ):
+                called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+                if _reads(called):
                     problems.append(f"{name}:{node.lineno} reads a file")
             if name not in _SUBPROCESS and isinstance(node, ast.Import | ast.ImportFrom):
                 names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
@@ -267,3 +277,40 @@ def test_the_architecture_check_reaches_subpackages(tmp_path):
     (tmp_path / "index").mkdir()
     (tmp_path / "index" / "sources.py").write_text("open('y')\n", encoding="utf-8")
     assert gate_violations(tmp_path) == ["index/sources.py:1 reads a file"]
+
+
+def test_the_architecture_check_catches_listings_and_library_loaders(tmp_path):
+    (tmp_path / "loader.py").write_text(
+        "import os, json\n"
+        "os.listdir('d')\nPath('d').rglob('*')\npd.read_json('x')\nnp.load('y')\n"
+        "sqlite3.connect('z')\nshutil.copyfile('a', 'b')\nos.popen('c')\n",
+        encoding="utf-8",
+    )
+    assert len(gate_violations(tmp_path)) == 7
+    (tmp_path / "loader.py").write_text("import json\njson.loads('{}')\n", encoding="utf-8")
+    assert gate_violations(tmp_path) == []  # negative control
+
+
+def test_a_forbidden_path_is_refused_before_it_is_resolved(roots, monkeypatch):
+    def resolving(path):
+        raise AssertionError("the gate resolved a forbidden path")
+
+    monkeypatch.setattr(os.path, "realpath", resolving)
+    assert refused(admit, roots / "data" / "raw" / "x.jsonl") is Reason.FORBIDDEN
+    assert refused(admit, roots / "sealed" / "x") is Reason.FORBIDDEN
+    assert refused(admit, roots / "synthetic" / "k.key") is Reason.FORBIDDEN
+
+
+def test_a_file_that_cannot_be_checked_for_links_aborts(roots, monkeypatch):
+    path = write_jsonl(roots / "synthetic" / "q.jsonl", RECORD)
+    real_stat = os.stat
+
+    def stat(p, *args, **kwargs):
+        if str(p) == str(path):
+            raise PermissionError
+        return real_stat(p, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    with pytest.raises(SourceAborted) as caught:
+        admit(path)
+    assert caught.value.reason is Reason.SOURCE_UNREADABLE

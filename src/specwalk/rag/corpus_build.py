@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 from specwalk.corpus import COMMIT_ID
@@ -65,7 +66,11 @@ def build_corpus(remote: str | None = None) -> Path:
         _git(work, "remote", "remove", "origin")  # no promisor: a missing blob can't be fetched
         work.rename(dest)
     except subprocess.CalledProcessError:
-        raise SourceAborted(Reason.CORPUS_FETCH_FAILED) from None  # stderr may hold the URL
+        raise SourceAborted(Reason.CORPUS_BUILD_GIT_FAILED) from None  # stderr may hold the URL
     finally:
-        _remove(work)
+        try:
+            _remove(work)
+        except SourceAborted:
+            if sys.exc_info()[0] is None:  # never hide the reason that is already in flight
+                raise
     return dest

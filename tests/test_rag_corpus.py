@@ -1,5 +1,6 @@
 """The frozen corpus: fetched as one commit by its SHA, then read offline from git objects only."""
 
+import hashlib
 import os
 import stat
 import subprocess
@@ -42,6 +43,7 @@ def remote(tmp_path):
     git(root, "config", "core.autocrlf", "false")
     git(root, "config", "uploadpack.allowFilter", "true")
     git(root, "config", "uploadpack.allowAnySHA1InWant", "true")
+    earlier = commit(root, {"docs/usage/a.md": "# Older\n"}, "earlier")
     pinned = commit(
         root,
         {
@@ -54,7 +56,7 @@ def remote(tmp_path):
         "pinned",
     )
     later = commit(root, {"docs/usage/later.md": "# Written after the cutoff\n"}, "later")
-    return root, pinned, later
+    return root, pinned, later, earlier
 
 
 @pytest.fixture
@@ -66,7 +68,7 @@ def corpus_dir(tmp_path, monkeypatch, remote):
 
 
 def test_build_fetches_only_the_pinned_commit(remote, corpus_dir):
-    upstream, pinned, later = remote
+    upstream, pinned, later, earlier = remote
     dest = build_corpus(upstream.as_uri())
 
     assert dest == corpus_dir / pinned
@@ -75,6 +77,10 @@ def test_build_fetches_only_the_pinned_commit(remote, corpus_dir):
         "docs/usage/sub/b.md": "# Beta\n",
     }
     assert git(dest, "rev-list", "--all").split() == [pinned]  # no history
+    assert (
+        subprocess.run(["git", "cat-file", "-e", earlier], cwd=dest, capture_output=True).returncode
+        != 0
+    )  # the parent commit never arrived
     assert git(dest, "remote") == ""  # no promisor left to fetch from later
     for missing in (later, git(upstream, "rev-parse", f"{pinned}:lib/readme.md")):
         result = subprocess.run(["git", "cat-file", "-e", missing], cwd=dest, capture_output=True)
@@ -93,7 +99,7 @@ def test_a_commit_absent_upstream_aborts_and_leaves_nothing(remote, corpus_dir, 
     monkeypatch.setattr(sources, "CORPUS_SHA", "0" * 40)
     with pytest.raises(SourceAborted) as caught:
         build_corpus(remote[0].as_uri())
-    assert caught.value.reason is Reason.CORPUS_FETCH_FAILED
+    assert caught.value.reason is Reason.CORPUS_BUILD_GIT_FAILED
     assert not corpus_dir.exists() or not any(corpus_dir.iterdir())
 
 
@@ -161,7 +167,7 @@ def test_the_reader_reads_git_objects_not_the_working_tree(remote, corpus_dir):
 def test_tests_can_never_reach_the_real_remote(corpus_dir):
     with pytest.raises(SourceAborted) as caught:
         build_corpus()
-    assert caught.value.reason is Reason.CORPUS_FETCH_FAILED
+    assert caught.value.reason is Reason.CORPUS_BUILD_GIT_FAILED
 
 
 def test_the_entry_point_prints_the_commit_and_a_count(remote, corpus_dir, monkeypatch, capsys):
@@ -252,10 +258,6 @@ def test_a_path_that_is_not_utf8_is_an_abort(remote, corpus_dir, monkeypatch):
     assert caught.value.reason is Reason.CORPUS_MALFORMED
 
 
-def test_the_fetch_object_and_gate_mismatches_have_different_codes():
-    assert Reason.CORPUS_SHA_MISMATCH is not Reason.CORPUS_OBJECT_MISMATCH
-
-
 def test_inherited_git_variables_never_redirect_the_build(
     remote, corpus_dir, monkeypatch, tmp_path
 ):
@@ -270,3 +272,133 @@ def test_inherited_git_variables_never_redirect_the_build(
     assert (dest / ".git").is_dir()
     assert git(decoy, "remote") == ""  # the decoy kept no remote and no sparse settings
     assert not (decoy / ".git" / "FETCH_HEAD").exists()
+
+
+def blob_oid(content: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()  # noqa: S324
+
+
+def fake_tree(monkeypatch, entries, *, trailing: bytes = b""):
+    """Serve a made-up listing and batch. Each entry: (path, mode, oid content, served content)."""
+    real = sources.git_offline
+    listing = b"".join(
+        f"{mode} blob {blob_oid(oid_of)}\t{path}\0".encode() for path, mode, oid_of, _ in entries
+    )
+    batch = b"".join(
+        f"{blob_oid(oid_of)} blob {len(served)}\n".encode() + served + b"\n"
+        for _, _, oid_of, served in entries
+    )
+
+    def fake(git_dir, *args, **kwargs):
+        if args[0] == "ls-tree":
+            return listing
+        if args[0] == "cat-file" and "--batch" in args:
+            return batch + trailing
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", fake)
+
+
+GOOD = b"# Fine\n"
+PATH = "docs/usage/x.md"
+
+
+def test_a_faked_good_batch_is_read(remote, corpus_dir, monkeypatch):  # negative control
+    build_corpus(remote[0].as_uri())
+    fake_tree(monkeypatch, [(PATH, "100644", GOOD, GOOD)])
+    assert read_corpus() == {PATH: GOOD.decode()}
+
+
+def test_a_blob_that_does_not_hash_to_its_id_is_an_object_mismatch(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    fake_tree(monkeypatch, [(PATH, "100644", GOOD, b"# Fine?\n")])  # same header oid, other bytes
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_OBJECT_MISMATCH
+
+
+def test_a_non_utf8_blob_aborts_with_its_own_code(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    bad = b"\xff\xfe\n"
+    fake_tree(monkeypatch, [(PATH, "100644", bad, bad)])
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_NOT_UTF8
+
+
+def test_trailing_bytes_after_the_last_blob_are_malformed(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    fake_tree(monkeypatch, [(PATH, "100644", GOOD, GOOD)], trailing=b"extra")
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MALFORMED
+
+
+def test_a_symlink_entry_is_not_read_as_markdown(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    fake_tree(monkeypatch, [(PATH, "120000", b"../../x", b"../../x")])
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_UNSUPPORTED_ENTRY
+
+
+def test_a_reply_that_is_not_a_blob_is_malformed_not_missing(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    real = sources.git_offline
+
+    def fake(git_dir, *args, **kwargs):
+        out = real(git_dir, *args, **kwargs)
+        if args[0] == "cat-file" and "--batch" in args:
+            return out.replace(b" blob ", b" tree ", 1)
+        return out
+
+    monkeypatch.setattr(sources, "git_offline", fake)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MALFORMED
+
+
+def test_a_sha_mismatch_after_fetch_aborts_and_leaves_no_partial(remote, corpus_dir, monkeypatch):
+    real = corpus_build._git
+
+    def fake(work, *args):
+        return "f" * 40 if args == ("rev-parse", "FETCH_HEAD") else real(work, *args)
+
+    monkeypatch.setattr(corpus_build, "_git", fake)
+    with pytest.raises(SourceAborted) as caught:
+        build_corpus(remote[0].as_uri())
+    assert caught.value.reason is Reason.CORPUS_SHA_MISMATCH
+    assert not list(corpus_dir.glob(".*"))
+    assert not (corpus_dir / remote[1]).exists()
+
+
+def test_a_cleanup_failure_does_not_hide_the_original_reason(remote, corpus_dir, monkeypatch):
+    monkeypatch.setattr(corpus_build.shutil, "rmtree", lambda *a, **k: None)  # cleanup can't work
+    with pytest.raises(SourceAborted) as caught:
+        build_corpus("blocked://nowhere")  # the fetch fails
+    assert caught.value.reason is Reason.CORPUS_BUILD_GIT_FAILED
+
+
+def test_the_remote_is_checked_before_any_object_lookup(remote, corpus_dir, monkeypatch):
+    dest = build_corpus(remote[0].as_uri())
+    git(dest, "remote", "add", "origin", remote[0].as_uri())
+    dest.rename(corpus_dir / remote[2])
+    monkeypatch.setattr(sources, "CORPUS_SHA", remote[2])  # a commit this corpus lacks
+    with pytest.raises(SourceRefused) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_HAS_REMOTE
+
+
+def test_replace_refs_never_change_what_is_read(remote, corpus_dir):
+    dest = build_corpus(remote[0].as_uri())
+    a = git(dest, "rev-parse", f"{remote[1]}:docs/usage/a.md")
+    b = git(dest, "rev-parse", f"{remote[1]}:docs/usage/sub/b.md")
+    git(dest, "replace", a, b)
+    assert read_corpus()["docs/usage/a.md"] == "# Alpha\n\nInvented text.\n"
+
+
+def test_read_corpus_takes_a_commit_id_only(remote, corpus_dir, monkeypatch):
+    monkeypatch.setattr(sources, "CORPUS_SHA", "main")
+    with pytest.raises(SourceRefused) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.NOT_A_COMMIT_ID
