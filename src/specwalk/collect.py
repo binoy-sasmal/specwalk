@@ -23,7 +23,7 @@ from specwalk.attempts import (
 from specwalk.clock import Clock, iso_z, utc_now
 from specwalk.corpus import CUTOFF, PINNED_SHA
 from specwalk.frozen_setup import Phase, require_frozen
-from specwalk.github import GitHub
+from specwalk.github import GitHub, _unique_pairs
 from specwalk.listing import check_against_search, list_discussions, same_instant
 from specwalk.manifests import shared_fields, write_atomic
 from specwalk.paging import next_cursor
@@ -328,8 +328,27 @@ def _pinned(value: object, prefix: str) -> bool:
     return isinstance(value, str) and value.startswith(prefix) and len(value) > len(prefix)
 
 
+def _dump(value: object) -> str:
+    return json.dumps(value, indent=2, sort_keys=True) + "\n"
+
+
 def _write_json(path: Path, value: object) -> None:
-    write_atomic(path, json.dumps(value, indent=2, sort_keys=True) + "\n")
+    write_atomic(path, _dump(value))
+
+
+def _pinned_identities(verified: dict[str, bytes]) -> dict:
+    """The frozen identities.json, from the bytes the gate verified (not a re-read): its corpus
+    SHA must be the pinned one and its repository and category IDs next-format, so a bad ID can't
+    pass as an empty run. A duplicate key aborts: a later one would hide an earlier."""
+    identities = json.loads(verified["identities.json"], object_pairs_hook=_unique_pairs)
+    if identities.get("corpus_sha") != PINNED_SHA:  # frozen at stage A; no history re-fetch
+        raise Aborted(Reason.IDENTITIES_CORPUS_MISMATCH)
+    if not (
+        _pinned(identities.get("repository_node_id"), "R_")
+        and _pinned(identities.get("category_node_id"), "DIC_")
+    ):
+        raise Aborted(Reason.IDENTITIES_IDS_INVALID)
+    return identities
 
 
 def collect_metadata(
@@ -349,14 +368,7 @@ def collect_metadata(
         gate, verified = require_frozen(
             Phase.METADATA, fetch_comments(gh), manifests_dir
         )  # before any listing
-        identities = json.loads(verified["identities.json"])  # the attested bytes, not a re-read
-        if identities.get("corpus_sha") != PINNED_SHA:  # frozen at stage A; no history re-fetch
-            raise Aborted(Reason.IDENTITIES_CORPUS_MISMATCH)
-        if not (
-            _pinned(identities.get("repository_node_id"), "R_")
-            and _pinned(identities.get("category_node_id"), "DIC_")
-        ):  # checked before any listing, so a bad ID can't pass as an empty run
-            raise Aborted(Reason.IDENTITIES_IDS_INVALID)
+        identities = _pinned_identities(verified)  # before any listing
         span = WINDOWS[WINDOW]
         category_id = identities["category_node_id"]
         run.counts = {}  # a crossing records `crossed` here before it aborts (ADR 0034)

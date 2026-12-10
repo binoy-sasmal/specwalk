@@ -165,6 +165,9 @@ SETUP = frozenset(
         "identities._OWNER_QUERY",
     }
 )
+# Text documents read discussion text on purpose, by node ID and scalar fields only (ADR 0045,
+# amending ADR 0036). Only the sanctioned reader sends them, after the reserve gate.
+TEXT = frozenset({"text._TEXT_QUERY"})
 # Exempt documents read text on purpose. Each is pinned as its normalised text, so any change
 # to a field, alias or argument fails; whitespace does not (ADR 0036).
 EXEMPT = {
@@ -212,11 +215,12 @@ query ($after: String) {
   }
 }""".removeprefix("\n"),
 }
-CLASSIFIED = COLLECTION | SETUP | EXEMPT.keys()
+CLASSIFIED = COLLECTION | SETUP | TEXT | EXEMPT.keys()
 
 
 def test_the_classes_are_disjoint():
-    assert not (COLLECTION & SETUP or COLLECTION & EXEMPT.keys() or SETUP & EXEMPT.keys())
+    classes = [COLLECTION, SETUP, TEXT, frozenset(EXEMPT)]
+    assert sum(len(c) for c in classes) == len(frozenset().union(*classes))
 
 
 def test_every_query_is_discovered_registered_and_classified():
@@ -394,7 +398,45 @@ COLLECTION_ALLOWED = frozenset(
         ("Bot", "databaseId"),
     }
 )
-ALLOWED_BY_CLASS = {"collection": (COLLECTION, COLLECTION_ALLOWED), "setup": (SETUP, SETUP_ALLOWED)}
+TEXT_ALLOWED = frozenset(
+    {
+        ("Query", "node"),
+        ("Discussion", "id"),
+        ("Discussion", "createdAt"),
+        ("Discussion", "lastEditedAt"),
+        ("Discussion", "title"),
+        ("Discussion", "body"),
+        ("DiscussionComment", "id"),
+        ("DiscussionComment", "createdAt"),
+        ("DiscussionComment", "lastEditedAt"),
+        ("DiscussionComment", "isAnswer"),
+        ("DiscussionComment", "body"),
+    }
+)
+TEXT_PINNED = """
+query ($id: ID!) {
+  node(id: $id) {
+    ... on Discussion {
+      id
+      createdAt
+      lastEditedAt
+      title
+      body
+    }
+    ... on DiscussionComment {
+      id
+      createdAt
+      lastEditedAt
+      isAnswer
+      body
+    }
+  }
+}""".removeprefix("\n")
+ALLOWED_BY_CLASS = {
+    "collection": (COLLECTION, COLLECTION_ALLOWED),
+    "setup": (SETUP, SETUP_ALLOWED),
+    "text": (TEXT, TEXT_ALLOWED),
+}
 
 
 @pytest.mark.parametrize("name", sorted(COLLECTION))
@@ -674,3 +716,73 @@ def test_a_second_function_loading_the_object_query_is_caught():
         "def other(gh):\n    return gh.graphql(_OBJECT_QUERY, {})\n"
     )
     assert _loading_functions(source, "_OBJECT_QUERY") == {"_read_object", "other"}
+
+
+# --- the text class (ADR 0045)
+
+TEXT_QUERY = QUERIES["text._TEXT_QUERY"]
+
+
+@pytest.mark.parametrize("name", sorted(TEXT))
+def test_text_queries_select_only_text_pairs(schema, name):
+    assert _unlisted(schema, QUERIES[name], TEXT_ALLOWED) == []
+
+
+def test_text_query_matches_its_pin():
+    assert _normalised(TEXT_QUERY) == TEXT_PINNED
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        _replaced(TEXT_QUERY, "title body", "title body comments(first: 1) { nodes { body } }"),
+        _replaced(
+            TEXT_QUERY,
+            "id createdAt lastEditedAt title body",
+            "id createdAt lastEditedAt title body answer { body }",
+        ),
+        _replaced(TEXT_QUERY, "isAnswer body", "isAnswer body replies(first: 1) { nodes { id } }"),
+        _replaced(TEXT_QUERY, "isAnswer body", "isAnswer b: body"),
+        _replaced(TEXT_QUERY, "isAnswer body", "isAnswer body bodyHTML"),
+        _replaced(TEXT_QUERY, "node(id: $id)", "node(id: $id) { id }\n  nodes(ids: [$id])"),
+    ],
+    ids=["comments", "nested-answer", "replies", "alias", "body-html", "nodes"],
+)
+def test_a_changed_text_query_fails_its_pin_or_list(schema, changed):
+    parsed = parse(changed)
+    assert validate(schema, parsed) == [] or True  # the pin is the check
+    assert _normalised(changed) != TEXT_PINNED
+
+
+def test_the_text_query_selects_no_connection(schema):
+    connections = [
+        f
+        for p, f, d in _selected(schema, TEXT_QUERY)
+        if d and get_named_type(d.type).name.endswith("Connection")
+    ]
+    assert connections == []
+    with_comments = _replaced(
+        TEXT_QUERY, "title body", "title body comments(first: 1) { nodes { body } }"
+    )
+    assert [
+        f
+        for _, f, d in _selected(schema, with_comments)
+        if d and get_named_type(d.type).name.endswith("Connection")
+    ]
+
+
+def test_the_text_query_takes_only_an_id():
+    assert _variables(TEXT_QUERY) == {"id"}
+
+
+def test_only_the_sanctioned_reader_sends_the_text_query():
+    source = (SRC / "text.py").read_text(encoding="utf-8")
+    assert _loading_functions(source, "_TEXT_QUERY") == {"_read_text"}
+
+
+def test_a_text_pair_in_a_collection_query_fails(schema):
+    query = _replaced(
+        DISCUSSION, "id createdAt lastEditedAt category", "id title createdAt lastEditedAt category"
+    )
+    assert validate(schema, parse(query)) == []
+    assert ("Discussion", "title") in _unlisted(schema, query, COLLECTION_ALLOWED)

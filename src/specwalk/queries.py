@@ -2,7 +2,7 @@
 
 from types import MappingProxyType
 
-from specwalk import collect, corpus, identities, listing, protocol_timestamps, search
+from specwalk import collect, corpus, identities, listing, protocol_timestamps, search, text
 
 REGISTRY = MappingProxyType(
     {
@@ -18,6 +18,7 @@ REGISTRY = MappingProxyType(
         "listing._PROBE_QUERY": listing._PROBE_QUERY,
         "protocol_timestamps._COMMENTS_QUERY": protocol_timestamps._COMMENTS_QUERY,
         "search._SEARCH_QUERY": search._SEARCH_QUERY,
+        "text._TEXT_QUERY": text._TEXT_QUERY,
     }
 )
 DOCUMENTS = frozenset(REGISTRY.values())

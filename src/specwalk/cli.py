@@ -13,6 +13,7 @@ from specwalk.github import GhTransport, TransportError
 from specwalk.hub import HubDownloader
 from specwalk.platforms import setup_platforms
 from specwalk.stage_a import setup
+from specwalk.text import collect_text
 
 
 def _error_lines(error: BaseException) -> list[str]:
@@ -69,13 +70,15 @@ def main(argv: list[str] | None = None) -> int:
     collect = commands.add_parser("collect", help="date-safe collection")
     phases = collect.add_subparsers(dest="action", required=True)
     phases.add_parser("metadata", help="phase 1: development metadata and the bot list")
+    phases.add_parser("text", help="phase 2: development text, after phase 1 is merged")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 0
     try:
-        # shortcut: ignores args.action, since metadata is its only action; dispatch on it in #13
         if args.command == "collect":
+            if args.action == "text":
+                return collect_text(GhTransport())
             return collect_metadata(GhTransport())
         if args.action == "platforms":
             return setup_platforms(GhTransport(warning_ids=True))
