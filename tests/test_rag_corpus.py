@@ -1,0 +1,160 @@
+"""The frozen corpus: fetched as one commit by its SHA, then read offline from git objects only."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from specwalk.rag import __main__ as entry
+from specwalk.rag import corpus_build, sources
+from specwalk.rag.corpus_build import build_corpus
+from specwalk.rag.sources import Reason, SourceAborted, SourceRefused, read_corpus
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=root,
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout.strip()
+
+
+def commit(root: Path, files: dict[str, str], message: str) -> str:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(text.encode("utf-8"))
+    git(root, "add", ".")
+    git(root, "commit", "-q", "-m", message)
+    return git(root, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def remote(tmp_path):
+    """A synthetic upstream: the pinned commit, then a later commit that must never arrive."""
+    root = tmp_path / "upstream"
+    root.mkdir()
+    git(root, "init", "-q")
+    git(root, "config", "core.autocrlf", "false")
+    git(root, "config", "uploadpack.allowFilter", "true")
+    git(root, "config", "uploadpack.allowAnySHA1InWant", "true")
+    pinned = commit(
+        root,
+        {
+            "docs/usage/a.md": "# Alpha\n\nInvented text.\n",
+            "docs/usage/sub/b.md": "# Beta\n",
+            "docs/usage/notes.txt": "not markdown\n",
+            "docs/other/c.md": "# Outside the usage docs\n",
+            "lib/readme.md": "# A module readme\n",
+        },
+        "pinned",
+    )
+    later = commit(root, {"docs/usage/later.md": "# Written after the cutoff\n"}, "later")
+    return root, pinned, later
+
+
+@pytest.fixture
+def corpus_dir(tmp_path, monkeypatch, remote):
+    folder = tmp_path / "corpus"
+    monkeypatch.setattr(sources, "CORPUS_DIR", folder)
+    monkeypatch.setattr(sources, "CORPUS_SHA", remote[1])
+    return folder
+
+
+def test_build_fetches_only_the_pinned_commit(remote, corpus_dir):
+    upstream, pinned, later = remote
+    dest = build_corpus(upstream.as_uri())
+
+    assert dest == corpus_dir / pinned
+    assert read_corpus() == {
+        "docs/usage/a.md": "# Alpha\n\nInvented text.\n",
+        "docs/usage/sub/b.md": "# Beta\n",
+    }
+    assert git(dest, "rev-list", "--all").split() == [pinned]  # no history
+    assert git(dest, "remote") == ""  # no promisor left to fetch from later
+    for missing in (later, git(upstream, "rev-parse", f"{pinned}:lib/readme.md")):
+        result = subprocess.run(["git", "cat-file", "-e", missing], cwd=dest, capture_output=True)
+        assert result.returncode != 0
+    assert not list(corpus_dir.glob(".*"))  # no partial folder left behind
+
+
+def test_an_existing_corpus_is_refused(remote, corpus_dir):
+    (corpus_dir / remote[1]).mkdir(parents=True)
+    with pytest.raises(SourceRefused) as caught:
+        build_corpus(remote[0].as_uri())
+    assert caught.value.reason is Reason.CORPUS_EXISTS
+
+
+def test_a_commit_absent_upstream_aborts_and_leaves_nothing(remote, corpus_dir, monkeypatch):
+    monkeypatch.setattr(sources, "CORPUS_SHA", "0" * 40)
+    with pytest.raises(SourceAborted) as caught:
+        build_corpus(remote[0].as_uri())
+    assert caught.value.reason is Reason.CORPUS_FETCH_FAILED
+    assert not corpus_dir.exists() or not any(corpus_dir.iterdir())
+
+
+@pytest.mark.parametrize("sha", ["main", "6f9411c", "A" * 40])
+def test_only_a_full_commit_id_is_fetched(remote, corpus_dir, monkeypatch, sha):
+    monkeypatch.setattr(sources, "CORPUS_SHA", sha)
+    with pytest.raises(SourceRefused) as caught:
+        build_corpus(remote[0].as_uri())
+    assert caught.value.reason is Reason.NOT_A_COMMIT_ID
+
+
+def test_the_build_targets_the_pinned_renovate_commit():
+    assert corpus_build.RENOVATE == "https://github.com/renovatebot/renovate.git"
+    assert sources.CORPUS_SHA == "6f9411c7d48238544861baca9b6b484d73899b39"
+    assert sources.CORPUS_PREFIX == "docs/usage/"
+
+
+def test_the_reader_never_fetches_a_missing_blob(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    monkeypatch.setattr(sources, "CORPUS_PREFIX", "")  # now lib/readme.md is wanted, never fetched
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_BLOB_MISSING
+
+
+def test_the_reader_refuses_a_corpus_with_a_remote(remote, corpus_dir):
+    dest = build_corpus(remote[0].as_uri())
+    git(dest, "remote", "add", "origin", remote[0].as_uri())
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_HAS_REMOTE
+
+
+def test_a_missing_corpus_aborts(corpus_dir):
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MISSING
+
+
+def test_a_corpus_folder_without_its_own_repository_never_reads_the_parent(
+    remote, corpus_dir, tmp_path
+):
+    git(tmp_path, "init", "-q")  # a parent repository the reader must not fall back to
+    (corpus_dir / remote[1]).mkdir(parents=True)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MISSING
+
+
+def test_the_reader_reads_git_objects_not_the_working_tree(remote, corpus_dir):
+    dest = build_corpus(remote[0].as_uri())
+    (dest / "docs" / "usage" / "a.md").write_text("# Edited after the build\n", encoding="utf-8")
+    assert read_corpus()["docs/usage/a.md"] == "# Alpha\n\nInvented text.\n"
+
+
+def test_tests_can_never_reach_the_real_remote(corpus_dir):
+    with pytest.raises(SourceAborted) as caught:
+        build_corpus()
+    assert caught.value.reason is Reason.CORPUS_FETCH_FAILED
+
+
+def test_the_entry_point_prints_the_commit_and_a_count(remote, corpus_dir, monkeypatch, capsys):
+    monkeypatch.setattr(corpus_build, "REMOTE", remote[0].as_uri())
+    assert entry.main(["corpus-build"]) == 0
+    assert capsys.readouterr().out == f"corpus {remote[1]} variant usage-md markdown files 2\n"
+    assert entry.main(["corpus-build"]) == 1
+    assert capsys.readouterr().err == "refused: corpus_exists\n"
