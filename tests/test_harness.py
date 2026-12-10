@@ -80,7 +80,7 @@ def test_a_test_that_writes_under_the_repo_data_folders_fails(folder):
     # The parent doesn't exist, so without the guard this raises FileNotFoundError, writing nothing.
     probe = REPO_ROOT / folder / "__guard_probe__" / "x"
     try:
-        with pytest.raises(AssertionError, match="repo's data/ or manifests/"):
+        with pytest.raises(AssertionError, match="repo's data/, manifests/ or runs/"):
             probe.open("xb")
         # Recorded too, so the autouse fixture fails a test even if the code swallowed the raise.
         assert conftest.WRITES == [str(probe)]
@@ -133,7 +133,7 @@ OPERATIONS = {
 @pytest.mark.parametrize("operation", sorted(OPERATIONS))
 def test_every_guarded_operation_under_a_guarded_root_fails_and_is_recorded(standin, operation):
     root, outside = standin
-    with pytest.raises(AssertionError, match="repo's data/ or manifests/"):
+    with pytest.raises(AssertionError, match="repo's data/, manifests/ or runs/"):
         OPERATIONS[operation](root, outside)
     assert conftest.WRITES and all(Path(w).is_relative_to(root) for w in conftest.WRITES)
     assert (root / "file").read_bytes() == b"x" and (root / "dir").is_dir()  # nothing changed
@@ -156,7 +156,7 @@ def test_a_swallowed_guard_error_still_fails_teardown(standin):
         os.mkdir(root / "new")
     except AssertionError:
         pass  # code under test swallowed the guard's error
-    with pytest.raises(AssertionError, match="repo's data/ or manifests/"):
+    with pytest.raises(AssertionError, match="repo's data/, manifests/ or runs/"):
         conftest._assert_no_writes()
 
 
