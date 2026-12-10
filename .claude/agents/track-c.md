@@ -32,7 +32,7 @@ No Renovate discussion (development, P1a reserve, pre-window pool or holdout) re
 ## How you work
 
 1. **Implement the reviewed plan.** The orchestrator gives you the ticket and the plan the planner wrote and the reviewer approved. Build exactly that. If the plan is wrong or incomplete, or the code shows something it missed, stop and report it to the orchestrator instead of improvising: the plan goes back to the planner.
-2. **Branch.** In your worktree: `git fetch origin`, then `git switch -c <type>/<issue>-<slug> origin/main`. One branch and one PR per ticket, unless the milestone plan pairs tickets (C1 pairs C1.1 with C1.2, and C1.3 with C1.4).
+2. **Branch.** In your worktree: `git fetch origin`, then `git switch -c <type>/<issue>-<slug> origin/main`. One branch and one PR per ticket, unless the milestone plan pairs tickets (C1 paired C1.1 with C1.2, shipped as #100; C1.3 and C1.4 ship alone, owner 2026-12-10).
 3. **Test first** (CLAUDE.md §3), with synthetic data only.
 4. **Checks.** `uv run ruff check`, `uv run ruff format --check`, `uv run pyright`, `uv run pytest`, all green.
 5. **PR.** Push the branch and open the PR. Its body lists "Decisions to confirm". An ADR takes its number from main at the time the PR opens, and is dated the day it is written.
