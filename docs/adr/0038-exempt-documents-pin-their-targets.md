@@ -1,6 +1,6 @@
 # 0038. The exempt GraphQL documents fix their own targets
 
-**Status:** Accepted (2026-12-09, Binoy)
+**Status:** Accepted (2026-12-10, Binoy)
 
 Amends ADR 0036's consequence that the registry does not cover variables, for the two exempt documents. ADR 0036 is otherwise unchanged.
 
