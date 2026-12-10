@@ -169,7 +169,7 @@ query($expression: String!) {{
 
 class UnpinnedExpression(Exception):
     """An object expression not at the pinned commit (ADR 0038). Deliberately no ValueError,
-    which read_at_pinned raises for a missing file, so no handler can catch it."""
+    which read_at_pinned raises for a missing file, so no missing-file handler can catch it."""
 
     def __init__(self) -> None:
         super().__init__("expression is not at the pinned commit")

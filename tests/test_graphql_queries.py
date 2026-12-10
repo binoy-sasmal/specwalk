@@ -621,10 +621,27 @@ def test_an_exempt_document_takes_no_target_variable(name):
     assert _variables(QUERIES[name]) == EXEMPT_VARIABLES[name]
 
 
-def test_an_exempt_document_with_a_target_variable_is_caught():
-    query = "query($owner: String!) { repositoryOwner(login: $owner) { login } }"
-    assert _variables(query) == {"owner"}
-    assert _variables(query) not in EXEMPT_VARIABLES.values()
+@pytest.mark.parametrize(
+    ("name", "changed"),
+    [
+        (
+            "protocol_timestamps._COMMENTS_QUERY",
+            _replaced(COMMENTS, '"binoy-sasmal"', "$owner").replace(
+                "query($after: String)", "query($after: String, $owner: String!)"
+            ),
+        ),
+        (
+            "corpus._OBJECT_QUERY",
+            _replaced(OBJECT, '"renovatebot"', "$owner").replace(
+                "query($expression: String!)", "query($expression: String!, $owner: String!)"
+            ),
+        ),
+    ],
+    ids=["comments-owner", "object-owner"],
+)
+def test_an_exempt_document_with_a_target_variable_is_caught(schema, name, changed):
+    assert validate(schema, parse(changed)) == []
+    assert _variables(changed) != EXEMPT_VARIABLES[name]
 
 
 def _loading_functions(source: str, name: str) -> set[str]:

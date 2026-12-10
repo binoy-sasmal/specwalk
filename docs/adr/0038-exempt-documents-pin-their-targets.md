@@ -25,7 +25,7 @@ Binoy decided on 2026-12-09 (#83).
 - **Pins.** The two pinned normalized texts are regenerated. A change to the owner, name or issue number now fails its pin.
 - **Tests:**
   - the pins, with five target-change controls;
-  - each exempt document's variable set is exactly `{expression}` or `{after}`, with a control for a document that takes `$owner`;
+  - each exempt document's variable set is exactly `{expression}` or `{after}`, with controls in which either document takes `$owner` again;
   - a static test that only `_read_object` loads `_OBJECT_QUERY` in `corpus.py`, with a control for a second function;
   - the expression guard: 11 refused cases with 0 requests, a fixed-message sentinel check, and an accepted case;
   - `PINNED_SHA` is 40 lowercase hex characters and equals the `corpus_sha` of `manifests/identities.json` (stage A's record, the source of truth). It also equals that of `bots.json`, `embedding.json`, `platforms.json` and `metadata-development.json`, all read only.
@@ -33,6 +33,7 @@ Binoy decided on 2026-12-09 (#83).
 ## Consequences
 
 - Changing either document's target changes its pinned text, so the change is visible in review and needs the test edited deliberately.
-- `_OBJECT_QUERY` can read only the corpus repository, at the pinned commit. `_COMMENTS_QUERY` can read only this repository's issue #1.
+- `_COMMENTS_QUERY` can read only this repository's issue #1. `_OBJECT_QUERY` can read only the corpus repository, and through `_read_object` only at the pinned commit.
+- **What the static test covers.** It checks that only `_read_object` loads `_OBJECT_QUERY` by name. ADR 0036's reference test separately flags any `"…_QUERY"` string in `src/`, so a `globals()` or `getattr` lookup is caught. A function in `corpus.py` that rebuilt the same text from `OWNER` and `NAME` would pass the registry without the guard, and no test catches that. Review has to.
 - Window bounds and search strings in the other documents remain the collector's responsibility (ADR 0036).
 - A future need to read another repository or issue needs a new document, a registry entry, a pin and an ADR.
