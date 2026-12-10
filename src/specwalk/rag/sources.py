@@ -230,8 +230,10 @@ def read_corpus() -> dict[str, str]:
                 raise SourceAborted(Reason.CORPUS_MALFORMED)
             size = int(header[2])
             content = batch[end + 1 : end + 1 + size]
+            if len(content) != size or batch[end + 1 + size : end + 2 + size] != b"\n":
+                raise SourceAborted(Reason.CORPUS_MALFORMED)  # truncated or misframed output
             digest = hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()  # noqa: S324
-            if len(content) != size or header[0] != oid.encode() or digest != oid:
+            if header[0] != oid.encode() or digest != oid:
                 raise SourceAborted(Reason.CORPUS_OBJECT_MISMATCH)  # the ID binds the bytes
             try:
                 files[path] = content.decode("utf-8")

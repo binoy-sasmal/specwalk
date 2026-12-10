@@ -6,7 +6,7 @@ import sys
 
 from specwalk.rag import sources
 from specwalk.rag.corpus_build import build_corpus
-from specwalk.rag.sources import SourceAborted, SourceRefused, read_corpus
+from specwalk.rag.sources import SourceAborted, SourceRefused
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -15,7 +15,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.parse_args(argv)
     try:
         build_corpus()
-        count = len(read_corpus())
+        count = len(sources.read_corpus())
     except SourceRefused as refusal:
         print(f"refused: {refusal.reason.value}", file=sys.stderr)
         return 1

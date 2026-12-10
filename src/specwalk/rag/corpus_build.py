@@ -4,12 +4,12 @@ The owner runs this: it contacts renovatebot/renovate. A shallow fetch of the pi
 never receives a later commit, so no post-cutoff commit message reaches the workspace.
 """
 
+import contextlib
 import os
 import re
 import shutil
 import stat
 import subprocess
-import sys
 from pathlib import Path
 
 from specwalk.corpus import COMMIT_ID
@@ -68,9 +68,8 @@ def build_corpus(remote: str | None = None) -> Path:
     except subprocess.CalledProcessError:
         raise SourceAborted(Reason.CORPUS_BUILD_GIT_FAILED) from None  # stderr may hold the URL
     finally:
-        try:
+        # on success `work` was renamed away; on failure the reason in flight wins, and the
+        # next build removes the leftover first
+        with contextlib.suppress(SourceAborted):
             _remove(work)
-        except SourceAborted:
-            if sys.exc_info()[0] is None:  # never hide the reason that is already in flight
-                raise
     return dest

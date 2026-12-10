@@ -231,11 +231,18 @@ _READS = {
     "open", "listdir", "scandir", "walk", "iterdir", "glob", "rglob", "connect", "system", "popen",
 }  # fmt: skip
 _READ_PREFIXES = ("read", "load", "copy")
-_GATE_API = {"read_corpus", "read_records", "loads"}  # the gate itself, and json.loads
+_GATE_API = {"read_text", "read_records", "read_corpus"}  # allowed only as `sources.<name>(...)`
 
 
-def _reads(name: str) -> bool:
-    return name in _READS or (name.startswith(_READ_PREFIXES) and name not in _GATE_API)
+def _reads(func: ast.expr) -> bool:
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+    if name in _GATE_API:
+        return not (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "sources"
+        )
+    return name in _READS or (name.startswith(_READ_PREFIXES) and name != "loads")  # json.loads
 
 
 _GATED = {"sources.py"}  # the only RAG modules allowed to open files or run subprocesses
@@ -250,9 +257,7 @@ def gate_violations(package: Path) -> list[str]:
         tree = ast.parse(module.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if name not in _GATED and isinstance(node, ast.Call):
-                func = node.func
-                called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-                if _reads(called):
+                if _reads(node.func):
                     problems.append(f"{name}:{node.lineno} reads a file")
             if name not in _SUBPROCESS and isinstance(node, ast.Import | ast.ImportFrom):
                 names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
@@ -289,6 +294,19 @@ def test_the_architecture_check_catches_listings_and_library_loaders(tmp_path):
     assert len(gate_violations(tmp_path)) == 7
     (tmp_path / "loader.py").write_text("import json\njson.loads('{}')\n", encoding="utf-8")
     assert gate_violations(tmp_path) == []  # negative control
+
+
+def test_gate_functions_are_allowed_only_on_sources(tmp_path):
+    (tmp_path / "m.py").write_text(
+        "sources.read_text(p)\nsources.read_records(p)\nsources.read_corpus()\njson.loads('{}')\n",
+        encoding="utf-8",
+    )
+    assert gate_violations(tmp_path) == []  # negative control
+    (tmp_path / "m.py").write_text(
+        "Path(p).read_text()\nx.read_text()\nother.read_corpus()\nread_records(p)\n",
+        encoding="utf-8",
+    )
+    assert len(gate_violations(tmp_path)) == 4
 
 
 def test_a_forbidden_path_is_refused_before_it_is_resolved(roots, monkeypatch):

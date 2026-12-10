@@ -15,11 +15,12 @@ import specwalk.hub  # noqa: E402
 import specwalk.listing  # noqa: E402
 import specwalk.paths  # noqa: E402
 import specwalk.rag.corpus_build  # noqa: E402
+import specwalk.rag.run  # noqa: E402
 import specwalk.search  # noqa: E402
 from specwalk.paths import REPO_ROOT  # noqa: E402
 
 # The repo's real data folders, fixed before any test redirects specwalk.paths.
-GUARDED = [REPO_ROOT / "data", REPO_ROOT / "manifests"]
+GUARDED = [REPO_ROOT / "data", REPO_ROOT / "manifests", REPO_ROOT / "runs"]
 WRITES: list[str] = []  # guarded paths a test wrote to, even if the code swallowed the error
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
 # The path arguments of each guarded audit event (ADR 0039): os.replace raises "os.rename",
@@ -46,7 +47,7 @@ def _guarded(path: object) -> bool:
 
 
 def _write_guard(event: str, args: tuple) -> None:
-    """Fails any write under the repo's data/ or manifests/, without listing either folder.
+    """Fails any write under the repo's data/, manifests/ or runs/, without listing any of them.
 
     shortcut: sees this process's Python file APIs only, not subprocesses; widen it if a test
     ever spawns a writer.
@@ -58,14 +59,14 @@ def _write_guard(event: str, args: tuple) -> None:
     hits = [os.fsdecode(t) for t in targets if _guarded(t)]
     if hits:
         WRITES.extend(hits)
-        raise AssertionError("a test wrote under the repo's data/ or manifests/")
+        raise AssertionError("a test wrote under the repo's data/, manifests/ or runs/")
 
 
 sys.addaudithook(_write_guard)  # once per session: an audit hook can't be removed
 
 
 def _assert_no_writes() -> None:
-    assert not WRITES, "a test wrote under the repo's data/ or manifests/"
+    assert not WRITES, "a test wrote under the repo's data/, manifests/ or runs/"
 
 
 @pytest.fixture(autouse=True)
@@ -84,6 +85,7 @@ def isolated_data_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(specwalk.paths, "ERRORS_DIR", root / "data" / "raw" / "errors")
     monkeypatch.setattr(specwalk.paths, "MODELS_DIR", root / "models")
     monkeypatch.setattr(specwalk.paths, "MANIFESTS_DIR", root / "manifests")
+    monkeypatch.setattr(specwalk.rag.run, "RUNS_DIR", root / "runs")
 
 
 CUTOFF = datetime(2026, 6, 1, tzinfo=UTC)

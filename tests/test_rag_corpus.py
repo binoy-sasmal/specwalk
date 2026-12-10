@@ -10,7 +10,10 @@ import pytest
 
 from specwalk.rag import __main__ as entry
 from specwalk.rag import corpus_build, sources
+from specwalk.rag.config import frozen_corpus, parse_config
 from specwalk.rag.corpus_build import build_corpus
+from specwalk.rag.retrieve import FakeEmbedder, Index
+from specwalk.rag.run import fingerprint, run_identity
 from specwalk.rag.sources import Reason, SourceAborted, SourceRefused, read_corpus
 
 
@@ -315,6 +318,50 @@ def test_a_blob_that_does_not_hash_to_its_id_is_an_object_mismatch(remote, corpu
     with pytest.raises(SourceAborted) as caught:
         read_corpus()
     assert caught.value.reason is Reason.CORPUS_OBJECT_MISMATCH
+
+
+def test_the_fingerprint_records_the_corpus_file_count(remote, corpus_dir, monkeypatch):
+    _, pinned, later, _ = remote
+    build_corpus(remote[0].as_uri())
+    corpus = frozen_corpus()
+    assert corpus.identity.file_count == 2 == len(read_corpus())
+    assert (corpus.identity.sha, corpus.identity.variant) == (pinned, "usage-md")
+    cfg = parse_config(
+        {"max_chars": 800, "retrieval_top_k": 3, "bm25_weight": 1, "dense_weight": 1}
+    )
+    args = {"prompt_template_sha256": "c" * 64, "provider": "p", "model": "m", "parameters": {}}
+    first = fingerprint(run_identity(Index.build(corpus, cfg, FakeEmbedder()), **args))
+    monkeypatch.setattr(sources, "CORPUS_SHA", later)  # negative control: a third file
+    build_corpus(remote[0].as_uri())
+    newer = frozen_corpus()
+    assert newer.identity.file_count == 3
+    second = fingerprint(run_identity(Index.build(newer, cfg, FakeEmbedder()), **args))
+    assert first != second
+
+
+@pytest.mark.parametrize("two", [False, True])
+def test_a_truncated_blob_is_malformed_not_a_mismatch(remote, corpus_dir, monkeypatch, two):
+    build_corpus(remote[0].as_uri())
+    second = b"# Next\n"
+    entries = [("docs/usage/x.md", GOOD)] + ([("docs/usage/y.md", second)] if two else [])
+    listing = b"".join(f"100644 blob {blob_oid(c)}\t{p}\0".encode() for p, c in entries)
+    # the first header claims 7 bytes (GOOD's length) but the blob is served truncated to 4
+    batch = f"{blob_oid(GOOD)} blob {len(GOOD)}\n".encode() + GOOD[:4] + b"\n"
+    if two:
+        batch += f"{blob_oid(second)} blob {len(second)}\n".encode() + second + b"\n"
+    real = sources.git_offline
+
+    def fake(git_dir, *args, **kwargs):
+        if args[0] == "ls-tree":
+            return listing
+        if args[0] == "cat-file" and "--batch" in args:
+            return batch
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", fake)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MALFORMED
 
 
 def test_a_non_utf8_blob_aborts_with_its_own_code(remote, corpus_dir, monkeypatch):

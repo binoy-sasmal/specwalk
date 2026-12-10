@@ -185,6 +185,9 @@ The commit the reference case's corpus is built from: the last commit on the def
 **Corpus variant**:
 Which part of the docs at the authoritative corpus commit a RAG run uses, recorded in its fingerprint. `usage-md` is the lean variant: the markdown under `docs/usage/` only, without the generated reference docs of pre-registration section 4 (ADR 0044, #96).
 
+**Run fingerprint**:
+The SHA-256 of a run's canonical identity: corpus source, SHA, variant and file count; parser, chunker, index, embedder and reranker identities; the validated RAG config; the prompt-template hash; provider, model and parameters (ADR 0046).
+
 **First-parent reading**:
 The authoritative corpus commit found by following each commit's first parent from the default branch head to the first commit with a committer date before the cutoff.
 
