@@ -1,4 +1,4 @@
-"""Hybrid retrieval over the synthetic fixtures (C1.3, #94). No real embedder, no discussion text."""
+"""Hybrid retrieval over the synthetic fixtures (C1.3, #94); no real embedder."""
 
 import math
 from types import MappingProxyType
@@ -13,6 +13,9 @@ from specwalk.rag.retrieve import FakeEmbedder, Index, fuse
 DOCS = REPO_ROOT / "tests" / "fixtures" / "synthetic" / "docs"
 BOTH = [DOCS / "getting-started.md", DOCS / "options.md"]
 TABLE = "docs/options.md#Job options#b0:L1-L9"
+FIRST_CADENCE = (
+    "docs/getting-started.md#Getting started with Lanternfile > Your first job#b2:L14-L16"
+)
 
 
 def config(**change):
@@ -34,7 +37,9 @@ class CadenceEmbedder:
     identity = "test-cadence"
 
     def embed(self, texts):
-        return [[1.0, 0.0] if "cadence" in t.lower() or t == "wickLength" else [0.0, 1.0] for t in texts]
+        return [
+            [1.0, 0.0] if "cadence" in t.lower() or t == "wickLength" else [0.0, 1.0] for t in texts
+        ]
 
 
 def test_bm25_finds_an_exact_term():
@@ -96,6 +101,7 @@ def test_fusion_weights_change_the_search_order():
     dense = build(embedder=CadenceEmbedder(), bm25_weight=0, dense_weight=1)
     first_cadence = next(c for c in dense.chunks if "cadence" in c.text.lower()).locator
     assert locators(bm25, "wickLength")[0] == TABLE
+    assert first_cadence == FIRST_CADENCE
     assert locators(dense, "wickLength")[0] == first_cadence
     assert first_cadence != TABLE
     assert locators(bm25, "wickLength") == locators(bm25, "wickLength")  # negative control
