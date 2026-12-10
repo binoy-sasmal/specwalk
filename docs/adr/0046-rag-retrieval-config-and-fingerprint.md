@@ -1,6 +1,6 @@
 # 0046. RAG retrieval, config contract and run fingerprint
 
-**Status:** Proposed (2026-12-10; ticket C1.3, #94). Builds on ADR 0044, whose Decision already covers the in-memory index under `runs/`; no separate in-memory-index ADR is needed.
+**Status:** Proposed (2026-12-10; ticket C1.3, #94). Accepted when Binoy merges the PR that adds it. Builds on ADR 0044, whose Decision already covers the in-memory index under `runs/`; no separate in-memory-index ADR is needed.
 
 ## Context
 

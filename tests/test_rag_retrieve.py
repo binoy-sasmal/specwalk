@@ -104,7 +104,8 @@ def test_fusion_weights_change_the_search_order():
     assert first_cadence == FIRST_CADENCE
     assert locators(dense, "wickLength")[0] == first_cadence
     assert first_cadence != TABLE
-    assert locators(bm25, "wickLength") == locators(bm25, "wickLength")  # negative control
+    again = build(embedder=CadenceEmbedder(), bm25_weight=1, dense_weight=0)  # negative control
+    assert locators(again, "wickLength") == locators(bm25, "wickLength")
 
 
 def test_a_zero_weight_list_contributes_nothing():
@@ -160,13 +161,30 @@ def single(good, bad):
         lambda texts: [[True, 1.0] for _ in texts],
         lambda texts: [(1.0, 1.0) for _ in texts],
         lambda texts: tuple(ones(texts)),
+        lambda texts: [[10**400, 1.0] for _ in texts],
     ],
-    ids=["short", "ragged", "nan", "zero", "empty", "str", "bool", "tuple-vector", "tuple-list"],
+    ids=[
+        "short",
+        "ragged",
+        "nan",
+        "zero",
+        "empty",
+        "str",
+        "bool",
+        "tuple-vector",
+        "tuple-list",
+        "huge-int",
+    ],
 )
 def test_a_malformed_embedding_aborts(make):
     with pytest.raises(RagAborted) as caught:
         build(embedder=Stub(make))
     assert caught.value.reason is Reason.EMBEDDING_MALFORMED
+
+
+def test_large_but_finite_vectors_are_normalised_not_overflowed():
+    index = build(embedder=Stub(lambda texts: [[10**200, 1.0] for _ in texts]))
+    assert all(math.isclose(math.hypot(*v), 1.0) for v in index.vectors)
 
 
 def test_a_query_vector_of_the_wrong_dimension_aborts():

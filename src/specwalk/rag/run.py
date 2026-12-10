@@ -10,11 +10,12 @@ import re
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from specwalk.paths import REPO_ROOT
 from specwalk.rag import sources
 from specwalk.rag.config import (
+    _HEX64,
     STRICT,
     CorpusIdentity,
     RagAborted,
@@ -44,8 +45,15 @@ class RunIdentity(BaseModel):
     config: RagConfig
     provider: _Name
     model: _Name
-    prompt_template_sha256: Annotated[str, Field(pattern=r"[0-9a-f]{64}")]
+    prompt_template_sha256: str
     parameters: dict[str, str | int | float | bool | None]
+
+    @field_validator("prompt_template_sha256")
+    @classmethod
+    def _full_hex(cls, value: str) -> str:
+        if not _HEX64.fullmatch(value):  # not pydantic's pattern: it needn't match the whole string
+            raise ValueError("not a SHA-256")
+        return value
 
 
 def run_identity(
@@ -137,7 +145,6 @@ def save_index(
         model=model,
         parameters=parameters,
     )
-    folder = create_run_dir(run_id)
     document = {
         "fingerprint": fingerprint(identity),
         "chunks": [
@@ -149,6 +156,7 @@ def save_index(
             for chunk, vector in zip(index.chunks, index.vectors, strict=True)
         ],
     }
+    folder = create_run_dir(run_id)  # after everything that can fail without touching disk
     failed = False
     try:
         (folder / "index" / "index.json").write_text(json.dumps(document), encoding="utf-8")

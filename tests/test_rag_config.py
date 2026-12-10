@@ -62,6 +62,7 @@ def test_an_unknown_config_field_is_rejected():
         ({"rrf_k": True}, Detail.INVALID_VALUE),
         ({"bm25_weight": -1}, Detail.INVALID_VALUE),
         ({"bm25_weight": True}, Detail.INVALID_VALUE),
+        ({"dense_weight": True}, Detail.INVALID_VALUE),
         ({"bm25_weight": "0.5"}, Detail.INVALID_VALUE),
         ({"bm25_weight": math.nan}, Detail.INVALID_VALUE),
         ({"bm25_weight": math.inf}, Detail.INVALID_VALUE),
@@ -73,6 +74,14 @@ def test_missing_and_invalid_values_are_rejected(change, detail):
     data = {k: v for k, v in (GOOD | change).items() if v is not None}
     error = aborted(parse_config, data)
     assert (error.reason, error.detail) == (Reason.CONFIG_INVALID, detail)
+
+
+def test_a_negative_zero_weight_gives_the_same_config_as_zero():
+    one, other = (
+        parse_config(GOOD | {"dense_weight": -0.0}),
+        parse_config(GOOD | {"dense_weight": 0}),
+    )
+    assert one.model_dump_json() == other.model_dump_json()
 
 
 def test_a_non_dict_config_is_rejected():

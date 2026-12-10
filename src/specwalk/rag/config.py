@@ -20,6 +20,7 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -87,7 +88,9 @@ def validated[M: BaseModel](model: type[M], data: object, reason: Reason) -> M:
     raise RagAborted(reason, detail)
 
 
-STRICT = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
+STRICT = ConfigDict(
+    extra="forbid", strict=True, frozen=True, allow_inf_nan=False, revalidate_instances="always"
+)
 _HEX40, _HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 
 
@@ -100,6 +103,11 @@ class RagConfig(BaseModel):
     dense_weight: Annotated[float, Field(ge=0)]
     rrf_k: PositiveInt = 60
     reranker: Literal["none"] = "none"
+
+    @field_validator("bm25_weight", "dense_weight")
+    @classmethod
+    def _no_negative_zero(cls, value: float) -> float:
+        return value + 0.0  # -0.0 would fingerprint differently from 0.0
 
     @model_validator(mode="after")
     def _some_weight(self) -> Self:

@@ -66,7 +66,7 @@ def _checked(vectors: object, count: int, dim: int | None = None) -> list[list[f
     if not (isinstance(vectors, list) and len(vectors) == count and all(map(_plain, vectors))):
         raise RagAborted(Reason.EMBEDDING_MALFORMED)
     widths = {len(v) for v in vectors}
-    norms = [math.sqrt(sum(x * x for x in v)) for v in vectors]
+    norms = [math.hypot(*v) for v in vectors]
     if len(widths) != 1 or (dim is not None and widths != {dim}):
         raise RagAborted(Reason.EMBEDDING_MALFORMED)
     if not all(n > 0 and math.isfinite(n) for n in norms):
@@ -133,7 +133,7 @@ class Index:
         lengths = [sum(tf.values()) for tf in self._tf]
         average = sum(lengths) / n or 1.0
         scores = [0.0] * n
-        for term in set(tokens(query)):
+        for term in dict.fromkeys(tokens(query)):  # fixed order: float sums depend on it
             df = self._df.get(term, 0)
             idf = math.log(1 + (n - df + 0.5) / (df + 0.5))
             for i, tf in enumerate(self._tf):

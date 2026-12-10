@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -141,6 +142,12 @@ class NamedEmbedder(FakeEmbedder):
     "change",
     [
         {"prompt_template_sha256": "SENTINEL-hash"},
+        {"prompt_template_sha256": "a" * 64 + "x"},
+        {"prompt_template_sha256": "x" + "a" * 64},
+        {"prompt_template_sha256": "a" * 65},
+        {"prompt_template_sha256": "a" * 64 + "\n"},
+        {"parameters": {"t": float("nan")}},
+        {"parameters": {"t": float("inf")}},
         {"provider": ""},
         {"model": ""},
         {"embedder": ""},
@@ -148,6 +155,7 @@ class NamedEmbedder(FakeEmbedder):
     ],
 )
 def test_an_invalid_run_identity_aborts(change):
+    change = dict(change)  # the parametrize dict is shared between runs
     embedder = NamedEmbedder(change.pop("embedder")) if "embedder" in change else FakeEmbedder()
     index = build(embedder)
     with pytest.raises(RagAborted) as caught:
@@ -161,6 +169,15 @@ def test_an_invalid_run_identity_aborts(change):
 
 def test_a_valid_run_identity_builds():  # negative control
     assert run_identity(build(), **ARGS).embedder == FakeEmbedder().identity
+
+
+def test_a_nested_model_changed_after_validation_is_checked_again():
+    index = build()
+    assert run_identity(index, **ARGS)  # negative control
+    index.config = index.config.model_copy(update={"reranker": "other"})
+    with pytest.raises(RagAborted) as caught:
+        run_identity(index, **ARGS)
+    assert caught.value.reason is Reason.RUN_IDENTITY_INVALID
 
 
 def test_the_embedder_identity_is_fixed_at_build():
@@ -271,6 +288,21 @@ def test_runs_inside_data_are_refused(tmp_path, monkeypatch):
     assert list(data.iterdir()) == []  # nothing written under data/
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "plain")  # negative control
     assert create_run_dir("run-001").is_dir()
+
+
+@pytest.mark.parametrize("folder", ["data", "sealed"])
+def test_the_forbidden_check_is_lexical_before_it_resolves(tmp_path, monkeypatch, folder):
+    monkeypatch.setattr(sources, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(sources, "FORBIDDEN_DIRS", (tmp_path / "sealed", tmp_path / "holdout"))
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path / folder / "runs")
+
+    def resolving(path):
+        raise AssertionError("resolved a path that was lexically forbidden")
+
+    monkeypatch.setattr(os.path, "realpath", resolving)
+    with pytest.raises(RagRefused) as caught:
+        create_run_dir("run-001")
+    assert caught.value.reason is Reason.RUN_DIR_FORBIDDEN
 
 
 def test_a_run_folder_that_cannot_be_created_aborts(tmp_path, monkeypatch):
