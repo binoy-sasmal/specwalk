@@ -14,14 +14,14 @@ Binoy approved the C1 plan on 2026-12-10.
   - **synthetic fixtures**, under `tests/fixtures/synthetic/`, where every record carries `"synthetic": true` and a `syn-` ID;
   - **the frozen corpus**, under `corpus/<PINNED_SHA>/`.
 
-  It refuses everything else, before any file is opened. Paths under `data/`, `sealed/` and `holdout/`, and `*.age` and `*.key` files, are refused even when the path is reached through a link, `..` or a different letter case. A test checks that no module in `specwalk/rag/` reads a file outside the gate.
+  It refuses everything else, before any file is opened. Paths under `data/`, `sealed/` and `holdout/`, and `*.age` and `*.key` files, are refused even when the path is reached through a symlink, a junction, a hard link (any regular file with more than one name), `..` or a different letter case. A test checks that no module in `specwalk/rag/` reads a file outside the gate.
 - **Synthetic fixtures** describe an invented tool with invented docs. They contain no Renovate docs text, no paraphrase of a real discussion and no `local>` topic.
 - **Corpus fetch:**
-  - one commit, fetched by its SHA (`--depth=1 --no-tags --filter=blob:none`), sparse-checked-out to `docs/usage/`;
+  - one commit, fetched by its SHA (`--depth=1 --no-tags --filter=blob:none`), sparse-checked-out in cone mode with `docs/usage` as the cone, so the working tree also holds the repository's root files and the files directly in `docs/`;
   - the fetched SHA is verified;
   - the remote is removed afterwards. Git before 2.45 ignores `GIT_NO_LAZY_FETCH`, so with no remote a missing blob can never be fetched later.
 
-  No history arrives, so no post-cutoff commit message reaches the workspace. The reader reads git objects at the pinned SHA, never the working tree, and refuses a corpus that has a remote. The owner runs the fetch, since it contacts renovatebot/renovate.
+  No history arrives, so no post-cutoff commit message reaches the workspace. Corpus text is read only from git objects at the pinned SHA, by `read_corpus`, never from the working tree: `read_text` and `read_records` refuse corpus paths. The reader admits only `docs/usage/**.md` blobs, aborts on an empty result, and refuses a corpus that has a remote. Each reason code has one meaning (for example `corpus_missing`: no repository; `corpus_commit_absent`: no pinned commit; `corpus_sha_mismatch`: the fetch returned another commit; `corpus_object_mismatch`: the object store returned another blob). The corpus has no independent expected file count, so `corpus_empty` is the only completeness check; the owner is asked to name one. The owner runs the fetch, since it contacts renovatebot/renovate.
 - **Lean corpus variant `usage-md`:** the markdown under `docs/usage/` only. `corpus_variant` is part of every run fingerprint, so a lean run can't pass as the full section 4 corpus. The generated reference docs (#96) are due before the P0.5 gate.
 - **Embeddings:**
   - the RAG module depends on an `Embedder` protocol, and C1 uses a deterministic fake;
