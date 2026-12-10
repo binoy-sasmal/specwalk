@@ -320,7 +320,7 @@ def attempt(
     outcome, reason, detail = "aborted", Reason.UNEXPECTED_ERROR, None
     try:
         yield run
-        require_counts(command, run.counts)
+        _require_counts(run.counts, allowed)
         outcome, reason = "completed", None
     except Refused as refusal:
         outcome, reason, detail = "refused", refusal.reason, refusal.detail
@@ -355,7 +355,11 @@ _REFUSALS_WITH_COUNTS = frozenset({Reason.LISTING_RECONCILIATION})
 def require_counts(command: Command, counts: object) -> None:
     """Fails unless `counts` are the command's permitted keys with integer values. A command
     calls it before writing any file, so a bad count leaves nothing behind (#85, ADR 0039)."""
-    if not _counts_allowed(counts, COMMANDS[command]):
+    _require_counts(counts, COMMANDS[command])
+
+
+def _require_counts(counts: object, allowed: Allowed) -> None:
+    if not _counts_allowed(counts, allowed):
         raise ValueError("attempt log counts must be the command's keys, with integer values")
 
 

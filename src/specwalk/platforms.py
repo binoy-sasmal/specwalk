@@ -75,6 +75,10 @@ def _derive(option: str, platforms: list[str]) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _target(module: str | None) -> str | None:
+    return None if module in HELPER_MODULES else module
+
+
 def alias_table(
     options: list[str], platforms: list[str], overrides: Mapping[str, object]
 ) -> dict[str, str | None]:
@@ -85,7 +89,9 @@ def alias_table(
     a helper-only module (ADR 0039).
     """
     targets = [module for module in platforms if module not in HELPER_MODULES]
-    derived = {normalise(o): _derive(o, targets) for o in options}
+    # Derive over every listed module, so an option naming a helper and a platform stays
+    # ambiguous; a lone helper match is then a gap, like no match.
+    derived = {normalise(o): _target(_derive(o, platforms)) for o in options}
     filled: dict[str, str | None] = {}
     for raw_key, value in overrides.items():
         key = normalise(raw_key)

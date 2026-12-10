@@ -35,8 +35,8 @@ Binoy approved the plan, with amendments, on 2026-12-10 (#56, #85).
   - Shell command text, for both Bash and PowerShell: `*/.env*`, `* .env*`, `*\.env*`, `*models/*` and `*models\*`.
 
   The shell rules match a command's text only. Windows has no sandbox here, so they are a best-effort barrier, not an operating-system boundary. A static test checks that the settings file holds each rule; it does not test enforcement. Before they were added, `git ls-files` showed no tracked path containing `models/`, `models\` or `.env`.
-- **Hub output.** `hub._hf_download` and `hub._hf_files` turn off Hugging Face progress bars and set its logging to errors only, inside their lazy imports.
-- **Helper modules** (`platforms.HELPER_MODULES = {"utils"}`). Options map only to platform modules that are not helpers: no option derives to `utils`, and an override to it is refused with `platform_override_invalid`. The platform list still includes `utils`, as ADR 0025 records it, so `platforms.json` is unchanged.
+- **Hub output.** `hub._hf_download` and `hub._hf_files` set Hugging Face logging to errors only and turn off its progress bars, inside their lazy imports. The library lets `HF_HUB_DISABLE_PROGRESS_BARS=0` in the environment override this, and its own `warnings.warn` messages are not logging; neither is suppressed.
+- **Helper modules** (`platforms.HELPER_MODULES = {"utils"}`). Derivation still looks for exactly one listed module named in an option, over every listed module, so an option naming both `utils` and a platform stays ambiguous. A lone match to a helper counts as no mapping, and an override to a helper is refused with `platform_override_invalid`. The platform list still includes `utils`, as ADR 0025 records it, so `platforms.json` is unchanged.
 - **Embedding check order.** The download is compared with the Hub's inventory first. A download missing files the Hub lists aborts with `embedding_digest_mismatch`. `embedding_no_weights` is refused only for a complete download whose inventory has no weights.
 - **Reason→outcome binding** (`attempts.REFUSALS`). Each reason belongs to one outcome:
   - `Refused` accepts only reasons in `REFUSALS`;

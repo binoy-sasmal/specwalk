@@ -107,6 +107,8 @@ def standin(tmp_path, monkeypatch):
     (outside / "file").write_bytes(b"x")
     (outside / "dir").mkdir()
     (outside / "tree" / "sub").mkdir(parents=True)
+    (outside / "src").mkdir()
+    (outside / "src" / "file").write_bytes(b"x")  # a real source for the outside control
     monkeypatch.setattr(conftest, "GUARDED", [root])
     yield root, outside
     conftest.WRITES.clear()  # these tests expect the guard to record; the fixture's own check
@@ -114,7 +116,7 @@ def standin(tmp_path, monkeypatch):
 
 
 OPERATIONS = {
-    "open-write": lambda r, o: (r / "file").open("ab"),
+    "open-write": lambda r, o: (r / "file").open("ab").close(),
     "mkdir": lambda r, o: os.mkdir(r / "new"),
     "rename-into": lambda r, o: os.rename(o / "file", r / "moved"),
     "rename-out-of": lambda r, o: os.rename(r / "file", o / "moved"),
@@ -141,9 +143,10 @@ def test_every_guarded_operation_under_a_guarded_root_fails_and_is_recorded(stan
 def test_the_same_operation_outside_the_guarded_root_passes(standin, operation):
     root, outside = standin
     try:
-        OPERATIONS[operation](outside, outside / "dir")
-    except OSError:  # e.g. symlinks need a privilege on Windows; the guard did not fire
-        pass
+        OPERATIONS[operation](outside, outside / "src")
+    except OSError:  # symlinks need a privilege on Windows; the guard did not fire
+        if operation != "symlink":
+            raise
     assert conftest.WRITES == []
 
 

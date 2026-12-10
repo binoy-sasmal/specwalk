@@ -378,5 +378,14 @@ def test_an_override_to_a_real_module_still_passes():  # control
     assert alias_table(["Other"], PLATFORMS, {"Other": "hubhost"}) == {"other": "hubhost"}
 
 
+def test_an_option_naming_a_platform_and_a_helper_stays_ambiguous(capsys):
+    with pytest.raises(Refused) as caught:
+        alias_table(["HubHost Utils"], PLATFORMS, {})
+    assert caught.value.reason is Reason.PLATFORM_UNMAPPED
+    assert capsys.readouterr().out == "unmapped platform option: 'HubHost Utils'\n"
+    overridden = alias_table(["HubHost Utils"], PLATFORMS, {"HubHost Utils": "hubhost"})
+    assert overridden == {"hubhost utils": "hubhost"}
+
+
 def test_the_helper_only_modules_are_utils():
     assert platforms.HELPER_MODULES == frozenset({"utils"})

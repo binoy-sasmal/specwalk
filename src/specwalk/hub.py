@@ -21,8 +21,8 @@ def _quiet() -> None:
     """No third-party progress bars or log lines on the console (ADR 0039)."""
     from huggingface_hub import utils
 
-    utils.disable_progress_bars()
     utils.logging.set_verbosity_error()
+    utils.disable_progress_bars()  # HF_HUB_DISABLE_PROGRESS_BARS=0 still wins (ADR 0039)
 
 
 def _hf_download(repo_id: str, revision: str, dest: Path) -> str:
