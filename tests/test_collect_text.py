@@ -5,7 +5,9 @@ Synthetic logins, IDs, times and text only. Sentinels mark text that must never 
 isn't meant to.
 """
 
+import contextlib
 import hashlib
+import io
 import json
 import re
 import subprocess
@@ -18,12 +20,21 @@ from test_frozen_setup import stamp
 from test_stage_a import SHARED, clean, entries
 
 import specwalk.github
-from specwalk import attempts, cli, collect, paths, protocol_timestamps, reserve, text
+from specwalk import (
+    attempts,
+    cli,
+    collect,
+    eligibility,
+    paths,
+    protocol_timestamps,
+    reserve,
+    text,
+)
 from specwalk.attempts import Aborted, Command, Detail, Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.eligibility import Exclusion
 from specwalk.github import FakeGitHub, GhTransport, TransportError
-from specwalk.text import Read, collect_text, select_and_fetch
+from specwalk.text import Read, collect_reserve, collect_text, select_and_fetch
 from specwalk.windows import WINDOWS
 
 DEV, PRE = WINDOWS["development"], WINDOWS["pre-window"]
@@ -46,7 +57,10 @@ SETUP_FILES = (
     "platforms.json",
     "platform-overrides.json",
     "embedding.json",
+    "reserve-development.json",
 )
+RESERVE_FILE = "reserve-development.json"
+RESERVE_AT = "2026-12-08T12:00:00Z"
 
 
 def clock():
@@ -55,12 +69,6 @@ def clock():
 
 def iso(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-@pytest.fixture
-def reader_open(monkeypatch):
-    """The reserve gate open, as the reserve ticket will make it; the real one always refuses."""
-    monkeypatch.setattr(text, "_reserve_ready", lambda: True)
 
 
 # --- worlds
@@ -132,9 +140,45 @@ def text_fake(discussions: list[dict], overrides: dict | None = None, events: li
     return FakeGitHub(respond, version="2.99.0")
 
 
-def core(gh, discussions, *, span=DEV, seed: str | None = SEED, bots=frozenset()):
+def _member(node_id: str) -> bool:
+    """The row's reading, kept apart from `reserve.is_reserved`."""
+    return int.from_bytes(hashlib.sha256((SEED + node_id).encode()).digest(), "big") % 5 == 0
+
+
+def _list_hash(ids) -> str:
+    return hashlib.sha256("".join(i + "\n" for i in sorted(ids)).encode()).hexdigest()
+
+
+def frozen_for(discussions, bots=frozenset(), span=DEV) -> dict:
+    """The reserve manifest's checked part, built without `text._screen`, `text._exclude` or
+    `reserve.is_reserved`."""
+    ids = [
+        d["id"] for d in discussions if eligibility.exclusion(d, span[1], ROSTER_IDS, bots) is None
+    ]
+    held = [i for i in ids if _member(i)]
+    rest = [i for i in ids if not _member(i)]
+    return {
+        "seed": SEED,
+        "counts": {
+            "discussions": len(discussions),
+            "metadata_eligible": len(ids),
+            "reserved": len(held),
+            "not_reserved": len(rest),
+        },
+        "ids_sha256": {"reserved": _list_hash(held), "not_reserved": _list_hash(rest)},
+    }
+
+
+DEFAULT = object()
+
+
+def core(gh, discussions, *, span=DEV, frozen=DEFAULT, bots=frozenset()):
+    # DEFAULT builds `frozen_for`, which calls eligibility.exclusion itself: a test that expects an
+    # abort from `eligibility.exclusion` must pass frozen=None or a prebuilt value.
+    if frozen is DEFAULT:
+        frozen = frozen_for(discussions, bots, span)
     counts: dict[str, int] = {}
-    pool, reserved = select_and_fetch(gh, discussions, span, ROSTER_IDS, bots, seed, counts)
+    pool, reserved = select_and_fetch(gh, discussions, span, ROSTER_IDS, bots, frozen, counts)
     return pool, reserved, counts
 
 
@@ -162,19 +206,8 @@ def good(role: str) -> tuple[dict, dict]:
     return meta_of(node), node
 
 
-def test_the_text_reader_refuses_with_no_request_while_the_reserve_manifest_is_missing():
-    """Today `_reserve_ready` always refuses (O1), so there is no real negative control: the pass
-    path below is shown only with it patched open."""
-    meta, node = good("question")
-    gh = text_fake([case(1)])
-    with pytest.raises(Refused) as info:
-        text._read_text(gh, meta, DEV[1], "question")
-    assert info.value.reason == Reason.RESERVE_MISSING
-    assert gh.requests == []
-
-
 @pytest.mark.parametrize("role", ["question", "answer", "reply"])
-def test_the_reader_returns_only_the_kept_keys_when_open(reader_open, role):
+def test_the_reader_returns_only_the_kept_keys(role):
     meta, node = good(role)
     kept = text._read_text(FakeGitHub(lambda r: {"data": {"node": node}}), meta, DEV[1], role)
     assert kept == {k: v for k, v in node.items() if k != "isAnswer"}
@@ -182,9 +215,7 @@ def test_the_reader_returns_only_the_kept_keys_when_open(reader_open, role):
 
 @pytest.mark.parametrize("field", ["createdAt", "lastEditedAt"])
 @pytest.mark.parametrize("offset", [timedelta(0), SECOND])
-def test_the_reader_aborts_before_sending_a_node_that_fails_the_time_rule(
-    reader_open, field, offset
-):
+def test_the_reader_aborts_before_sending_a_node_that_fails_the_time_rule(field, offset):
     meta, _ = good("question")
     gh = text_fake([case(1)])
     with pytest.raises(Aborted) as info:
@@ -193,7 +224,7 @@ def test_the_reader_aborts_before_sending_a_node_that_fails_the_time_rule(
     assert gh.requests == []
 
 
-def test_the_reader_sends_one_single_attempt_request_by_id(reader_open):
+def test_the_reader_sends_one_single_attempt_request_by_id():
     meta, node = good("answer")
     gh = FakeGitHub(lambda r: {"data": {"node": node}})
     text._read_text(gh, meta, DEV[1], "answer")
@@ -241,7 +272,7 @@ def _response(kind: str, role: str):
 
 
 @pytest.mark.parametrize(("kind", "role", "change"), MALFORMED, ids=[m[0] for m in MALFORMED])
-def test_a_malformed_text_node_aborts_and_keeps_its_values_out(reader_open, kind, role, change):
+def test_a_malformed_text_node_aborts_and_keeps_its_values_out(kind, role, change):
     meta, node = _response(kind, role)
     node = node | {"body": BODY} if "body" in node else node
     served = change(node) if change else node
@@ -257,14 +288,14 @@ def test_a_malformed_text_node_aborts_and_keeps_its_values_out(reader_open, kind
     [{"data": {"node": None}}, {"data": {}}, {"data": None}, {}, [], {"data": {"node": [1]}}],
     ids=["null-node", "no-node", "null-data", "empty", "not-a-dict", "node-not-a-dict"],
 )
-def test_a_response_without_a_node_aborts_unless_it_is_a_not_found_error(reader_open, response):
+def test_a_response_without_a_node_aborts_unless_it_is_a_not_found_error(response):
     meta, _ = good("question")
     with pytest.raises(Aborted) as info:
         text._read_text(FakeGitHub(lambda r: response), meta, DEV[1], "question")
     assert info.value.reason == Reason.TEXT_NODE_INVALID
 
 
-def test_an_edit_in_another_format_of_the_same_instant_is_unchanged(reader_open):
+def test_an_edit_in_another_format_of_the_same_instant_is_unchanged():
     meta, node = good("answer")
     edited = iso(DEV[1] - 5 * HOUR)
     meta = meta | {"lastEditedAt": edited}
@@ -282,7 +313,7 @@ def test_an_edit_in_another_format_of_the_same_instant_is_unchanged(reader_open)
 )
 @pytest.mark.parametrize("role", ["question", "answer", "reply"])
 def test_an_edit_since_the_metadata_is_changed_at_or_after_the_end_else_aborts(
-    reader_open, role, offset, expected
+    role, offset, expected
 ):
     meta, node = good(role)
     node = node | {"lastEditedAt": iso(DEV[1] + offset), "body": LATE}
@@ -299,14 +330,14 @@ def test_an_edit_since_the_metadata_is_changed_at_or_after_the_end_else_aborts(
 @pytest.mark.parametrize(
     ("role", "marked"), [("answer", False), ("reply", True)], ids=["unmarked", "now-marked"]
 )
-def test_a_changed_answer_status_is_answer_changed(reader_open, role, marked):
+def test_a_changed_answer_status_is_answer_changed(role, marked):
     meta, node = good(role)
     node = node | {"isAnswer": marked, "body": LATE}
     got = text._read_text(FakeGitHub(lambda r: {"data": {"node": node}}), meta, DEV[1], role)
     assert got is Read.ANSWER_CHANGED
 
 
-def test_changed_wins_when_a_response_is_both_edited_and_unmarked(reader_open):
+def test_changed_wins_when_a_response_is_both_edited_and_unmarked():
     meta, node = good("answer")
     node = node | {"isAnswer": False, "lastEditedAt": iso(DEV[1] + SECOND)}
     got = text._read_text(FakeGitHub(lambda r: {"data": {"node": node}}), meta, DEV[1], "answer")
@@ -314,7 +345,7 @@ def test_changed_wins_when_a_response_is_both_edited_and_unmarked(reader_open):
 
 
 @pytest.mark.parametrize("role", ["question", "answer", "reply"])
-def test_an_exact_not_found_error_is_deleted(reader_open, role):
+def test_an_exact_not_found_error_is_deleted(role):
     meta, _ = good(role)
 
     def respond(request):
@@ -326,7 +357,7 @@ def test_an_exact_not_found_error_is_deleted(reader_open, role):
 @pytest.mark.parametrize(
     "error", [not_found("FORBIDDEN", "NOT_FOUND"), not_found("FORBIDDEN")], ids=["mixed", "other"]
 )
-def test_any_other_transport_error_propagates(reader_open, error):
+def test_any_other_transport_error_propagates(error):
     meta, _ = good("question")
 
     def respond(request):
@@ -336,7 +367,7 @@ def test_any_other_transport_error_propagates(reader_open, error):
         text._read_text(FakeGitHub(respond), meta, DEV[1], "question")
 
 
-def test_not_found_in_another_transport_category_is_not_a_deletion(reader_open):
+def test_not_found_in_another_transport_category_is_not_a_deletion():
     meta, _ = good("question")
 
     def respond(request):
@@ -347,9 +378,7 @@ def test_not_found_in_another_transport_category_is_not_a_deletion(reader_open):
 
 
 @pytest.mark.parametrize("exit_status", [0, 1], ids=["exit0", "exit1"])
-def test_gh_transport_turns_a_real_not_found_body_into_the_exclusion(
-    reader_open, exit_status, monkeypatch
-):
+def test_gh_transport_turns_a_real_not_found_body_into_the_exclusion(exit_status, monkeypatch):
     meta, _ = good("question")
     body = {
         "data": {"node": None},
@@ -370,17 +399,17 @@ def one(d: dict, overrides: dict | None = None, **options):
     return (*core(gh, [d], **options), gh)
 
 
-def test_the_text_of_an_eligible_case_is_fetched_question_then_answer_then_replies(reader_open):
+def test_the_text_of_an_eligible_case_is_fetched_question_then_answer_then_replies():
     d = case(1, replies=[kid(1, 3), kid(1, 4)])
-    pool, reserved, counts, gh = one(d, seed=None)
+    pool, reserved, counts, gh = one(d, frozen=None)
     assert requested(gh) == ["D_d1", "DC_c11", "DC_c12", "DC_r13", "DC_r14"]
     assert len(pool) == 1 and reserved == []
     assert counts["texts"] == 5 and counts["eligible"] == 1
 
 
-def test_the_raw_text_records_follow_the_schema(reader_open):
+def test_the_raw_text_records_follow_the_schema():
     d = case(1, replies=[kid(1, 3), kid(1, 4)])
-    (record,), _, _, _ = one(d, seed=None)
+    (record,), _, _, _ = one(d, frozen=None)
     assert sorted(record) == ["answer", "id", "question", "replies"]
     assert sorted(record["question"]) == ["body", "createdAt", "id", "lastEditedAt", "title"]
     assert sorted(record["answer"]) == ["body", "createdAt", "id", "lastEditedAt"]
@@ -394,78 +423,74 @@ def test_the_raw_text_records_follow_the_schema(reader_open):
     ]
 
 
-def test_cases_are_written_sorted_by_id(reader_open):
+def test_cases_are_written_sorted_by_id():
     world = [case(3), case(1), case(2)]
-    pool, _, _ = core(text_fake(world), world, seed=None)
+    pool, _, _ = core(text_fake(world), world, frozen=None)
     assert [r["id"] for r in pool] == ["D_d1", "D_d2", "D_d3"]
 
 
-def test_a_question_changed_since_metadata_excludes_the_case_with_no_further_request(reader_open):
+def test_a_question_changed_since_metadata_excludes_the_case_with_no_further_request():
     d = case(1, replies=[kid(1, 3)])
     changed = text_nodes([d])["D_d1"] | {"lastEditedAt": iso(DEV[1] + HOUR), "body": LATE}
-    pool, _, counts, gh = one(d, {"D_d1": changed}, seed=None)
+    pool, _, counts, gh = one(d, {"D_d1": changed}, frozen=None)
     assert requested(gh) == ["D_d1"]
     assert (pool, counts["question_or_answer_after_end"], counts["eligible"]) == ([], 1, 0)
     assert LATE not in repr(pool)
 
 
-def test_a_question_deleted_since_metadata_excludes_the_case_with_no_further_request(reader_open):
+def test_a_question_deleted_since_metadata_excludes_the_case_with_no_further_request():
     d = case(1, replies=[kid(1, 3)])
-    pool, _, counts, gh = one(d, {"D_d1": not_found()}, seed=None)
+    pool, _, counts, gh = one(d, {"D_d1": not_found()}, frozen=None)
     assert requested(gh) == ["D_d1"]
     assert (pool, counts["deleted_since_metadata"]) == ([], 1)
 
 
-def test_an_answer_changed_since_metadata_excludes_the_case_and_drops_its_question_text(
-    reader_open,
-):
+def test_an_answer_changed_since_metadata_excludes_the_case_and_drops_its_question_text():
     d = case(1, replies=[kid(1, 3)])
     nodes = text_nodes([d])
     answer = nodes["DC_c11"] | {"isAnswer": False, "body": LATE}
     question = nodes["D_d1"] | {"body": "SENTINEL-question-text"}
-    pool, reserved, counts, gh = one(d, {"DC_c11": answer, "D_d1": question}, seed=None)
+    pool, reserved, counts, gh = one(d, {"DC_c11": answer, "D_d1": question}, frozen=None)
     assert requested(gh) == ["D_d1", "DC_c11"]  # no reply was requested
     assert (pool, reserved, counts["answer_changed_since_metadata"]) == ([], [], 1)
     assert counts["texts"] == 0
     assert "SENTINEL-question-text" not in repr((pool, reserved)) and LATE not in repr(pool)
 
 
-def test_an_answer_edited_since_metadata_excludes_the_case(reader_open):
+def test_an_answer_edited_since_metadata_excludes_the_case():
     d = case(1)
     answer = text_nodes([d])["DC_c11"] | {"lastEditedAt": iso(DEV[1] + SECOND)}
-    pool, _, counts, _ = one(d, {"DC_c11": answer}, seed=None)
+    pool, _, counts, _ = one(d, {"DC_c11": answer}, frozen=None)
     assert (pool, counts["question_or_answer_after_end"]) == ([], 1)
 
 
-def test_a_reply_edited_since_metadata_is_dropped_and_counted(reader_open):
+def test_a_reply_edited_since_metadata_is_dropped_and_counted():
     d = case(1, replies=[kid(1, 3), kid(1, 4)])
     edited = text_nodes([d])["DC_r13"] | {"lastEditedAt": iso(DEV[1] + SECOND), "body": LATE}
-    (record,), _, counts, gh = one(d, {"DC_r13": edited}, seed=None)
+    (record,), _, counts, gh = one(d, {"DC_r13": edited}, frozen=None)
     assert [r["id"] for r in record["replies"]] == ["DC_c12", "DC_r14"]
     assert counts["replies_dropped"] == 1 and counts["texts"] == 4
     assert LATE not in repr(record)
 
 
-def test_a_reply_now_chosen_counts_as_answer_changed_since_metadata(reader_open):
+def test_a_reply_now_chosen_counts_as_answer_changed_since_metadata():
     d = case(1, replies=[kid(1, 3)])
     chosen = text_nodes([d])["DC_r13"] | {"isAnswer": True}
-    pool, _, counts, _ = one(d, {"DC_r13": chosen}, seed=None)
+    pool, _, counts, _ = one(d, {"DC_r13": chosen}, frozen=None)
     assert (pool, counts["answer_changed_since_metadata"]) == ([], 1)
 
 
 @pytest.mark.parametrize("which", ["D_d1", "DC_c11"], ids=["question", "answer"])
-def test_a_not_found_question_or_answer_excludes_the_case_as_deleted_since_metadata(
-    reader_open, which
-):
+def test_a_not_found_question_or_answer_excludes_the_case_as_deleted_since_metadata(which):
     d = case(1, replies=[kid(1, 3)])
-    pool, _, counts, _ = one(d, {which: not_found()}, seed=None)
+    pool, _, counts, _ = one(d, {which: not_found()}, frozen=None)
     assert (pool, counts["deleted_since_metadata"], counts["texts"]) == ([], 1, 0)
 
 
-def test_a_not_found_reply_is_dropped_and_counted_and_the_case_stays_eligible(reader_open):
+def test_a_not_found_reply_is_dropped_and_counted_and_the_case_stays_eligible():
     """Owner decision O3, 2026-12-10: D7 applies to the question and the answer only."""
     d = case(1, replies=[kid(1, 3), kid(1, 4)])
-    (record,), _, counts, gh = one(d, {"DC_r13": not_found()}, seed=None)
+    (record,), _, counts, gh = one(d, {"DC_r13": not_found()}, frozen=None)
     assert [r["id"] for r in record["replies"]] == ["DC_c12", "DC_r14"]
     assert requested(gh)[-1] == "DC_r14"  # later replies are still fetched
     assert (counts["replies_dropped"], counts["deleted_since_metadata"]) == (1, 0)
@@ -475,24 +500,24 @@ def test_a_not_found_reply_is_dropped_and_counted_and_the_case_stays_eligible(re
 @pytest.mark.parametrize(
     "error", [not_found("FORBIDDEN", "NOT_FOUND"), {"data": {"node": None}}], ids=["mixed", "null"]
 )
-def test_a_mixed_error_or_a_bare_null_node_is_not_a_deletion(reader_open, error):
+def test_a_mixed_error_or_a_bare_null_node_is_not_a_deletion(error):
     d = case(1)
     with pytest.raises((TransportError, Aborted)) as info:
-        one(d, {"D_d1": error}, seed=None)
+        one(d, {"D_d1": error}, frozen=None)
     expected = Reason.TEXT_NODE_INVALID if isinstance(error, dict) else Reason.TRANSPORT_ERROR
     assert attempts.reason_for(info.value) == expected
 
 
-def test_a_case_excluded_by_metadata_sends_no_request(reader_open):
+def test_a_case_excluded_by_metadata_sends_no_request():
     d = case(1, answer=None)
-    pool, _, counts, gh = one(d, seed=None)
+    pool, _, counts, gh = one(d, frozen=None)
     assert gh.requests == [] and counts["no_current_answer"] == 1 and pool == []
 
 
 # --- the time rule against the fake metadata (#14)
 
 
-def test_every_text_request_passes_the_time_rule_against_the_fake_metadata(reader_open):
+def test_every_text_request_passes_the_time_rule_against_the_fake_metadata():
     end = DEV[1]
     ok = case(
         1, replies=[kid(1, 3), reply(14, iso(end), user("u", 8)), kid(1, 5, lastEditedAt=iso(end))]
@@ -510,7 +535,7 @@ def test_every_text_request_passes_the_time_rule_against_the_fake_metadata(reade
     forbidden |= {f"D_d{n}" for n in (2, 3, 4, 5)}
     overrides = {i: text_nodes(world)[i] | {"body": LATE} for i in forbidden}
     gh = text_fake(world, overrides)
-    pool, _, counts = core(gh, world, seed=None)
+    pool, _, counts = core(gh, world, frozen=None)
     assert sorted(requested(gh)) == sorted(
         ["D_d1", "DC_c11", "DC_c12", "DC_r13", "D_d6", "DC_c61", "DC_c62"]
     )
@@ -539,7 +564,7 @@ def test_unsafe_requests_bites_when_a_forbidden_request_is_planted():
     assert unsafe_requests(gh, index, DEV[1]) == ["DC_r14"]
 
 
-def test_reserve_membership_is_fixed_before_the_first_text_request(reader_open, monkeypatch):
+def test_reserve_membership_is_fixed_before_the_first_text_request(monkeypatch):
     events: list[str] = []
     real = reserve.is_reserved
     monkeypatch.setattr(reserve, "is_reserved", lambda s, i: events.append("reserve") or real(s, i))
@@ -549,22 +574,22 @@ def test_reserve_membership_is_fixed_before_the_first_text_request(reader_open, 
     assert events.index("text") > max(i for i, e in enumerate(events) if e == "reserve")
 
 
-def test_a_pre_window_case_never_asks_the_reserve_and_reserves_none(reader_open, monkeypatch):
+def test_a_pre_window_case_never_asks_the_reserve_and_reserves_none(monkeypatch):
     def forbidden(*args):
         raise AssertionError("the pre-window pool has no reserve (O11)")
 
     monkeypatch.setattr(reserve, "is_reserved", forbidden)
     world = [case(n, PRE[1]) for n in (1, 2, 3)]
-    pool, reserved, counts = core(text_fake(world), world, span=PRE, seed=None)
+    pool, reserved, counts = core(text_fake(world), world, span=PRE, frozen=None)
     assert (len(pool), reserved, counts["reserved"]) == (3, [], 0)
 
 
 @pytest.mark.parametrize("window", [DEV, PRE], ids=["development", "pre-window"])
-def test_the_same_core_serves_development_and_pre_window(reader_open, window):
+def test_the_same_core_serves_development_and_pre_window(window):
     end = window[1]
     world = [case(1, end), case(2, end, answer=None)]
-    seed = SEED if window is DEV else None
-    pool, reserved, counts = core(text_fake(world), world, span=window, seed=seed)
+    seed = None if window is PRE else DEFAULT
+    pool, reserved, counts = core(text_fake(world), world, span=window, frozen=seed)
     assert len(pool) + len(reserved) == 1 and counts["no_current_answer"] == 1
     assert counts["discussions"] == 2 and counts["eligible"] == 1
 
@@ -573,7 +598,7 @@ def pick(reserved: bool) -> int:
     return next(n for n in range(1, 200) if reserve.is_reserved(SEED, f"D_d{n}") is reserved)
 
 
-def test_reserved_and_pool_text_go_to_separate_lists(reader_open):
+def test_reserved_and_pool_text_go_to_separate_lists():
     r, p = pick(True), pick(False)
     world = [case(r), case(p)]
     overrides = {
@@ -586,42 +611,43 @@ def test_reserved_and_pool_text_go_to_separate_lists(reader_open):
     assert counts["reserved"] == 1 and counts["eligible"] == 2
 
 
-def test_a_planted_double_count_aborts(reader_open, monkeypatch):
+def test_a_planted_double_count_aborts(monkeypatch):
     def twice(counts, why):
         counts[why] += 2
 
-    monkeypatch.setattr(text, "_exclude", twice)
     world = [case(1, answer=None)]
+    frozen = frozen_for(world)
+    monkeypatch.setattr(text, "_exclude", twice)
     with pytest.raises(Aborted) as info:
-        core(text_fake(world), world)
+        core(text_fake(world), world, frozen=frozen)
     assert info.value.reason == Reason.COLLECTION_COUNT_MISMATCH
     assert not (paths.RAW_DIR / "text").exists()  # the core writes nothing
 
 
-def test_a_planted_double_count_end_to_end_writes_no_file(tmp_path, reader_open, monkeypatch):
+def test_a_planted_double_count_end_to_end_writes_no_file(tmp_path, monkeypatch):
+    run = Run(tmp_path, WORLD)  # D_d3 has no answer; the reserve step ran before the patch
     monkeypatch.setattr(
         text, "_exclude", lambda counts, why: counts.__setitem__(why, counts[why] + 2)
     )
-    run = Run(tmp_path, WORLD)  # D_d3 has no answer
     assert abort_of(run).reason == Reason.COLLECTION_COUNT_MISMATCH
     assert text_files() == [] and not (run.manifests / "text-development.json").exists()
 
 
-def test_the_count_invariant_holds_for_a_mixed_world(reader_open):
+def test_the_count_invariant_holds_for_a_mixed_world():
     world = [case(1), case(2, answer=None), case(3, locked=True, activeLockReason="SPAM")]
-    _, _, counts = core(text_fake(world), world, seed=None)
+    _, _, counts = core(text_fake(world), world, frozen=None)
     assert counts["discussions"] == 3
     assert (
         counts["eligible"] + counts["no_current_answer"] + counts["locked_spam_or_off_topic"] == 3
     )
 
 
-def test_an_answer_tree_that_does_not_hold_aborts_before_any_request(reader_open):
+def test_an_answer_tree_that_does_not_hold_aborts_before_any_request():
     d = case(1)
     d["comments"][0] = d["comments"][0] | {"isAnswer": False}
     gh = text_fake([d])
     with pytest.raises(Aborted) as info:
-        core(gh, [d])
+        core(gh, [d], frozen=None)  # the abort comes from the core, not from frozen_for
     assert info.value.reason == Reason.METADATA_NODE_INVALID and gh.requests == []
 
 
@@ -633,17 +659,23 @@ def world_bots(discussions: list[dict]) -> list[dict]:
 
 
 class Run:
-    """A phase 2 world on disk: frozen setup outputs, phase 1's raw file and manifest, a fake."""
+    """A world on disk: frozen setup outputs, phase 1's raw file and manifest, a fake.
 
-    def __init__(self, tmp_path, discussions, **options):
+    Three modes. N (default): phase 2, after the real reserve step ran on the untampered world in
+    a private folder (its stdout is swallowed), then the tampering options. S (`reserve_bytes=`):
+    the same, with those bytes as the reserve manifest and no reserve step. R (`phase="reserve"`):
+    the reserve step alone, tampering applied first. Build `Run` before patching anything the
+    reserve step uses."""
+
+    def __init__(self, tmp_path, discussions, phase="text", **options):
         self.discussions = discussions
+        self.phase = phase
         self.manifests = tmp_path / "manifests"
         self.manifests.mkdir(parents=True, exist_ok=True)
         self.options = options
-        self.gh = self._build()
+        self.gh = self._build(tmp_path)
 
-    def _build(self) -> FakeGitHub:
-        options = self.options
+    def _write_world(self, folder, options) -> dict:
         bots_doc = (
             SHARED
             | {"attempt": ATTEMPT, "bots": world_bots(self.discussions)}
@@ -658,29 +690,33 @@ class Run:
             "embedding.json": EMBEDDING,
         }
         for name, data in files.items():
-            (self.manifests / name).write_bytes(data)
-        frozen = {n: d for n, d in files.items() if n not in options.get("unfrozen", ())}
-        issue = {
-            "id": "I_1",
-            "comments": {
-                "totalCount": 1,
-                "pageInfo": {"hasNextPage": False, "endCursor": None},
-                "nodes": [stamp(FROZEN_AT, frozen, "IC_frozen")],
-            },
-        }
+            (folder / name).write_bytes(data)
         phase1 = {
             "attempt": ATTEMPT,
             "raw_file": RAW_NAME,
             "counts": {"listed": len(self.discussions), "bots": 0, "search_in_category": 0},
         } | options.get("phase1_changes", {})
         if not options.get("no_phase1"):
-            (self.manifests / collect.PHASE_MANIFEST).write_text(json.dumps(phase1))
-        if not options.get("no_raw"):
+            (folder / collect.PHASE_MANIFEST).write_text(json.dumps(phase1))
+        if options.get("no_raw"):  # the reserve step's run left one behind
+            (paths.RAW_DIR / "metadata" / RAW_NAME).unlink(missing_ok=True)
+        else:
             raw = options.get("raw", self.discussions)
             target = paths.RAW_DIR / "metadata"
             target.mkdir(parents=True, exist_ok=True)
             (target / RAW_NAME).write_text(json.dumps(raw), encoding="utf-8")
-        inner = text_fake(self.discussions, options.get("overrides"), options.get("events"))
+        return files
+
+    @staticmethod
+    def _fake(comments, inner=None) -> FakeGitHub:
+        issue = {
+            "id": "I_1",
+            "comments": {
+                "totalCount": len(comments),
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": comments,
+            },
+        }
 
         def respond(request):
             if request.target == protocol_timestamps._COMMENTS_QUERY:
@@ -689,10 +725,44 @@ class Run:
 
         return FakeGitHub(respond, version="2.99.0")
 
+    def _build(self, tmp_path) -> FakeGitHub:
+        options = self.options
+        unfrozen = options.get("unfrozen", ())
+        if self.phase == "reserve":
+            files = self._write_world(self.manifests, options)
+            frozen = {n: d for n, d in files.items() if n not in unfrozen}
+            return self._fake([stamp(FROZEN_AT, frozen, "IC_frozen")])
+        if "reserve_bytes" in options:
+            reserve_bytes = options["reserve_bytes"]
+        else:
+            private = tmp_path / "reserve-run"
+            private.mkdir()
+            clean_files = self._write_world(private, {})
+            gh = self._fake([stamp(FROZEN_AT, clean_files, "IC_frozen")])
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert collect_reserve(gh, clock, private, code_state=clean) == 0
+            reserve_bytes = (private / RESERVE_FILE).read_bytes()
+        if "reserve_changes" in options:
+            reserve_bytes = json.dumps(
+                options["reserve_changes"](json.loads(reserve_bytes))
+            ).encode()
+        files = self._write_world(self.manifests, options)
+        (self.manifests / RESERVE_FILE).write_bytes(reserve_bytes)
+        current = {n: (self.manifests / n).read_bytes() for n in (*files, RESERVE_FILE)}
+        frozen = {n: d for n, d in current.items() if n not in unfrozen}
+        comments = [
+            stamp(FROZEN_AT, {n: d for n, d in frozen.items() if n != RESERVE_FILE}, "IC_frozen"),
+            stamp(RESERVE_AT, frozen, "IC_reserve"),
+        ]
+        inner = text_fake(self.discussions, options.get("overrides"), options.get("events"))
+        return self._fake(comments, inner)
+
     def attempt_id(self) -> str:
         return entries(self.manifests)[-1]["attempt"]
 
     def go(self):
+        if self.phase == "reserve":
+            return collect_reserve(self.gh, clock, self.manifests, code_state=clean)
         return collect_text(self.gh, clock, self.manifests, code_state=clean)
 
 
@@ -726,35 +796,28 @@ def test_phase_2_refuses_with_no_other_request_unless_every_text_setup_output_is
     assert text_files() == [] and not (paths.RAW_DIR / "text").exists()
 
 
-def test_with_every_text_setup_output_frozen_the_run_gets_past_the_gate(tmp_path):
-    run = Run(tmp_path, WORLD)
-    with pytest.raises(Refused) as info:  # the closed reserve gate, not the setup gate
-        run.go()
-    assert info.value.reason == Reason.RESERVE_MISSING
-
-
-def test_a_live_shaped_run_refuses_at_the_first_text_request_and_writes_no_text(tmp_path):
-    run = Run(tmp_path, WORLD)
-    with pytest.raises(Refused):
-        run.go()
-    assert [r.target for r in run.gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
-    last = entries(run.manifests)[-1]
-    assert (last["outcome"], last["reason"], last["counts"]) == ("refused", "reserve_missing", {})
-    assert not (paths.RAW_DIR / "text").exists()
-    assert not (run.manifests / "text-development.json").exists()
-
-
-def test_phase_2_records_each_required_files_admitting_and_attesting_comment(tmp_path, reader_open):
+def test_phase_2_records_each_required_files_admitting_and_attesting_comment(tmp_path):
     run = Run(tmp_path, WORLD)
     run.go()
     gate = json.loads((run.manifests / "text-development.json").read_text(encoding="utf-8"))["gate"]
-    one_comment = {"comment_id": "IC_frozen", "created_at": FROZEN_AT}
+    setup = {"comment_id": "IC_frozen", "created_at": FROZEN_AT}
+    reserve_comment = {"comment_id": "IC_reserve", "created_at": RESERVE_AT}
     assert gate == {
-        name: {"admitting": one_comment, "attesting": one_comment} for name in SETUP_FILES
-    }
+        name: {"admitting": reserve_comment, "attesting": setup}
+        for name in SETUP_FILES
+        if name != RESERVE_FILE
+    } | {RESERVE_FILE: {"admitting": reserve_comment, "attesting": reserve_comment}}
 
 
-def test_phase_2_makes_no_rest_or_remote_main_request(tmp_path, reader_open):
+def test_the_text_manifest_records_the_reserve_manifests_freeze_comment(tmp_path):
+    run = Run(tmp_path, WORLD)
+    run.go()
+    gate = read_json(run.manifests / "text-development.json")["gate"]
+    cited = {"comment_id": "IC_reserve", "created_at": RESERVE_AT}
+    assert gate[RESERVE_FILE] == {"admitting": cited, "attesting": cited}
+
+
+def test_phase_2_makes_no_rest_or_remote_main_request(tmp_path):
     run = Run(tmp_path, WORLD)
     run.go()
     assert {r.operation for r in run.gh.requests} == {"graphql"}
@@ -772,9 +835,7 @@ BAD_ROSTERS = [
 
 
 @pytest.mark.parametrize(("roster", "detail"), BAD_ROSTERS, ids=lambda v: str(v)[:20])
-def test_phase_2_aborts_on_a_bad_roster_before_any_text_request(
-    tmp_path, reader_open, roster, detail
-):
+def test_phase_2_aborts_on_a_bad_roster_before_any_text_request(tmp_path, roster, detail):
     ids = PINNED_IDS | {"corpus_sha": PINNED_SHA}
     if roster is not None:
         ids["roster"] = roster
@@ -784,9 +845,7 @@ def test_phase_2_aborts_on_a_bad_roster_before_any_text_request(
     assert requested(run.gh) == []
 
 
-def test_phase_2_aborts_on_a_duplicate_key_in_identities_before_any_text_request(
-    tmp_path, reader_open
-):
+def test_phase_2_aborts_on_a_duplicate_key_in_identities_before_any_text_request(tmp_path):
     """Pinned as `unexpected_error` (a classified reason is issue #103); no value is shown."""
     dup = b'{"category_node_id": "DIC_pinned", "category_node_id": "SENTINEL-dup-key"}'
     run = Run(tmp_path, WORLD, identities=dup)
@@ -827,7 +886,7 @@ BAD_BOTS = [
 @pytest.mark.parametrize(
     ("options", "detail"), BAD_BOTS, ids=[str(i) for i in range(len(BAD_BOTS))]
 )
-def test_a_malformed_frozen_bots_json_aborts(tmp_path, reader_open, options, detail):
+def test_a_malformed_frozen_bots_json_aborts(tmp_path, options, detail):
     run = Run(tmp_path, WORLD, **options)
     error = abort_of(run)
     assert (error.reason, error.detail) == (Reason.BOTS_INVALID, detail)
@@ -858,20 +917,20 @@ UNBOUND = [
 
 
 @pytest.mark.parametrize(("options", "detail"), UNBOUND, ids=[str(i) for i in range(len(UNBOUND))])
-def test_phase_2_aborts_unless_the_raw_metadata_is_bound(tmp_path, reader_open, options, detail):
+def test_phase_2_aborts_unless_the_raw_metadata_is_bound(tmp_path, options, detail):
     run = Run(tmp_path, WORLD, **options)
     error = abort_of(run)
     assert (error.reason, error.detail) == (Reason.METADATA_RAW_UNBOUND, detail)
     assert requested(run.gh) == []
 
 
-def test_a_bot_that_the_raw_file_shows_but_bots_json_lacks_is_unbound(tmp_path, reader_open):
+def test_a_bot_that_the_raw_file_shows_but_bots_json_lacks_is_unbound(tmp_path):
     world = [case(1, author=bot("a-bot", 9))]
     run = Run(tmp_path, world, bots_changes={"bots": []})
     assert abort_of(run).detail == Detail.RAW_BOTS_DIFFER
 
 
-def test_the_binding_passes_when_everything_matches(tmp_path, reader_open):
+def test_the_binding_passes_when_everything_matches(tmp_path):
     run = Run(tmp_path, [case(1, author=bot("a-bot", 9))])
     assert run.go() == 0
 
@@ -887,19 +946,20 @@ def test_the_binding_passes_when_everything_matches(tmp_path, reader_open):
     ids=["extra-key", "bad-scalar", "at-the-end", "before-the-start"],
 )
 def test_a_raw_record_that_does_not_rebuild_or_lies_outside_the_window_aborts(
-    tmp_path, reader_open, change, reason
+    tmp_path, change, reason
 ):
-    run = Run(tmp_path, [change(case(1))])
+    # skip mode: phase 2 must abort on the raw file before it reads the reserve manifest
+    run = Run(tmp_path, [change(case(1))], reserve_bytes=b"{}\n")
     assert abort_of(run).reason == reason
     assert requested(run.gh) == []
 
 
-def test_a_raw_file_that_is_not_a_list_of_records_aborts(tmp_path, reader_open):
+def test_a_raw_file_that_is_not_a_list_of_records_aborts(tmp_path):
     run = Run(tmp_path, WORLD, raw={"not": "a list"})
     assert abort_of(run).reason == Reason.METADATA_NODE_INVALID
 
 
-def test_a_raw_file_with_a_repeated_key_aborts(tmp_path, reader_open):
+def test_a_raw_file_with_a_repeated_key_aborts(tmp_path):
     run = Run(tmp_path, WORLD)
     (paths.RAW_DIR / "metadata" / RAW_NAME).write_text('[{"id": "a", "id": "b"}]')
     assert abort_of(run).reason == Reason.METADATA_NODE_INVALID
@@ -912,7 +972,7 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_reserved_and_pool_text_go_to_separate_files(tmp_path, reader_open):
+def test_reserved_and_pool_text_go_to_separate_files(tmp_path):
     r, p = pick(True), pick(False)
     world = [case(r), case(p)]
     nodes = text_nodes(world)
@@ -930,7 +990,7 @@ def test_reserved_and_pool_text_go_to_separate_files(tmp_path, reader_open):
     assert "SENTINEL-reserved" in kept and "SENTINEL-pool" not in kept
 
 
-def test_the_manifest_records_every_exclusion_reason_including_zero(tmp_path, reader_open):
+def test_the_manifest_records_every_exclusion_reason_including_zero(tmp_path):
     run = Run(tmp_path, [case(1)])
     run.go()
     counts = read_json(run.manifests / "text-development.json")["counts"]
@@ -938,7 +998,7 @@ def test_the_manifest_records_every_exclusion_reason_including_zero(tmp_path, re
     assert counts["eligible"] == 1 and counts["no_current_answer"] == 0
 
 
-def test_the_attempt_log_counts_are_the_manifest_counts(tmp_path, reader_open):
+def test_the_attempt_log_counts_are_the_manifest_counts(tmp_path):
     run = Run(tmp_path, WORLD)
     run.go()
     outcome = entries(run.manifests)[-1]
@@ -959,7 +1019,7 @@ def test_every_exclusion_key_is_a_permitted_count():
     }
 
 
-def test_the_manifest_records_provenance(tmp_path, reader_open):
+def test_the_manifest_records_provenance(tmp_path):
     run = Run(tmp_path, WORLD)
     run.go()
     manifest = read_json(run.manifests / "text-development.json")
@@ -1024,7 +1084,7 @@ def leaves(value, path: tuple = ()):
         yield path, value
 
 
-def test_the_manifest_holds_counts_and_identifiers_only(tmp_path, reader_open):
+def test_the_manifest_holds_counts_and_identifiers_only(tmp_path):
     run = Run(tmp_path, WORLD)
     run.go()
     manifest = read_json(run.manifests / "text-development.json")
@@ -1038,9 +1098,7 @@ def test_the_manifest_holds_counts_and_identifiers_only(tmp_path, reader_open):
     assert "D_d" not in json.dumps(manifest)
 
 
-def test_the_completion_line_and_the_commit_instruction_are_all_that_is_printed(
-    tmp_path, reader_open, capsys
-):
+def test_the_completion_line_and_the_commit_instruction_are_all_that_is_printed(tmp_path, capsys):
     Run(tmp_path, WORLD).go()
     out = capsys.readouterr().out.splitlines()
     assert re.fullmatch(
@@ -1052,7 +1110,7 @@ def test_the_completion_line_and_the_commit_instruction_are_all_that_is_printed(
     assert len(out) == 2
 
 
-def test_an_abort_records_counts_so_far_and_writes_no_text_file(tmp_path, reader_open):
+def test_an_abort_records_counts_so_far_and_writes_no_text_file(tmp_path):
     world = [case(1), case(2)]
     boom = TransportError(1, category="server_error")
     run = Run(tmp_path, world, overrides={"D_d2": boom})
@@ -1064,7 +1122,7 @@ def test_an_abort_records_counts_so_far_and_writes_no_text_file(tmp_path, reader
     assert text_files() == [] and not (run.manifests / "text-development.json").exists()
 
 
-def test_a_failed_second_write_leaves_no_text_file(tmp_path, reader_open, monkeypatch):
+def test_a_failed_second_write_leaves_no_text_file(tmp_path, monkeypatch):
     real, calls = collect.write_atomic, []
 
     def fail_second(path, content):
@@ -1073,16 +1131,18 @@ def test_a_failed_second_write_leaves_no_text_file(tmp_path, reader_open, monkey
             raise OSError("disk full")
         real(path, content)
 
+    run = Run(tmp_path, WORLD)  # its reserve step has already written; patch afterwards
     monkeypatch.setattr(collect, "write_atomic", fail_second)
-    run = Run(tmp_path, WORLD)
     with pytest.raises(OSError):
         run.go()
-    assert len(calls) == 2
+    # the pool file was written, then the reserved file failed and the pool file was deleted
+    assert len(calls) == 2 and calls[0].parent.name == "text"
+    assert calls[-1].name.endswith("-reserved.json")
     assert text_files() == [] and not (run.manifests / "text-development.json").exists()
     assert entries(run.manifests)[-1]["outcome"] == "aborted"
 
 
-def test_a_failed_manifest_write_leaves_neither_text_file(tmp_path, reader_open, monkeypatch):
+def test_a_failed_manifest_write_leaves_neither_text_file(tmp_path, monkeypatch):
     real, calls = collect.write_atomic, []
 
     def fail_third(path, content):
@@ -1091,10 +1151,11 @@ def test_a_failed_manifest_write_leaves_neither_text_file(tmp_path, reader_open,
             raise OSError("disk full")
         real(path, content)
 
-    monkeypatch.setattr(collect, "write_atomic", fail_third)
     run = Run(tmp_path, WORLD)
+    monkeypatch.setattr(collect, "write_atomic", fail_third)
     with pytest.raises(OSError):
         run.go()
+    assert len(calls) == 3 and calls[-1].name == "text-development.json"
     assert text_files() == [] and not (run.manifests / "text-development.json").exists()
 
 
@@ -1166,9 +1227,7 @@ def leak_run(tmp_path, monkeypatch, failure=None):
     return run
 
 
-def test_no_sentinel_outside_the_raw_text_files_on_success(
-    tmp_path, reader_open, monkeypatch, capsys, caplog
-):
+def test_no_sentinel_outside_the_raw_text_files_on_success(tmp_path, monkeypatch, capsys, caplog):
     run = leak_run(tmp_path, monkeypatch)
     assert cli.main(["collect", "text"]) == 0
     raw = "".join(p.read_text(encoding="utf-8") for p in text_files())
@@ -1184,9 +1243,7 @@ def test_no_sentinel_outside_the_raw_text_files_on_success(
 @pytest.mark.parametrize(
     "failure", ["transport_error", "graphql_error_with_partial_data", "malformed_node"]
 )
-def test_no_sentinel_leaks_when_a_text_fetch_fails(
-    tmp_path, reader_open, monkeypatch, capsys, caplog, failure
-):
+def test_no_sentinel_leaks_when_a_text_fetch_fails(tmp_path, monkeypatch, capsys, caplog, failure):
     """The failing node is the last one; the nodes before it held sentinel text (S7)."""
     leak_run(tmp_path, monkeypatch, failure)
     assert cli.main(["collect", "text"]) == 1

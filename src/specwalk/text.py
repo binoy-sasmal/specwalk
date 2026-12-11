@@ -1,9 +1,13 @@
 """Collector phase 2: discussion text for the development window (ADR 0045, #13 and #14).
 
-Phase 2 binds to phase 1's raw metadata, applies the section 5 eligibility and the time rule, fixes
-the P1a reserve before any text is requested, then fetches each kept node by ID through one
-sanctioned reader. Text goes only to gitignored raw files, reserved and pool text to separate
-ones; the committed manifest holds counts, hashes and identifiers. Nothing read here is printed.
+Phase 2 binds to phase 1's raw metadata, applies the section 5 eligibility and the time rule,
+checks the P1a reserve against the frozen reserve manifest before any text is requested, then
+fetches each kept node by ID through one sanctioned reader. Text goes only to gitignored raw files,
+reserved and pool text to separate ones; the committed manifest holds counts, hashes and
+identifiers. Nothing read here is printed.
+
+`collect_reserve` (#104, ADR 0047) fixes the reserve from phase 1's metadata alone, before any text
+exists, and writes `manifests/reserve-development.json`: counts and list hashes, never IDs.
 """
 
 import hashlib
@@ -13,6 +17,7 @@ from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 from specwalk import paths, reserve
 from specwalk.attempts import (
@@ -20,7 +25,6 @@ from specwalk.attempts import (
     Command,
     Detail,
     Reason,
-    Refused,
     attempt,
     require_counts,
 )
@@ -84,11 +88,6 @@ class Read(Enum):
     ANSWER_CHANGED = "answer_changed"  # the answer is no longer chosen, or a reply now is
 
 
-def _reserve_ready() -> bool:
-    # shortcut: no P1a reserve manifest is defined yet (O1); the reserve ticket replaces this check
-    return False
-
-
 def _invalid() -> Aborted:
     return Aborted(Reason.TEXT_NODE_INVALID)
 
@@ -100,11 +99,10 @@ def _same_edit(a: object, b: object) -> bool:
 def _read_text(gh: GitHub, meta: dict, end: datetime, role: str) -> dict | Read:
     """The text of one node, or why it can't be used. The only function that sends the text query.
 
-    Refuses while the P1a reserve manifest doesn't exist, and aborts before sending for a node
-    that fails the time rule against phase 1's metadata. `role` is question, answer or reply.
+    Aborts before sending for a node that fails the time rule against phase 1's metadata. `role`
+    is question, answer or reply. The reserve gate is not here: `collect_text` requires the frozen
+    reserve manifest and `select_and_fetch` checks membership before the first call (ADR 0047).
     """
-    if not _reserve_ready():
-        raise Refused(Reason.RESERVE_MISSING)
     if not passes_time_rule(meta, end):
         raise Aborted(Reason.TEXT_OUTSIDE_TIME_RULE)
     try:
@@ -174,21 +172,16 @@ def _exclude(counts: dict[str, int], why: Exclusion) -> None:
     counts[why] += 1
 
 
-def select_and_fetch(
-    gh: GitHub,
+def _screen(
     discussions: list[dict],
-    span: Span,
+    end: datetime,
     roster: frozenset[int],
     bots: frozenset[int],
-    reserve_seed: str | None,
     counts: dict[str, int],
-) -> tuple[list[dict], list[dict]]:
-    """The window-parameterised core: eligibility, the reserve, then the text of each eligible
-    case. Returns (pool cases, reserved cases), each sorted by ID, and fills `counts` in place so
-    an abort records how far it got. `reserve_seed` None means no reserve (the pre-window pool,
-    O11)."""
-    end = span[1]
-    counts.update(dict.fromkeys((*_COUNT_KEYS, *(e.value for e in Exclusion)), 0))
+) -> list[tuple[dict, object]]:
+    """Eligibility from metadata alone: the kept (discussion, plan) pairs. Zeroes the exclusion
+    counts, sets `discussions` and counts each exclusion. Phase 2 and the reserve step share it."""
+    counts.update(dict.fromkeys((e.value for e in Exclusion), 0))
     counts["discussions"] = len(discussions)
     kept = []
     for discussion in discussions:
@@ -198,12 +191,58 @@ def select_and_fetch(
             kept.append((discussion, text_plan(discussion, end)))
         else:
             _exclude(counts, why)
-    # Membership is fixed from the IDs alone, before the first text request.
-    reserved_ids = {
-        d["id"]
-        for d, _ in kept
-        if reserve_seed is not None and reserve.is_reserved(reserve_seed, d["id"])
+    return kept
+
+
+def _reserve_record(seed: str, discussions: int, ids: list[str]) -> tuple[dict, set[str]]:
+    """The reserve manifest's counts and list hashes for the metadata-eligible `ids`, and the
+    reserved set. Asks `reserve.is_reserved` once per ID."""
+    reserved = {i for i in ids if reserve.is_reserved(seed, i)}
+    other = [i for i in ids if i not in reserved]
+    record = {
+        "counts": {
+            "discussions": discussions,
+            "metadata_eligible": len(ids),
+            "reserved": len(reserved),
+            "not_reserved": len(other),
+        },
+        "ids_sha256": {
+            "reserved": reserve.list_sha256(sorted(reserved)),
+            "not_reserved": reserve.list_sha256(other),
+        },
     }
+    return record, reserved
+
+
+def select_and_fetch(
+    gh: GitHub,
+    discussions: list[dict],
+    span: Span,
+    roster: frozenset[int],
+    bots: frozenset[int],
+    frozen_reserve: dict | None,
+    counts: dict[str, int],
+) -> tuple[list[dict], list[dict]]:
+    """The window-parameterised core: eligibility, the reserve, then the text of each eligible
+    case. Returns (pool cases, reserved cases), each sorted by ID, and fills `counts` in place so
+    an abort records how far it got. `frozen_reserve` holds the manifest's `seed`, `counts` and
+    `ids_sha256`; None means no reserve (the pre-window pool, O11). The core has no window guard
+    of its own: for the development window only `collect_text` passes the verified manifest."""
+    end = span[1]
+    counts.update(dict.fromkeys(_COUNT_KEYS, 0))
+    kept = _screen(discussions, end, roster, bots, counts)
+    # Membership is fixed from the IDs alone, before the first text request, and must be the
+    # frozen manifest's.
+    reserved_ids: set[str] = set()
+    if frozen_reserve is not None:
+        record, reserved_ids = _reserve_record(
+            frozen_reserve["seed"], len(discussions), [d["id"] for d, _ in kept]
+        )
+        unbound = Reason.RESERVE_UNBOUND
+        if record["counts"] != frozen_reserve["counts"]:
+            raise Aborted(unbound, Detail.RESERVE_COUNTS_DIFFER)
+        if record["ids_sha256"] != frozen_reserve["ids_sha256"]:
+            raise Aborted(unbound, Detail.RESERVE_IDS_DIFFER)
     pool, reserved = [], []
     for discussion, plan in kept:
         why, texts, dropped = _fetch_case(gh, plan, end)
@@ -343,38 +382,200 @@ def _completion_line(counts: dict[str, int]) -> str:
     )
 
 
+class _Phase1(NamedTuple):
+    gate: dict
+    verified: dict[str, bytes]
+    identities: dict
+    roster: frozenset[int]
+    bots: list[dict]
+    attempt: str
+    extracted_at: str
+    raw_name: str
+    raw: bytes
+    records: list[dict]
+
+
+def _phase_1_input(gh: GitHub, phase: Phase, manifests_dir: Path) -> _Phase1:
+    """The gate, then phase 1's bots, manifest and raw file, bound to each other (ADR 0045)."""
+    gate, verified = require_frozen(phase, fetch_comments(gh), manifests_dir)
+    identities = _pinned_identities(verified)
+    roster = roster_ids(identities)
+    bots, metadata_attempt, metadata_extracted_at = _bots(verified["bots.json"])
+    listed = _listed_by_phase_1(manifests_dir, metadata_attempt)
+    raw_name = f"{WINDOW}-{metadata_attempt}.json"
+    try:
+        raw = (paths.RAW_DIR / "metadata" / raw_name).read_bytes()
+    except OSError:
+        raise Aborted(Reason.METADATA_RAW_UNBOUND, Detail.RAW_FILE_MISSING) from None
+    records = _raw_metadata(raw, WINDOWS[WINDOW], identities["category_node_id"], listed, bots)
+    return _Phase1(
+        gate,
+        verified,
+        identities,
+        roster,
+        bots,
+        metadata_attempt,
+        metadata_extracted_at,
+        raw_name,
+        raw,
+        records,
+    )
+
+
+def _window_record() -> dict:
+    span = WINDOWS[WINDOW]
+    return {"name": WINDOW, "start": iso_z(span[0]), "end": iso_z(span[1])}
+
+
+RESERVE_MANIFEST = "reserve-development.json"
+_RESERVE_KEYS = frozenset(
+    {
+        "extracted_at",
+        "gh_version",
+        "specwalk_commit",
+        "corpus_sha",
+        "attempt",
+        "metadata_attempt",
+        "metadata_extracted_at",
+        "window",
+        "gate",
+        "metadata_raw",
+        "seed",
+        "counts",
+        "ids_sha256",
+    }
+)
+_COUNT_NAMES = frozenset({"discussions", "metadata_eligible", "reserved", "not_reserved"})
+_SEED = re.compile(r"[0-9a-f]{16}")
+_SHA40 = re.compile(r"[0-9a-f]{40}")
+_SHA64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _is(pattern: re.Pattern, value: object) -> bool:
+    return isinstance(value, str) and bool(pattern.fullmatch(value))
+
+
+def _frozen_reserve(
+    data: bytes, identities: dict, metadata_attempt: str, raw_name: str, raw: bytes
+) -> dict:
+    """The gate-verified reserve manifest, checked in order: its shape, its seed and corpus, then
+    that it was made from this run's inputs. Returns it; membership is checked by the core."""
+    malformed = Aborted(Reason.RESERVE_UNBOUND, Detail.RESERVE_MALFORMED)
+    try:
+        doc = json.loads(data, object_pairs_hook=_unique_pairs)
+    except ValueError:
+        raise malformed from None
+    if not (isinstance(doc, dict) and set(doc) == _RESERVE_KEYS):
+        raise malformed
+    counts, hashes, source = doc["counts"], doc["ids_sha256"], doc["metadata_raw"]
+    if not (
+        _is(_SEED, doc["seed"])
+        and _is(_SHA40, doc["corpus_sha"])
+        and isinstance(counts, dict)
+        and set(counts) == _COUNT_NAMES
+        and all(type(n) is int and n >= 0 for n in counts.values())
+        and isinstance(hashes, dict)
+        and set(hashes) == {"reserved", "not_reserved"}
+        and all(_is(_SHA64, h) for h in hashes.values())
+        and isinstance(source, dict)
+        and set(source) == {"file", "sha256"}
+        and all(isinstance(v, str) for v in source.values())
+    ):
+        raise malformed
+    if doc["corpus_sha"] != identities["corpus_sha"] or doc["seed"] != reserve.seed(
+        identities["corpus_sha"]
+    ):
+        raise Aborted(Reason.RESERVE_UNBOUND, Detail.SEED_DIFFERS)
+    if (doc["metadata_attempt"], doc["metadata_raw"], doc["window"]) != (
+        metadata_attempt,
+        {"file": raw_name, "sha256": _sha256(raw)},
+        _window_record(),
+    ):
+        raise Aborted(Reason.RESERVE_UNBOUND, Detail.RESERVE_INPUT_DIFFERS)
+    return doc
+
+
+def collect_reserve(
+    gh: GitHub,
+    clock: Clock = utc_now,
+    manifests_dir: Path | None = None,
+    code_state: Callable[[], str] = clean_head,
+) -> int:
+    """`specwalk collect reserve`: fixes the P1a reserve from phase 1's metadata, before any text
+    exists, and writes `manifests/reserve-development.json` (counts and list hashes, no IDs)."""
+    manifests_dir = paths.MANIFESTS_DIR if manifests_dir is None else manifests_dir
+    log = manifests_dir / "attempts.jsonl"
+    with attempt(log, clock, Command.COLLECT_RESERVE, phase=Phase.RESERVE, window=WINDOW) as run:
+        specwalk_commit = code_state()
+        p1 = _phase_1_input(gh, Phase.RESERVE, manifests_dir)
+        scratch: dict[str, int] = {}
+        end = WINDOWS[WINDOW][1]
+        bot_ids = frozenset(b["database_id"] for b in p1.bots)
+        kept = _screen(p1.records, end, p1.roster, bot_ids, scratch)
+        record, _ = _reserve_record(
+            reserve.seed(p1.identities["corpus_sha"]),
+            len(p1.records),
+            [d["id"] for d, _ in kept],
+        )
+        counts = record["counts"]
+        if len(p1.records) != len(kept) + sum(scratch[e.value] for e in Exclusion) or (
+            counts["reserved"] + counts["not_reserved"] != len(kept)
+        ):
+            raise Aborted(Reason.COLLECTION_COUNT_MISMATCH)
+        run.counts = counts
+        require_counts(Command.COLLECT_RESERVE, run.counts)  # before any file is written
+        shared = shared_fields(clock, gh, specwalk_commit, p1.identities["corpus_sha"])
+        shared["attempt"] = run.id
+        manifest = shared | {
+            "metadata_attempt": p1.attempt,
+            "metadata_extracted_at": p1.extracted_at,
+            "window": _window_record(),
+            "gate": p1.gate,
+            "metadata_raw": {"file": p1.raw_name, "sha256": _sha256(p1.raw)},
+            "seed": reserve.seed(p1.identities["corpus_sha"]),
+            "counts": counts,
+            "ids_sha256": record["ids_sha256"],
+        }
+        _write_json(manifests_dir / RESERVE_MANIFEST, manifest)
+    print(
+        f"reserve fixed: {counts['discussions']} discussions, "
+        f"{counts['metadata_eligible']} eligible at metadata time, "
+        f"{counts['reserved']} reserved, {counts['not_reserved']} not reserved"
+    )
+    print(
+        f"next: commit manifests/{RESERVE_MANIFEST} and merge it to main; "
+        "phase 2 refuses until it is frozen"
+    )
+    return 0
+
+
 def collect_text(
     gh: GitHub,
     clock: Clock = utc_now,
     manifests_dir: Path | None = None,
     code_state: Callable[[], str] = clean_head,
 ) -> int:
-    """`specwalk collect text`: phase 2 for the development window, after phase 1's bot list is
-    merged. Today the reader always refuses (O1), so a live run stops at its first text request."""
+    """`specwalk collect text`: phase 2 for the development window, after phase 1's bot list and the
+    reserve manifest are merged and frozen. Membership is checked against the manifest before the
+    first text request."""
     manifests_dir = paths.MANIFESTS_DIR if manifests_dir is None else manifests_dir
     log = manifests_dir / "attempts.jsonl"
     with attempt(log, clock, Command.COLLECT_TEXT, phase=Phase.TEXT, window=WINDOW) as run:
         specwalk_commit = code_state()
-        gate, verified = require_frozen(Phase.TEXT, fetch_comments(gh), manifests_dir)
-        identities = _pinned_identities(verified)
-        roster = roster_ids(identities)
-        bots, metadata_attempt, metadata_extracted_at = _bots(verified["bots.json"])
-        listed = _listed_by_phase_1(manifests_dir, metadata_attempt)
-        raw_name = f"{WINDOW}-{metadata_attempt}.json"
-        try:
-            raw = (paths.RAW_DIR / "metadata" / raw_name).read_bytes()
-        except OSError:
-            raise Aborted(Reason.METADATA_RAW_UNBOUND, Detail.RAW_FILE_MISSING) from None
+        p1 = _phase_1_input(gh, Phase.TEXT, manifests_dir)
+        gate, verified, identities = p1.gate, p1.verified, p1.identities
+        frozen = _frozen_reserve(
+            verified[RESERVE_MANIFEST], identities, p1.attempt, p1.raw_name, p1.raw
+        )
         span = WINDOWS[WINDOW]
-        records = _raw_metadata(raw, span, identities["category_node_id"], listed, bots)
         run.counts = {}  # select_and_fetch fills it, so an abort records how far it got
         pool, reserved = select_and_fetch(
             gh,
-            records,
+            p1.records,
             span,
-            roster,
-            frozenset(b["database_id"] for b in bots),
-            reserve.seed(identities["corpus_sha"]),
+            p1.roster,
+            frozenset(b["database_id"] for b in p1.bots),
+            frozen,
             run.counts,
         )
         require_counts(Command.COLLECT_TEXT, run.counts)  # before any file is written
@@ -387,12 +588,12 @@ def collect_text(
             "reserved": (folder / f"{WINDOW}-{run.id}-reserved.json", reserved),
         }
         manifest = shared | {
-            "metadata_attempt": metadata_attempt,
-            "metadata_extracted_at": metadata_extracted_at,
-            "window": {"name": WINDOW, "start": iso_z(span[0]), "end": iso_z(span[1])},
+            "metadata_attempt": p1.attempt,
+            "metadata_extracted_at": p1.extracted_at,
+            "window": _window_record(),
             "gate": gate,
             "counts": run.counts,
-            "metadata_raw": {"file": raw_name, "sha256": _sha256(raw)},
+            "metadata_raw": {"file": p1.raw_name, "sha256": _sha256(p1.raw)},
             "override": {
                 "file": override,
                 "sha256": None if override is None else _sha256(verified[override]),

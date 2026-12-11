@@ -168,6 +168,11 @@ def test_detail_comes_from_a_closed_set():
         "raw_bots_differ",
         "raw_category_differs",
         "raw_duplicate_id",
+        "reserve_malformed",
+        "seed_differs",
+        "reserve_input_differs",
+        "reserve_counts_differ",
+        "reserve_ids_differ",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
