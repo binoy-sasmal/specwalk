@@ -20,7 +20,7 @@ from specwalk.protocol_timestamps import Timestamp, counted_timestamps
 class Phase(StrEnum):
     METADATA = "metadata"  # development metadata collection (phase 1, #12)
     RESERVE = "reserve"  # the P1a reserve step (#104): it can't need its own output
-    TEXT = "text"  # any discussion text fetch: development phase 2 (#13), the persona pool
+    TEXT = "text"  # any text fetch: development phase 2 (#13), the persona pool; needs the reserve manifest too (ADR 0047)
 
 
 # `attempts.jsonl` and `stage-a.md` are never required.
