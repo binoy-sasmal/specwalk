@@ -511,11 +511,11 @@ def test_label_view_shows_titles_and_bodies_only(tmp_path):
 
 
 def test_label_view_escapes_control_characters(tmp_path):
-    w = drawn(tmp_path, title="\x1b[2J t", body="a b c‮ d")
+    w = drawn(tmp_path, title="\x1b[2J t", body="a\u2028b\u2029c\u202e d")
     view = w.label(["q"])
     for escaped in ("\\u001b[2J", "\\u2028", "\\u2029", "\\u202e"):
         assert escaped in view
-    assert not any(ch in view for ch in ("\x1b", " ", " ", "‮"))
+    assert not any(ch in view for ch in ("\x1b", "\u2028", "\u2029", "\u202e"))
 
 
 def test_labels_file_holds_no_text(tmp_path):
@@ -688,8 +688,9 @@ def test_label_aborts_when_the_pool_file_differs_or_is_the_reserved_one(tmp_path
         lambda rows: rows.append(dict(rows[0])),
         lambda rows: rows[0].update(same="yes"),
         lambda rows: rows[0].update(extra=1),
+        lambda rows: rows[0].update(at="yesterday"),
     ],
-    ids=["unknown-pair", "duplicate-pair", "non-boolean", "extra-key"],
+    ids=["unknown-pair", "duplicate-pair", "non-boolean", "extra-key", "bad-time"],
 )
 def test_label_aborts_on_invalid_labels_file(tmp_path, edit):
     w = drawn(tmp_path)

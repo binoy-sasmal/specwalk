@@ -161,5 +161,5 @@ def test_label_order_ignores_quintile():
 
 
 def test_shown_escapes_control_format_and_line_separators_but_not_lf_or_tab():
-    out = duplicates.shown("\x1b[2J a b c‮\n\td")
+    out = duplicates.shown("\x1b[2J a\u2028b\u2029c\u202e\n\td")
     assert out == "\\u001b[2J a\\u2028b\\u2029c\\u202e\n\td"

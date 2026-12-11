@@ -35,6 +35,7 @@ _POOL_NAME = re.compile(r"development-[0-9a-f]{32}\.json")
 _PAIR_KEYS = frozenset({"a", "b", "minhash", "cosine", "score", "quintile"})
 _LABEL_KEYS = frozenset({"a", "b", "same", "at"})
 _RECORD_KEYS = frozenset({"id", "question", "answer", "replies"})
+_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _PROMPT = "same information need under compatible conditions? [y/n/q] "
 
 
@@ -346,6 +347,7 @@ def _labels(path: Path, known: set[tuple[str, str]]) -> dict[tuple[str, str], bo
             and isinstance(row["b"], str)
             and type(row["same"]) is bool
             and isinstance(row["at"], str)
+            and _TIME.fullmatch(row["at"])
         ):
             raise invalid
         key = (row["a"], row["b"])

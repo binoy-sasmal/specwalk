@@ -4,7 +4,7 @@
 
 ## Context
 
-Pre-registration §7.9 tunes the duplicate thresholds on 100 development pairs the author labels: score every non-reserved eligible pair with both measures (§7.5), draw 20 per score quintile by the §16 row of 2026-12-10, and let the author answer "same information need under compatible conditions" yes or no, seeing the asker-visible text only. The row fixes the draw (score = the larger of MinHash and cosine, rounded to 6 places; quintiles by rank; hash order within a quintile). It leaves open the text, the normalisation, the MinHash family, the cosine arithmetic and the labelling view. This ADR fixes them. Three owner confirmations of 2026-12-11 (#120) apply: O3 (the form's fixed text stays in the body), O5 and O6 (below), and O8 (the console exception).
+Pre-registration §7.9 tunes the duplicate thresholds on 100 development pairs the author labels: score every non-reserved eligible pair with both measures (§7.5), draw 20 per score quintile by the §16 row of 2026-12-10, and let the author answer "same information need under compatible conditions" yes or no, seeing the asker-visible text only. The row fixes the draw (score = the larger of MinHash and cosine, rounded to 6 places; quintiles by rank; hash order within a quintile). It leaves open the text, the normalisation, the MinHash family, the cosine arithmetic and the labelling view. This ADR fixes them. Four owner confirmations of 2026-12-11 (#120) apply: O3 (the form's fixed text stays in the body), O5 (the §8 judgeability-sample record does not carry the D1 note; this PR does not touch it), O6 (the labels hash is committed before the threshold choice, in the threshold ticket) and O8 (the console exception).
 
 ## Decision
 

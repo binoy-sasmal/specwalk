@@ -190,6 +190,8 @@ def test_text_phase_refuses_a_missing_platform_list_and_the_metadata_phase_ignor
         b'{"override_file": "platforms.json"}',  # a required file is not an override
         b'{"override_file": "bots.json"}',
         b'{"override_file": "reserve-development.json"}',
+        b'{"override_file": "text-development.json"}',  # another phase's required file
+        b'{"override_file": "tuning-draw-development.json"}',
         b'["override_file"]',
         b"not json",
     ],
@@ -204,6 +206,8 @@ def test_text_phase_refuses_a_missing_platform_list_and_the_metadata_phase_ignor
         "itself",
         "required-file",
         "reserve-manifest",
+        "text-manifest",
+        "draw-manifest",
         "array",
         "garbage",
     ],
