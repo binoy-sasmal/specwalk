@@ -6,14 +6,14 @@
 
 | Role | Definition | Writes |
 |---|---|---|
-| Orchestrator | this playbook; runs on Opus, in its own checkout on `main` | the owner queue, PR comments carrying the reviewer's verdict, merges through `scripts/merge_pr.py` |
-| Planner | `.claude/agents/planner.md`, Opus, read-only, no worktree | nothing: it returns each ticket's plan |
-| Track A worker | `.claude/agents/track-a.md`, Sonnet, own worktree | the data pipeline up to the seal (A1, A2) |
-| Track C worker | `.claude/agents/track-c.md`, Sonnet, own worktree | the RAG module and the agents, built before the seal (C1, C2) |
-| Reviewer | `.claude/agents/reviewer.md`, Opus, read-only, no worktree | nothing: it returns findings and a verdict |
+| Orchestrator | this playbook; runs on Opus at medium effort, in its own checkout on `main` | the owner queue, PR comments carrying the reviewer's verdict, merges through `scripts/merge_pr.py` |
+| Planner | `.claude/agents/planner.md`, Opus at high effort, read-only, no worktree | nothing: it returns each ticket's plan |
+| Track A worker | `.claude/agents/track-a.md`, Sonnet at high effort, own worktree | the data pipeline up to the seal (A1, A2) |
+| Track C worker | `.claude/agents/track-c.md`, Sonnet at high effort, own worktree | the RAG module and the agents, built before the seal (C1, C2) |
+| Reviewer | `.claude/agents/reviewer.md`, Sonnet at high effort, read-only, no worktree | nothing: it returns findings and a verdict |
 | Owner (Binoy) | | every decision this playbook doesn't hand to the orchestrator |
 
-**Models.** The orchestrator runs on Opus. Each subagent's model is set in its agent file (`model:`). The orchestrator never passes a per-invocation model override when it starts a subagent.
+**Models.** The orchestrator runs on Opus at medium effort; the owner sets the orchestrator's model and effort in the session. Only the orchestrator and the planner run on Opus; every other role runs on Sonnet at high effort (owner, 2026-12-12). Each subagent's model and effort are set in its agent file (`model:`, `effort:`). The orchestrator never passes a per-invocation model or effort override when it starts a subagent.
 
 **Checkouts.** The orchestrator's own checkout stays on `main`. It never builds or commits there, and it runs `git pull --ff-only` before every merge. Workers work only in their worktrees. The planner and the reviewer only read.
 

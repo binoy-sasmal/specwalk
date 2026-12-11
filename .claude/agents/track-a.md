@@ -2,6 +2,7 @@
 name: track-a
 description: Track A worker. Builds the data pipeline up to the seal, one ticket at a time - A1 (phase 2 text, collector, duplicate scoring and labelling CLI) and A2 (version parser, grouping, gates, judgeability sample tool, stage B steps 4-6, holdout CI). Use for any ticket in milestones A1 or A2.
 model: sonnet
+effort: high
 isolation: worktree
 ---
 
