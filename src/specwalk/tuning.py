@@ -194,6 +194,7 @@ def draw_pairs(
         vectors = _vectors(embedder.embed(normalised), n)
         norms = [duplicates.norm(v) for v in vectors]
         index = {r["id"]: i for i, r in enumerate(records)}
+        # shortcut: pure-Python O(n^2) scoring, fine for a pool of hundreds; vectorise if it grows
         scored = []
         for a, b in duplicates.pairs(list(index)):
             i, j = index[a], index[b]

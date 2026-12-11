@@ -81,7 +81,7 @@ def norm(v: Sequence[float]) -> float:
 
 def cosine(
     u: Sequence[float], v: Sequence[float], nu: float | None = None, nv: float | None = None
-):
+) -> float:
     """Float64, a sequential sum, explicit norms (pass them when known). A zero norm aborts."""
     nu, nv = norm(u) if nu is None else nu, norm(v) if nv is None else nv
     if nu == 0.0 or nv == 0.0:

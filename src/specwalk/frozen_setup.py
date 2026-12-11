@@ -63,7 +63,7 @@ def _override_name(platforms: bytes) -> str | None:
         return None
     if not (isinstance(name, str) and _OVERRIDE_NAME.fullmatch(name)):
         raise ValueError("platforms.json names an unsafe override file")
-    if name in _REQUIRED[Phase.TEXT]:  # also stops platforms.json naming itself forever
+    if any(name in required for required in _REQUIRED.values()):  # also stops self-naming
         raise ValueError("platforms.json names a required file as its override")
     return name
 
