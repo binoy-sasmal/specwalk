@@ -1553,10 +1553,19 @@ def test_reserve_and_phase_2_select_the_same_eligible_set(tmp_path, monkeypatch)
     world = [
         case(pick(True)),
         case(pick(False)),
-        case(300, answer=None),
-        case(301, locked=True, activeLockReason="SPAM"),
+        case(300, answer=None),  # no_current_answer
+        case(301, locked=True, activeLockReason="SPAM"),  # locked_spam_or_off_topic
+        case(302, answerChosenBy=None),  # null_actor_or_missing_timestamp
+        case(303, answerChosenAt=iso(DEV[1])),  # answer_at_or_after_end
+        case(304, answerChosenBy=user("outsider", 99)),  # answerer_or_chooser_not_on_roster
+        case(305, author=bot("a-bot", 9)),  # question_author_on_roster_bot_or_deleted
+        case(306, lastEditedAt=iso(DEV[1])),  # question_or_answer_after_end
     ]
-    assert Run(tmp_path / "ok", world).go() == 0
+    ok = Run(tmp_path / "ok", world)
+    assert ok.go() == 0
+    counts = read_json(ok.manifests / "text-development.json")["counts"]
+    assert counts["eligible"] == 2 and counts["discussions"] == 9
+    assert [counts[e.value] for e in list(Exclusion)[:7]] == [1] * 7  # one case per exclusion
     run = Run(tmp_path / "bad", world)
     real = text.exclusion
     target = f"D_d{pick(False)}"
