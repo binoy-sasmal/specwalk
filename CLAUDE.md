@@ -32,6 +32,7 @@ The project owner (Binoy) makes the decisions. Your job is to propose, ask and i
 
 ### Always ask first (stop list)
 - Any command that contacts renovatebot/renovate or Hugging Face: `specwalk collect …`, `specwalk stage-a …`, and any live probe.
+- `specwalk tune …` (the duplicate-tuning draw and the pair labeller, #120): it reads discussion text, so only the owner runs it. `.claude/settings.json` denies it to agents.
 - Any edit to `docs/pre-registration.md`.
 - Any PR that adds or changes files under `manifests/` (merging it freezes them).
 - Merging, deleting (branches, files, issues), force-pushing, repository settings, secrets, and dispatching or editing workflows.

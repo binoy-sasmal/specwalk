@@ -29,7 +29,9 @@
       "PowerShell(gh pr merge:*)",
       "Bash(gh api*merge*)",
       "PowerShell(gh api*merge*)",
-      "Read(./data/**)"
+      "Read(./data/**)",
+      "Bash(*specwalk tune*)",
+      "PowerShell(*specwalk tune*)"
     ],
     "allow": [
       "Bash(uv run python scripts/merge_pr.py:*)",
