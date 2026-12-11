@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import pytest
 from conftest import assert_no_sentinel
@@ -172,13 +173,15 @@ def frozen_for(discussions, bots=frozenset(), span=DEV) -> dict:
 DEFAULT = object()
 
 
-def core(gh, discussions, *, span=DEV, frozen=DEFAULT, bots=frozenset()):
+def core(gh, discussions, *, span=DEV, frozen: dict | None | object = DEFAULT, bots=frozenset()):
     # DEFAULT builds `frozen_for`, which calls eligibility.exclusion itself: a test that expects an
     # abort from `eligibility.exclusion` must pass frozen=None or a prebuilt value.
     if frozen is DEFAULT:
         frozen = frozen_for(discussions, bots, span)
     counts: dict[str, int] = {}
-    pool, reserved = select_and_fetch(gh, discussions, span, ROSTER_IDS, bots, frozen, counts)
+    pool, reserved = select_and_fetch(
+        gh, discussions, span, ROSTER_IDS, bots, cast("dict | None", frozen), counts
+    )
     return pool, reserved, counts
 
 
@@ -497,13 +500,14 @@ def test_a_not_found_reply_is_dropped_and_counted_and_the_case_stays_eligible():
     assert (counts["eligible"], counts["texts"]) == (1, 4)
 
 
+@pytest.mark.parametrize("which", ["D_d1", "DC_r13"], ids=["question", "reply"])
 @pytest.mark.parametrize(
     "error", [not_found("FORBIDDEN", "NOT_FOUND"), {"data": {"node": None}}], ids=["mixed", "null"]
 )
-def test_a_mixed_error_or_a_bare_null_node_is_not_a_deletion(error):
-    d = case(1)
+def test_a_mixed_error_or_a_bare_null_node_is_not_a_deletion(error, which):
+    d = case(1, replies=[kid(1, 3)])
     with pytest.raises((TransportError, Aborted)) as info:
-        one(d, {"D_d1": error}, frozen=None)
+        one(d, {which: error}, frozen=None)
     expected = Reason.TEXT_NODE_INVALID if isinstance(error, dict) else Reason.TRANSPORT_ERROR
     assert attempts.reason_for(info.value) == expected
 
@@ -708,7 +712,7 @@ class Run:
         return files
 
     @staticmethod
-    def _fake(comments, inner=None) -> FakeGitHub:
+    def _fake(comments, inner: FakeGitHub | None = None) -> FakeGitHub:
         issue = {
             "id": "I_1",
             "comments": {
@@ -721,6 +725,7 @@ class Run:
         def respond(request):
             if request.target == protocol_timestamps._COMMENTS_QUERY:
                 return {"data": {"repository": {"issue": issue}}}
+            assert inner is not None
             return inner._respond(request)
 
         return FakeGitHub(respond, version="2.99.0")
@@ -1263,3 +1268,318 @@ def test_a_planted_leak_would_be_found_by_the_sentinel_check(tmp_path):
     (tmp_path / "out.txt").write_text(SECRET_BODY)
     with pytest.raises(AssertionError):
         assert_no_sentinel(SECRET_BODY, folder=tmp_path)
+
+
+# --- the reserve step (#104, mode R) and the reserve gate of phase 2
+
+
+def picks(reserved: bool, k: int) -> list[int]:
+    found = [n for n in range(1, 200) if _member(f"D_d{n}") is reserved]
+    return found[:k]
+
+
+def reserve_run(tmp_path, world, **options) -> Run:
+    return Run(tmp_path, world, phase="reserve", **options)
+
+
+def reserve_manifest(run: Run) -> dict:
+    return read_json(run.manifests / RESERVE_FILE)
+
+
+def test_the_reserve_step_writes_seed_counts_and_list_hashes(tmp_path):
+    r, p = pick(True), pick(False)
+    world = [
+        case(r),
+        case(p),
+        case(300, answer=None),
+        case(301, answerChosenAt=iso(DEV[1])),  # chosen at the end: out
+        case(302, answerChosenAt=iso(DEV[1] - SECOND)),  # one second earlier: in
+    ]
+    run = reserve_run(tmp_path, world)
+    assert run.go() == 0
+    manifest = reserve_manifest(run)
+    inside = [f"D_d{r}", f"D_d{p}", "D_d302"]
+    held = [i for i in inside if _member(i)]
+    rest = [i for i in inside if not _member(i)]
+    assert manifest["counts"] == {
+        "discussions": 5,
+        "metadata_eligible": 3,
+        "reserved": len(held),
+        "not_reserved": len(rest),
+    }
+    assert manifest["seed"] == SEED
+    assert manifest["ids_sha256"] == {
+        "reserved": _list_hash(held),
+        "not_reserved": _list_hash(rest),
+    }
+    raw = (paths.RAW_DIR / "metadata" / RAW_NAME).read_bytes()
+    assert manifest["metadata_raw"] == {"file": RAW_NAME, "sha256": hashlib.sha256(raw).hexdigest()}
+    assert manifest["metadata_attempt"] == ATTEMPT
+    assert sorted(manifest["gate"]) == ["bots.json", "identities.json"]
+    assert manifest["window"]["end"] == iso(DEV[1])
+
+
+def test_the_reserve_step_prints_its_two_lines_only(tmp_path, capsys):
+    run = reserve_run(tmp_path, WORLD)
+    run.go()
+    out = capsys.readouterr().out.splitlines()
+    counts = reserve_manifest(run)["counts"]
+    assert out == [
+        f"reserve fixed: 3 discussions, 2 eligible at metadata time, {counts['reserved']} reserved,"
+        f" {counts['not_reserved']} not reserved",
+        "next: commit manifests/reserve-development.json and merge it to main; "
+        "phase 2 refuses until it is frozen",
+    ]
+
+
+SEED_LEAF = re.compile(r"[0-9a-f]{16}")
+
+
+def reserve_leaf_ok(value, path: tuple) -> bool:
+    if type(value) is int:
+        return True
+    if not isinstance(value, str):
+        return False
+    return bool(
+        HEX64.fullmatch(value)
+        or HEX40.fullmatch(value)
+        or HEX32.fullmatch(value)
+        or (path == ("seed",) and SEED_LEAF.fullmatch(value))
+        or re.fullmatch(r"IC_[A-Za-z0-9_-]+", value)
+        or ISO_Z.fullmatch(value)
+        or re.fullmatch(r"\d+\.\d+\.\d+", value)
+        or value in {"development", RAW_NAME}
+    )
+
+
+def test_the_reserve_manifest_holds_no_discussion_id_or_login(tmp_path, capsys):
+    login = "SENTINEL-login-104"
+    world = [case(1, author=user(login, 5)), case(2)]
+    run = reserve_run(tmp_path, world)
+    run.go()
+    manifest = reserve_manifest(run)
+    assert all(reserve_leaf_ok(x, p) for p, x in leaves(manifest))
+    for planted in ("D_d1", "DC_c11", "maint-a", "free text", None):  # negative controls
+        assert not all(reserve_leaf_ok(x, p) for p, x in leaves(manifest | {"planted": planted}))
+    assert "D_" not in json.dumps(manifest)
+    assert (paths.RAW_DIR / "metadata" / RAW_NAME).read_text("utf-8").count(login)  # it is in raw
+    assert_no_sentinel(login, folder=run.manifests, capsys=capsys)
+
+
+def test_the_reserve_step_sends_only_the_issue_1_comments_query(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("no text, no discussion fetch")
+
+    run = reserve_run(tmp_path, WORLD)
+    monkeypatch.setattr(text, "_read_text", forbidden)
+    monkeypatch.setattr(collect, "fetch_discussion", forbidden)
+    run.go()
+    assert [r.target for r in run.gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
+    assert all(r.operation == "graphql" for r in run.gh.requests)
+    assert requested(run.gh) == []
+
+
+@pytest.mark.parametrize("name", ["identities.json", "bots.json"])
+def test_the_reserve_step_refuses_unless_identities_and_bots_are_frozen(tmp_path, capsys, name):
+    run = reserve_run(tmp_path, WORLD, unfrozen=(name,))
+    with pytest.raises(Refused) as info:
+        run.go()
+    assert info.value.reason == Reason.SETUP_NOT_FROZEN
+    assert f"setup output not frozen: manifests/{name}" in capsys.readouterr().out
+    assert [r.target for r in run.gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
+    assert not (run.manifests / RESERVE_FILE).exists()
+
+
+def test_the_reserve_step_needs_neither_platforms_nor_embedding(tmp_path):
+    run = reserve_run(tmp_path, WORLD, unfrozen=("platforms.json", "embedding.json"))
+    assert run.go() == 0  # the positive row of the refusal test
+
+
+@pytest.mark.parametrize(
+    ("options", "reason", "detail"),
+    [(o, Reason.METADATA_RAW_UNBOUND, d) for o, d in UNBOUND]
+    + [(o, Reason.BOTS_INVALID, d) for o, d in BAD_BOTS],
+    ids=lambda v: v if isinstance(v, str) else None,
+)
+def test_the_reserve_step_aborts_unless_the_raw_metadata_is_bound(
+    tmp_path, options, reason, detail
+):
+    run = reserve_run(tmp_path, WORLD, **options)
+    error = abort_of(run)
+    assert (error.reason, error.detail) == (reason, detail)
+    assert not (run.manifests / RESERVE_FILE).exists()
+
+
+def test_a_planted_double_count_in_the_reserve_step_aborts_and_writes_nothing(
+    tmp_path, monkeypatch
+):
+    run = reserve_run(tmp_path, WORLD)  # D_d3 has no answer
+    monkeypatch.setattr(text, "_exclude", lambda c, why: c.__setitem__(why, c[why] + 2))
+    assert abort_of(run).reason == Reason.COLLECTION_COUNT_MISMATCH
+    assert not (run.manifests / RESERVE_FILE).exists()
+    assert entries(run.manifests)[-1]["outcome"] == "aborted"
+
+
+def test_a_planted_split_defect_in_the_reserve_step_aborts_and_writes_nothing(
+    tmp_path, monkeypatch
+):
+    run = reserve_run(tmp_path, WORLD)
+    real = text._reserve_record
+
+    def off_by_one(seed, discussions, ids):
+        record, held = real(seed, discussions, ids)
+        record["counts"]["reserved"] += 1
+        return record, held
+
+    monkeypatch.setattr(text, "_reserve_record", off_by_one)
+    assert abort_of(run).reason == Reason.COLLECTION_COUNT_MISMATCH
+    assert not (run.manifests / RESERVE_FILE).exists()
+
+
+def test_the_reserve_step_logs_its_counts(tmp_path):
+    run = reserve_run(tmp_path, WORLD)
+    run.go()
+    start, outcome = entries(run.manifests)[-2:]
+    assert (start["command"], start["phase"], start["window"]) == (
+        "collect-reserve",
+        "reserve",
+        "development",
+    )
+    assert outcome["outcome"] == "completed"
+    assert outcome["counts"] == reserve_manifest(run)["counts"]
+
+
+def test_cli_collect_reserve_dispatches(monkeypatch):
+    called = []
+    monkeypatch.setattr(cli, "collect_reserve", lambda gh: called.append("reserve") or 0)
+    assert cli.main(["collect", "reserve"]) == 0
+    assert called == ["reserve"]
+
+
+# --- phase 2 against the frozen reserve manifest
+
+BIND_R, BIND_P = picks(True, 2), picks(False, 2)
+BIND_WORLD = [case(n) for n in (*BIND_R, *BIND_P)]
+
+
+def edited(*path, value):
+    """A change to the parsed manifest that must actually change it (the control of the table)."""
+
+    def change(manifest: dict) -> dict:
+        node = manifest
+        for key in path[:-1]:
+            node = node[key]
+        new = value(node[path[-1]]) if callable(value) else value
+        assert new != node.get(path[-1], object())
+        node[path[-1]] = new
+        return manifest
+
+    return {"reserve_changes": change}
+
+
+def without(key):
+    return {"reserve_changes": lambda m: {k: v for k, v in m.items() if k != key}}
+
+
+def moved_each_way(manifest: dict) -> dict:
+    held, rest = [f"D_d{n}" for n in BIND_R], [f"D_d{n}" for n in BIND_P]
+    manifest["ids_sha256"] = {
+        "reserved": _list_hash([held[0], rest[0]]),
+        "not_reserved": _list_hash([held[1], rest[1]]),
+    }
+    return manifest
+
+
+def swapped(manifest: dict) -> dict:
+    h = manifest["ids_sha256"]
+    manifest["ids_sha256"] = {"reserved": h["not_reserved"], "not_reserved": h["reserved"]}
+    return manifest
+
+
+M, INPUT, S = Detail.RESERVE_MALFORMED, Detail.RESERVE_INPUT_DIFFERS, Detail.SEED_DIFFERS
+BIND = [
+    ("not-json", {"reserve_bytes": b"not json"}, M),
+    ("duplicate-key", {"reserve_bytes": b'{"seed": "a", "seed": "b"}'}, M),
+    ("ids-missing", without("ids_sha256"), M),
+    ("extra-key", {"reserve_changes": lambda m: m | {"ids": ["D_d1"]}}, M),
+    ("count-string", edited("counts", "reserved", value="1"), M),
+    ("count-bool", edited("counts", "reserved", value=True), M),
+    ("count-negative", edited("counts", "reserved", value=-1), M),
+    ("seed-upper", edited("seed", value=str.upper), M),
+    ("seed-15", edited("seed", value=lambda v: v[:15]), M),
+    ("hash-63", edited("ids_sha256", "reserved", value=lambda v: v[:63]), M),
+    ("corpus-39", edited("corpus_sha", value=lambda v: v[:39]), M),
+    ("corpus-upper", edited("corpus_sha", value=str.upper), M),
+    ("other-seed", edited("seed", value="0" * 16), S),
+    ("other-corpus", edited("corpus_sha", value="0" * 40), S),
+    ("other-attempt", edited("metadata_attempt", value="b" * 32), INPUT),
+    ("other-raw-sha", edited("metadata_raw", "sha256", value="0" * 64), INPUT),
+    ("other-raw-file", edited("metadata_raw", "file", value="development-other.json"), INPUT),
+    ("window-end", edited("window", "end", value="2026-06-01T00:00:01Z"), INPUT),
+    ("window-string", edited("window", value="development"), INPUT),
+    (
+        "counts-reserved",
+        edited("counts", "reserved", value=lambda v: v + 1),
+        Detail.RESERVE_COUNTS_DIFFER,
+    ),
+    (
+        "counts-discussions",
+        edited("counts", "discussions", value=lambda v: v + 1),
+        Detail.RESERVE_COUNTS_DIFFER,
+    ),
+    ("hashes-swapped", {"reserve_changes": swapped}, Detail.RESERVE_IDS_DIFFER),
+    ("one-moved-each-way", {"reserve_changes": moved_each_way}, Detail.RESERVE_IDS_DIFFER),
+]
+
+
+@pytest.mark.parametrize(("options", "detail"), [b[1:] for b in BIND], ids=[b[0] for b in BIND])
+def test_phase_2_aborts_on_a_reserve_manifest_that_does_not_bind(tmp_path, options, detail):
+    run = Run(
+        tmp_path, BIND_WORLD, **options
+    )  # IC_reserve stamps the changed file: the gate passes
+    error = abort_of(run)
+    assert (error.reason, error.detail) == (Reason.RESERVE_UNBOUND, detail)
+    assert requested(run.gh) == [] and text_files() == []
+    assert entries(run.manifests)[-1]["reason"] == "reserve_unbound"
+
+
+def test_the_binding_table_starts_from_a_world_with_both_kinds():
+    assert len(BIND_R) == len(BIND_P) == 2
+    run_world = frozen_for(BIND_WORLD)["counts"]
+    assert (run_world["reserved"], run_world["not_reserved"]) == (2, 2)
+
+
+def test_reserve_and_phase_2_select_the_same_eligible_set(tmp_path, monkeypatch):
+    world = [
+        case(pick(True)),
+        case(pick(False)),
+        case(300, answer=None),
+        case(301, locked=True, activeLockReason="SPAM"),
+    ]
+    assert Run(tmp_path / "ok", world).go() == 0
+    run = Run(tmp_path / "bad", world)
+    real = text.exclusion
+    target = f"D_d{pick(False)}"
+    monkeypatch.setattr(
+        text,
+        "exclusion",
+        lambda d, *a: Exclusion.NO_CURRENT_ANSWER if d["id"] == target else real(d, *a),
+    )
+    assert abort_of(run).detail == Detail.RESERVE_COUNTS_DIFFER
+    assert requested(run.gh) == []
+
+
+def test_the_reserve_check_runs_before_the_first_text_request(monkeypatch):
+    events: list[str] = []
+    real = reserve.is_reserved
+    monkeypatch.setattr(reserve, "is_reserved", lambda s, i: events.append("reserve") or real(s, i))
+    world = [case(1), case(2)]
+    frozen = frozen_for(world)
+    core(text_fake(world, events=events), world, frozen=frozen)
+    assert events.index("text") > max(i for i, e in enumerate(events) if e == "reserve")
+    # negative control: a counts mismatch stops the run before any request
+    bad = frozen | {"counts": frozen["counts"] | {"reserved": frozen["counts"]["reserved"] + 1}}
+    gh = text_fake(world)
+    with pytest.raises(Aborted) as info:
+        core(gh, world, frozen=bad)
+    assert info.value.detail == Detail.RESERVE_COUNTS_DIFFER and gh.requests == []
