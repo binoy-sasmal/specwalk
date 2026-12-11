@@ -111,7 +111,10 @@ class Index:
         self.chunks: tuple[Chunk, ...] = ()
         self.vectors: tuple[tuple[float, ...], ...] = ()
         self._tf: list[Counter[str]] = []
-        self._df: Counter[str] = Counter()  # shortcut: private and mutable; only search reads them
+        self._df: Counter[str] = (
+            Counter()
+        )  # shortcut: _tf, _df and the embedder object stay mutable inside, freeze them if anything
+        # outside search ever touches them (#109 seals the attributes, not what they hold)
         self._built = False
 
     def __setattr__(self, name: str, value: object) -> None:

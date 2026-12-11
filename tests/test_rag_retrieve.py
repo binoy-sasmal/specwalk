@@ -237,6 +237,10 @@ def test_a_corpus_count_that_differs_from_its_files_aborts():
         "embedder_identity",
         "chunks",
         "vectors",
+        "embedder",
+        "_tf",
+        "_df",
+        "_built",
     ],
 )
 def test_index_is_read_only_after_build(name):
