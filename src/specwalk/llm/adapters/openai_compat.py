@@ -107,8 +107,10 @@ class OpenAICompat:
         self, model: str, parameters: GenerationParameters, messages: list[dict[str, str]]
     ) -> Completion:
         key = os.environ.get(self.api_key_env)  # at call time, never stored
-        if not key or not _HEADER_SAFE.fullmatch(key):  # a control character would echo the key
+        if not key:
             raise LlmAborted(Reason.PROVIDER_KEY_MISSING)
+        if not _HEADER_SAFE.fullmatch(key):  # a control character would echo the key
+            raise LlmAborted(Reason.PROVIDER_KEY_MALFORMED)
         body = json.dumps(
             {"model": model, "messages": messages, **parameters.model_dump(exclude_none=True)}
         ).encode("utf-8")

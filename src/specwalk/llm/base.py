@@ -31,7 +31,8 @@ class Reason(StrEnum):
     ROLE_NOT_GENERATOR = "role_not_generator"  # the runner got a binding of another role
     GENERATOR_CUTOFF_MISSING = "generator_cutoff_missing"  # the generator has no training cutoff
     GENERATOR_CONTAMINATED = "generator_contaminated"  # its cutoff is on or after the corpus cutoff
-    PROVIDER_KEY_MISSING = "provider_key_missing"  # the variable is unset, empty or not printable
+    PROVIDER_KEY_MISSING = "provider_key_missing"  # the variable is unset or empty
+    PROVIDER_KEY_MALFORMED = "provider_key_malformed"  # set, but not printable ASCII
     PROVIDER_URL_REFUSED = "provider_url_refused"  # the URL isn't https://; nothing was opened
     PROVIDER_TRANSPORT_FAILED = "provider_transport_failed"  # TLS certificate verification failed
     PROVIDER_REQUEST_REJECTED = "provider_request_rejected"  # a status outside 200 and the retries

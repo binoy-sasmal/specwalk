@@ -233,7 +233,7 @@ def test_a_key_the_header_would_echo_aborts_before_any_request(monkeypatch, bad)
     monkeypatch.setenv(KEY_ENV, bad)
     with pytest.raises(LlmAborted) as caught:
         complete()
-    assert caught.value.reason is Reason.PROVIDER_KEY_MISSING
+    assert caught.value.reason is Reason.PROVIDER_KEY_MALFORMED
     assert_no_sentinel("SENTINEL", exc=caught.value)
     assert calls == []
     monkeypatch.setenv(KEY_ENV, "SENTINEL-key")  # negative control

@@ -84,7 +84,10 @@ def _yaml_load_shape_ok(tree: ast.Module, call: ast.Call) -> bool:
     loader = call.keywords[0].value
     if not (isinstance(loader, ast.Name) and loader.id == "_UniqueKeyLoader"):
         return False
-    for node in ast.walk(tree):
+    loaders = [
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "load_registry"
+    ]
+    for node in (n for fn in loaders for n in ast.walk(fn)):
         if (
             isinstance(node, ast.Assign)
             and [t.id for t in node.targets if isinstance(t, ast.Name)] == [call.args[0].id]

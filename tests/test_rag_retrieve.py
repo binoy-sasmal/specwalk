@@ -4,13 +4,16 @@ import math
 from types import MappingProxyType
 
 import pytest
+from support_llm import fake_generator
 
 from specwalk.paths import REPO_ROOT
-from specwalk.rag import sources
+from specwalk.rag import prompts, sources
 from specwalk.rag.config import RagAborted, Reason, parse_config, synthetic_corpus
 from specwalk.rag.retrieve import FakeEmbedder, Index, fuse
+from specwalk.rag.run import fingerprint, run_identity
 
 DOCS = REPO_ROOT / "tests" / "fixtures" / "synthetic" / "docs"
+ARGS = (fake_generator(), prompts.RAG)
 BOTH = [DOCS / "getting-started.md", DOCS / "options.md"]
 TABLE = "docs/options.md#Job options#b0:L1-L9"
 FIRST_CADENCE = (
@@ -217,3 +220,41 @@ def test_a_corpus_count_that_differs_from_its_files_aborts():
         with pytest.raises(RagAborted) as caught:
             Index.build(bad, config(), FakeEmbedder())
         assert caught.value.reason is Reason.CORPUS_COUNT_MISMATCH
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "config",
+        "corpus",
+        "chunker",
+        "parser",
+        "index_identity",
+        "embedder_identity",
+        "chunks",
+        "vectors",
+        "embedder",
+        "_tf",
+        "_df",
+        "_built",
+    ],
+)
+def test_index_is_read_only_after_build(name):
+    index = build()
+    before = fingerprint(run_identity(index, *ARGS))
+    with pytest.raises(AttributeError, match="read-only"):
+        setattr(index, name, getattr(index, name))
+    with pytest.raises(AttributeError, match="read-only"):
+        delattr(index, name)
+    with pytest.raises(AttributeError):
+        index.chunks.append(index.chunks[0])  # type: ignore[attr-defined]
+    with pytest.raises(TypeError):
+        index.vectors[0][0] = 0.0  # type: ignore[index]
+    assert fingerprint(run_identity(index, *ARGS)) == before
+    assert index.search("wickLength")  # negative control: the built index still searches
+
+
+def test_a_new_index_is_writable_until_built():
+    index = Index(synthetic_corpus(BOTH).identity, config(), FakeEmbedder())
+    index.chunks = ()  # build assigns its attributes before it seals the index
+    assert index.chunks == ()

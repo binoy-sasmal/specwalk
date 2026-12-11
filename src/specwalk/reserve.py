@@ -29,3 +29,8 @@ def is_reserved(seed: str, node_id: str) -> bool:
         raise ValueError("not a next-format discussion ID")
     digest = hashlib.sha256((seed + node_id).encode("utf-8")).digest()
     return int.from_bytes(digest, "big") % 5 == 0
+
+
+def list_sha256(ids: list[str]) -> str:
+    """SHA-256 of the IDs sorted by code point, each followed by one LF, as UTF-8 (#104)."""
+    return hashlib.sha256("".join(i + "\n" for i in sorted(ids)).encode("utf-8")).hexdigest()

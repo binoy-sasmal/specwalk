@@ -101,3 +101,11 @@ def test_about_a_fifth_of_10000_invented_ids_are_reserved():
 def test_an_uppercase_or_short_corpus_sha_is_rejected(sha):
     with pytest.raises(ValueError):
         reserve.seed(sha)
+
+
+def test_list_sha256_is_sha256_of_code_point_sorted_lf_terminated_ids():
+    expected = hashlib.sha256(b"D_B\nD_a\nD_b\n").hexdigest()
+    assert reserve.list_sha256(["D_b", "D_B", "D_a"]) == expected
+    assert reserve.list_sha256([]) == hashlib.sha256(b"").hexdigest()
+    for wrong in (b"D_b\nD_B\nD_a\n", b"D_B\nD_a\nD_b", b"D_B,D_a,D_b", b"D_a\nD_B\nD_b\n"):
+        assert hashlib.sha256(wrong).hexdigest() != expected

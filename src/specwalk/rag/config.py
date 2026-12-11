@@ -7,11 +7,11 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple, Self
+from typing import Annotated, Any, Literal, NamedTuple, Self
 
 from pydantic import (
     BaseModel,
@@ -27,9 +27,6 @@ from pydantic import (
 from specwalk.rag import sources
 from specwalk.rag.sources import Reason as SourceReason
 from specwalk.rag.sources import Source, SourceRefused
-
-if TYPE_CHECKING:  # types only: at run time llm depends on rag.config, never the reverse
-    from specwalk.llm.base import LlmAborted
 
 
 class Reason(StrEnum):
@@ -79,7 +76,7 @@ def validated[M: BaseModel](
     model: type[M],
     data: object,
     reason: StrEnum,
-    error: "type[RagAborted] | type[LlmAborted]" = RagAborted,
+    error: Callable[[Any, Detail], Exception] = RagAborted,  # the caller's family of abort
 ) -> M:
     """`model` from `data`, or an abort with a fixed code. Raised outside the `except`, so the
     exception has no `__context__`: pydantic's message echoes field names and values.
@@ -94,7 +91,7 @@ def validated[M: BaseModel](
         detail = Detail.MISSING_FIELD
     else:
         detail = Detail.INVALID_VALUE
-    raise error(reason, detail)  # type: ignore[arg-type]  # each family passes its own Reason
+    raise error(reason, detail)
 
 
 STRICT = ConfigDict(
