@@ -166,6 +166,10 @@ class Reason(StrEnum):
     TUNING_COUNT_MISMATCH = "tuning_count_mismatch"
     TUNING_DRAW_UNBOUND = "tuning_draw_unbound"
     TUNING_LABELS_INVALID = "tuning_labels_invalid"
+    # the real embedder (#122, ADR 0050): all aborts, none a rule judging complete data
+    EMBEDDING_FILES_UNBOUND = "embedding_files_unbound"
+    EMBEDDING_CONFIG_UNEXPECTED = "embedding_config_unexpected"
+    EMBEDDING_OUTPUT_INVALID = "embedding_output_invalid"
 
 
 class Detail(StrEnum):
@@ -231,6 +235,20 @@ class Detail(StrEnum):
     DRAW_FILE_DIFFERS = "draw_file_differs"
     DRAW_PAIRS_INVALID = "draw_pairs_invalid"
     RESERVED_IN_DRAW = "reserved_in_draw"
+    EMBEDDING_RECORD_MALFORMED = "embedding_record_malformed"
+    MODEL_NAME_DIFFERS = "model_name_differs"
+    MODEL_FILE_MISSING = "model_file_missing"
+    MODEL_FILE_DIFFERS = "model_file_differs"
+    CONFIG_MALFORMED = "config_malformed"
+    POOLING_NOT_CLS = "pooling_not_cls"
+    MAX_LENGTH_DIFFERS = "max_length_differs"
+    PROMPT_PRESENT = "prompt_present"
+    INPUTS_UNEXPECTED = "inputs_unexpected"
+    OUTPUT_UNEXPECTED = "output_unexpected"
+    CLS_TOKEN_MISSING = "cls_token_missing"
+    TOKEN_IDS_UNEXPECTED = "token_ids_unexpected"
+    HIDDEN_STATE_INVALID = "hidden_state_invalid"
+    CLS_VECTOR_INVALID = "cls_vector_invalid"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -337,6 +355,29 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
             Detail.DRAW_PAIRS_INVALID,
             Detail.RESERVED_IN_DRAW,
         }
+    ),
+    Reason.EMBEDDING_FILES_UNBOUND: frozenset(
+        {
+            Detail.EMBEDDING_RECORD_MALFORMED,
+            Detail.MODEL_NAME_DIFFERS,
+            Detail.MODEL_FILE_MISSING,
+            Detail.MODEL_FILE_DIFFERS,
+        }
+    ),
+    Reason.EMBEDDING_CONFIG_UNEXPECTED: frozenset(
+        {
+            Detail.CONFIG_MALFORMED,
+            Detail.POOLING_NOT_CLS,
+            Detail.MAX_LENGTH_DIFFERS,
+            Detail.PROMPT_PRESENT,
+            Detail.INPUTS_UNEXPECTED,
+            Detail.OUTPUT_UNEXPECTED,
+            Detail.CLS_TOKEN_MISSING,
+            Detail.TOKEN_IDS_UNEXPECTED,
+        }
+    ),
+    Reason.EMBEDDING_OUTPUT_INVALID: frozenset(
+        {Detail.HIDDEN_STATE_INVALID, Detail.CLS_VECTOR_INVALID}
     ),
 }
 
