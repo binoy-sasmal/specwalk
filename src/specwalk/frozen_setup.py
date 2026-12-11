@@ -22,6 +22,10 @@ class Phase(StrEnum):
     RESERVE = "reserve"  # the P1a reserve step (#104): it can't need its own output
     # any text fetch: development phase 2 (#13), the persona pool; needs the reserve manifest too
     TEXT = "text"
+    # duplicate tuning (#120): the draw needs the frozen text manifest and the embedding record;
+    # `pair-label` (not `label`, which §12 case labelling will want) needs the frozen draw manifest
+    TUNING = "tuning"
+    PAIR_LABEL = "pair-label"
 
 
 # `attempts.jsonl` and `stage-a.md` are never required.
@@ -35,6 +39,13 @@ _REQUIRED = {
         "embedding.json",
         "reserve-development.json",
     ),
+    Phase.TUNING: (
+        "identities.json",
+        "embedding.json",
+        "reserve-development.json",
+        "text-development.json",
+    ),
+    Phase.PAIR_LABEL: ("identities.json", "tuning-draw-development.json"),
 }
 _OVERRIDE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*\.json")
 

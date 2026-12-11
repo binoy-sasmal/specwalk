@@ -173,6 +173,18 @@ def test_detail_comes_from_a_closed_set():
         "reserve_input_differs",
         "reserve_counts_differ",
         "reserve_ids_differ",
+        # duplicate tuning (ADR 0049)
+        "text_manifest_malformed",
+        "pool_file_missing",
+        "pool_file_differs",
+        "pool_count_differs",
+        "reserved_in_pool",
+        "embedding_malformed",
+        "draw_manifest_malformed",
+        "draw_file_missing",
+        "draw_file_differs",
+        "draw_pairs_invalid",
+        "reserved_in_draw",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -251,6 +263,21 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.RESERVE_COUNTS_DIFFER,
             Detail.RESERVE_IDS_DIFFER,
         },
+        Reason.TUNING_INPUT_UNBOUND: {
+            Detail.TEXT_MANIFEST_MALFORMED,
+            Detail.POOL_FILE_MISSING,
+            Detail.POOL_FILE_DIFFERS,
+            Detail.POOL_COUNT_DIFFERS,
+            Detail.RESERVED_IN_POOL,
+            Detail.EMBEDDING_MALFORMED,
+        },
+        Reason.TUNING_DRAW_UNBOUND: {
+            Detail.DRAW_MANIFEST_MALFORMED,
+            Detail.DRAW_FILE_MISSING,
+            Detail.DRAW_FILE_DIFFERS,
+            Detail.DRAW_PAIRS_INVALID,
+            Detail.RESERVED_IN_DRAW,
+        },
     }
 
 
@@ -314,6 +341,14 @@ def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its
             frozenset({"reserve"}),
             frozenset({"development"}),
             frozenset({"discussions", "metadata_eligible", "reserved", "not_reserved"}),
+        ),
+        Command.TUNE_DRAW: Allowed(
+            frozenset({"tuning"}), frozenset({"development"}), frozenset({"pool", "pairs", "drawn"})
+        ),
+        Command.TUNE_LABEL: Allowed(
+            frozenset({"pair-label"}),
+            frozenset({"development"}),
+            frozenset({"labelled", "remaining"}),
         ),
     }
     assert Command.COLLECT_RESERVE.value == "collect-reserve"
@@ -449,6 +484,8 @@ REFUSALS_TODAY = frozenset(
         Reason.MODEL_DIR_NOT_EMPTY,
         Reason.EMBEDDING_NO_WEIGHTS,
         Reason.LISTING_RECONCILIATION,
+        Reason.TUNING_PAIRS_INSUFFICIENT,  # ADR 0049
+        Reason.LABEL_NOT_INTERACTIVE,
     }
 )
 

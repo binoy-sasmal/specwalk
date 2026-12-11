@@ -22,6 +22,8 @@ class Command(StrEnum):
     COLLECT_METADATA = "collect-metadata"
     COLLECT_TEXT = "collect-text"
     COLLECT_RESERVE = "collect-reserve"
+    TUNE_DRAW = "tune-draw"
+    TUNE_LABEL = "tune-label"
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,13 @@ COMMANDS: dict[Command, Allowed] = {
         frozenset({"reserve"}),
         frozenset({"development"}),
         frozenset({"discussions", "metadata_eligible", "reserved", "not_reserved"}),
+    ),
+    # Duplicate tuning (#120, ADR 0049): counts only, never IDs or scores.
+    Command.TUNE_DRAW: Allowed(
+        frozenset({"tuning"}), frozenset({"development"}), frozenset({"pool", "pairs", "drawn"})
+    ),
+    Command.TUNE_LABEL: Allowed(
+        frozenset({"pair-label"}), frozenset({"development"}), frozenset({"labelled", "remaining"})
     ),
 }
 
@@ -149,6 +158,14 @@ class Reason(StrEnum):
     TRANSPORT_TIMEOUT = "transport_timeout"
     UNEXPECTED_ERROR = "unexpected_error"
     INTERRUPTED = "interrupted"
+    TUNING_PAIRS_INSUFFICIENT = "tuning_pairs_insufficient"
+    LABEL_NOT_INTERACTIVE = "label_not_interactive"
+    TUNING_INPUT_UNBOUND = "tuning_input_unbound"
+    TUNING_RECORD_INVALID = "tuning_record_invalid"
+    TUNING_EMBEDDING_INVALID = "tuning_embedding_invalid"
+    TUNING_COUNT_MISMATCH = "tuning_count_mismatch"
+    TUNING_DRAW_UNBOUND = "tuning_draw_unbound"
+    TUNING_LABELS_INVALID = "tuning_labels_invalid"
 
 
 class Detail(StrEnum):
@@ -203,6 +220,17 @@ class Detail(StrEnum):
     RESERVE_INPUT_DIFFERS = "reserve_input_differs"
     RESERVE_COUNTS_DIFFER = "reserve_counts_differ"
     RESERVE_IDS_DIFFER = "reserve_ids_differ"
+    TEXT_MANIFEST_MALFORMED = "text_manifest_malformed"
+    POOL_FILE_MISSING = "pool_file_missing"
+    POOL_FILE_DIFFERS = "pool_file_differs"
+    POOL_COUNT_DIFFERS = "pool_count_differs"
+    RESERVED_IN_POOL = "reserved_in_pool"
+    EMBEDDING_MALFORMED = "embedding_malformed"
+    DRAW_MANIFEST_MALFORMED = "draw_manifest_malformed"
+    DRAW_FILE_MISSING = "draw_file_missing"
+    DRAW_FILE_DIFFERS = "draw_file_differs"
+    DRAW_PAIRS_INVALID = "draw_pairs_invalid"
+    RESERVED_IN_DRAW = "reserved_in_draw"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -291,6 +319,25 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
             Detail.RESERVE_IDS_DIFFER,
         }
     ),
+    Reason.TUNING_INPUT_UNBOUND: frozenset(
+        {
+            Detail.TEXT_MANIFEST_MALFORMED,
+            Detail.POOL_FILE_MISSING,
+            Detail.POOL_FILE_DIFFERS,
+            Detail.POOL_COUNT_DIFFERS,
+            Detail.RESERVED_IN_POOL,
+            Detail.EMBEDDING_MALFORMED,
+        }
+    ),
+    Reason.TUNING_DRAW_UNBOUND: frozenset(
+        {
+            Detail.DRAW_MANIFEST_MALFORMED,
+            Detail.DRAW_FILE_MISSING,
+            Detail.DRAW_FILE_DIFFERS,
+            Detail.DRAW_PAIRS_INVALID,
+            Detail.RESERVED_IN_DRAW,
+        }
+    ),
 }
 
 
@@ -319,6 +366,8 @@ REFUSALS = frozenset(
         Reason.MODEL_DIR_NOT_EMPTY,
         Reason.EMBEDDING_NO_WEIGHTS,
         Reason.LISTING_RECONCILIATION,
+        Reason.TUNING_PAIRS_INSUFFICIENT,
+        Reason.LABEL_NOT_INTERACTIVE,
     }
 )
 
@@ -442,7 +491,7 @@ def attempt(
         )
 
 
-_REFUSALS_WITH_COUNTS = frozenset({Reason.LISTING_RECONCILIATION})
+_REFUSALS_WITH_COUNTS = frozenset({Reason.LISTING_RECONCILIATION, Reason.TUNING_PAIRS_INSUFFICIENT})
 
 
 def require_counts(command: Command, counts: object) -> None:
