@@ -295,6 +295,18 @@ The one registered document that reads discussion text: `node(id:)` with scalar 
 **P1a reserve manifest**:
 `manifests/reserve-development.json`, written by `specwalk collect reserve` from phase 1's metadata before any text exists: the seed, counts and the SHA-256 of the sorted reserved and non-reserved ID lists, never the IDs. Phase 2 requires it frozen and recomputes membership against it (ADR 0047).
 
+**Pool** (phase 2):
+Phase 2's non-reserved text file, after the text-time exclusions: the population of the tuning draw (ADR 0049).
+
+**Tuning draw**:
+The 100 development pairs, 20 per score quintile, drawn by `specwalk tune draw` for the author to label (pre-registration §7.9; ADR 0049). IDs and scores stay under `data/raw/tuning/`.
+
+**Pair label**:
+The author's yes or no on "same information need under compatible conditions" for one drawn pair, appended to `labels-development-{attempt}.jsonl` (ADR 0049).
+
+**Labelling view (pairs)**:
+What `specwalk tune label` prints: the two titles and bodies of the current pair and its position, nothing else, in an interactive terminal only (ADR 0049).
+
 **Time rule**:
 A text may be used only if it was created before the window's end and its `lastEditedAt` is absent or before the end; an unreadable time aborts, the fail-closed default while O7 is open (ADR 0045; pre-registration section 5).
 

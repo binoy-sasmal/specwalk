@@ -14,6 +14,7 @@ from specwalk.hub import HubDownloader
 from specwalk.platforms import setup_platforms
 from specwalk.stage_a import setup
 from specwalk.text import collect_reserve, collect_text
+from specwalk.tuning import label_pairs
 
 
 def _error_lines(error: BaseException) -> list[str]:
@@ -74,11 +75,18 @@ def main(argv: list[str] | None = None) -> int:
         "reserve", help="P1a reserve: fix membership from phase 1's metadata, before any text"
     )
     phases.add_parser("text", help="phase 2: development text, after phase 1 is merged")
+    tune = commands.add_parser("tune", help="duplicate tuning (reads discussion text)")
+    tuning = tune.add_subparsers(dest="action", required=True)
+    # shortcut: no real Embedder exists (O1); wire draw_pairs here when it lands
+    tuning.add_parser("label", help="label the drawn pairs, in a terminal")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 0
     try:
+        if args.command == "tune":
+            interactive = sys.stdin.isatty() and sys.stdout.isatty()
+            return label_pairs(GhTransport(), interactive=interactive, read=input, write=print)
         if args.command == "collect":
             if args.action == "reserve":
                 return collect_reserve(GhTransport())
