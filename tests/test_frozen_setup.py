@@ -317,3 +317,28 @@ def test_text_phase_refuses_until_the_reserve_manifest_is_frozen(tmp_path, capsy
     comments = [stamp("2026-12-08T10:00:00Z", stamped)]
     expected = ["reserve-development.json"]
     assert_refused(capsys, Phase.TEXT, comments, tmp_path, expected)
+
+
+@pytest.mark.parametrize(
+    ("phase", "names"),
+    [
+        (
+            Phase.TUNING,
+            [
+                "identities.json",
+                "embedding.json",
+                "reserve-development.json",
+                "text-development.json",
+            ],
+        ),
+        (Phase.PAIR_LABEL, ["identities.json", "tuning-draw-development.json"]),
+    ],
+)
+def test_duplicate_tuning_phases_require_their_files(tmp_path, capsys, phase, names):
+    files = {n: b"{}\n" for n in names}
+    write(tmp_path, files)
+    record, _ = require_frozen(phase, [stamp("2026-12-08T10:00:00Z", files)], tmp_path)
+    assert sorted(record) == sorted(names)
+    # negative control: the last file left out of the newest comment refuses
+    stamped = {n: d for n, d in files.items() if n != names[-1]}
+    assert_refused(capsys, phase, [stamp("2026-12-08T10:00:00Z", stamped)], tmp_path, [names[-1]])
