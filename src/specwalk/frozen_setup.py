@@ -19,13 +19,21 @@ from specwalk.protocol_timestamps import Timestamp, counted_timestamps
 
 class Phase(StrEnum):
     METADATA = "metadata"  # development metadata collection (phase 1, #12)
+    RESERVE = "reserve"  # the P1a reserve step (#104): it can't need its own output
     TEXT = "text"  # any discussion text fetch: development phase 2 (#13), the persona pool
 
 
 # `attempts.jsonl` and `stage-a.md` are never required.
 _REQUIRED = {
     Phase.METADATA: ("identities.json",),
-    Phase.TEXT: ("identities.json", "bots.json", "platforms.json", "embedding.json"),
+    Phase.RESERVE: ("identities.json", "bots.json"),
+    Phase.TEXT: (
+        "identities.json",
+        "bots.json",
+        "platforms.json",
+        "embedding.json",
+        "reserve-development.json",
+    ),
 }
 _OVERRIDE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*\.json")
 

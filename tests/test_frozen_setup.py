@@ -113,6 +113,7 @@ def test_the_attempt_log_and_the_stage_a_summary_are_never_required(tmp_path):
 
 BOTS = b'{"bots": []}\n'
 EMBEDDING = b'{"model": "x"}\n'
+RESERVE = b'{"seed": "x"}\n'
 NO_OVERRIDE = b'{"override_file": null, "platforms": []}\n'
 WITH_OVERRIDE = b'{"override_file": "platform-overrides.json", "platforms": []}\n'
 OVERRIDES = b'{"gitea cloud": "gitea"}\n'
@@ -124,6 +125,7 @@ def text_setup(platforms=NO_OVERRIDE):
         "bots.json": BOTS,
         "platforms.json": platforms,
         "embedding.json": EMBEDDING,
+        "reserve-development.json": RESERVE,
     }
 
 
@@ -131,7 +133,13 @@ def test_text_phase_records_every_required_file_and_no_override_when_none_is_nam
     write(tmp_path, text_setup())
     comments = [stamp("2026-12-08T10:00:00Z", text_setup(), "IC_a")]
     record, _ = require_frozen(Phase.TEXT, comments, tmp_path)
-    assert sorted(record) == ["bots.json", "embedding.json", "identities.json", "platforms.json"]
+    assert sorted(record) == [
+        "bots.json",
+        "embedding.json",
+        "identities.json",
+        "platforms.json",
+        "reserve-development.json",
+    ]
     assert {r[role]["comment_id"] for r in record.values() for role in r} == {"IC_a"}
 
 
@@ -181,6 +189,7 @@ def test_text_phase_refuses_a_missing_platform_list_and_the_metadata_phase_ignor
         b'{"override_file": ["a.json"]}',
         b'{"override_file": "platforms.json"}',  # a required file is not an override
         b'{"override_file": "bots.json"}',
+        b'{"override_file": "reserve-development.json"}',
         b'["override_file"]',
         b"not json",
     ],
@@ -194,6 +203,7 @@ def test_text_phase_refuses_a_missing_platform_list_and_the_metadata_phase_ignor
         "list",
         "itself",
         "required-file",
+        "reserve-manifest",
         "array",
         "garbage",
     ],
@@ -285,3 +295,25 @@ def test_a_malformed_cited_comment_id_aborts_rather_than_counting_as_legacy(tmp_
     with pytest.raises(Aborted) as info:
         require_frozen(Phase.METADATA, comments, tmp_path)
     assert info.value.reason == Reason.TIMESTAMPS_INCOMPLETE
+
+
+def test_reserve_phase_requires_identities_and_bots_only(tmp_path, capsys):
+    files = {"identities.json": IDENTITIES, "bots.json": BOTS}
+    write(tmp_path, files)
+    record, _ = require_frozen(Phase.RESERVE, [stamp("2026-12-08T10:00:00Z", files)], tmp_path)
+    assert sorted(record) == ["bots.json", "identities.json"]
+    # negative control: bots unfrozen refuses
+    comments = [stamp("2026-12-08T10:00:00Z", {"identities.json": IDENTITIES})]
+    assert_refused(capsys, Phase.RESERVE, comments, tmp_path, ["bots.json"])
+
+
+@pytest.mark.parametrize("present", [True, False], ids=["unstamped", "absent"])
+def test_text_phase_refuses_until_the_reserve_manifest_is_frozen(tmp_path, capsys, present):
+    files = text_setup()
+    write(tmp_path, files)
+    if not present:
+        (tmp_path / "reserve-development.json").unlink()
+    stamped = {n: d for n, d in files.items() if n != "reserve-development.json"}
+    comments = [stamp("2026-12-08T10:00:00Z", stamped)]
+    expected = ["reserve-development.json"]
+    assert_refused(capsys, Phase.TEXT, comments, tmp_path, expected)
