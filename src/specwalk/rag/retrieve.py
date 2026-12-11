@@ -108,24 +108,39 @@ class Index:
         self.index_identity = INDEX
         self.embedder = embedder
         self.embedder_identity = embedder.identity  # fixed here; a later change can't move it
-        self.chunks: list[Chunk] = []
-        self.vectors: list[list[float]] = []
+        self.chunks: tuple[Chunk, ...] = ()
+        self.vectors: tuple[tuple[float, ...], ...] = ()
         self._tf: list[Counter[str]] = []
-        self._df: Counter[str] = Counter()
+        self._df: Counter[str] = Counter()  # shortcut: private and mutable; only search reads them
+        self._built = False
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if self.__dict__.get("_built"):  # a fingerprint must always describe these chunks (#109)
+            raise AttributeError("index is read-only")
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if self.__dict__.get("_built"):
+            raise AttributeError("index is read-only")
+        super().__delattr__(name)
 
     @classmethod
     def build(cls, corpus: Corpus, config: RagConfig, embedder: Embedder) -> "Index":
         if corpus.identity.file_count != len(corpus.files):
             raise RagAborted(Reason.CORPUS_COUNT_MISMATCH)
         index = cls(corpus.identity, config, embedder)
+        chunks: list[Chunk] = []
         for path in sorted(corpus.files):
-            index.chunks += chunk_markdown(path, corpus.files[path], config.max_chars)
-        if not index.chunks:
+            chunks += chunk_markdown(path, corpus.files[path], config.max_chars)
+        if not chunks:
             raise RagAborted(Reason.INDEX_EMPTY)
-        index._tf = [Counter(tokens(c.text)) for c in index.chunks]
+        index.chunks = tuple(chunks)
+        index._tf = [Counter(tokens(c.text)) for c in chunks]
         for counts in index._tf:
             index._df.update(counts.keys())
-        index.vectors = _checked(embedder.embed([c.text for c in index.chunks]), len(index.chunks))
+        vectors = _checked(embedder.embed([c.text for c in chunks]), len(chunks))
+        index.vectors = tuple(tuple(v) for v in vectors)
+        index._built = True  # last: nothing is assigned after this
         return index
 
     def bm25_scores(self, query: str) -> list[float]:
