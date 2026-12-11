@@ -186,6 +186,27 @@ A provider failure worth retrying: HTTP 408, 429 or 5xx, a timeout, a connection
 **Terminal result**:
 The one outcome an arm records per case: an answer, or `no_output` after the retries. The runner checks that every arm holds exactly one per case before it returns (ADR 0048; pre-registration section 11).
 
+## Agents
+
+**Engagement**:
+One discovery run for one stakeholder: a request in, an interview, a scouting pass and at most one typed experiment out. Its handle is `run-eng-` and 26 hex digits, and everything it did is in one event log (ADR 0050).
+_Avoid_: Session, run (a run is a RAG run)
+
+**Event log**:
+The append-only SQLite file `runs/<engagement_id>/events.sqlite`: every event an engagement recorded, each with a sequence number, a unique event ID, the head it was proposed against and a place in a hash chain. State is a pure fold of it. SQLite triggers refuse UPDATE and DELETE (ADR 0050).
+
+**Verify on open**:
+The checks every open of an event log runs, in order, each failing as `event_log_corrupt:<detail>`: the stored schema (`schema`), exactly one `meta` row (`meta`), a known version (`schema_version`), the folder's engagement (`engagement`), a sequence of 1..n (`sequence`) and the hash chain (`chain`). Cutting events off the end of the log is not detected: nothing outside the file anchors its head (ADR 0050).
+
+**Hash chain**:
+Each event's `hash` is the SHA-256 of the previous event's hash (64 zeros for the first) followed by the event's other fields as canonical JSON, so editing any stored event breaks every hash after it (ADR 0050).
+
+**Stale proposal**:
+An append whose `base_seq` isn't the log's head. It is refused (`proposal_stale`), never merged. The same `event_id` with the same actor, kind and payload is instead a no-op that returns the existing sequence number, so a replay after a crash records one event (ADR 0004, ADR 0050).
+
+**Log reader**:
+A verified, read-only view of an event log, opened with mode `ro`. It has no `append`; a paired engagement's partner log is opened this way (ADR 0050).
+
 ## The corpus
 
 **Authoritative corpus commit**:

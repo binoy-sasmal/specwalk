@@ -122,15 +122,23 @@ def fingerprint(identity: BaseModel) -> str:
     return hashlib.sha256(canonical_json(identity.model_dump(mode="json"))).hexdigest()
 
 
-def create_run_dir(run_id: str) -> Path:
-    """A new `runs/<run_id>/index/`. Every refusal is a fixed code: no path reaches an error."""
+def run_folder(run_id: str) -> Path:
+    """`runs/<run_id>`, once the id is well formed and `runs/` lies outside data/, sealed/ and
+    holdout/. Creates nothing; every refusal is a fixed code, so no path reaches an error."""
     if not RUN_ID.fullmatch(run_id):
         raise RagAborted(Reason.RUN_ID_MALFORMED)
     forbidden = (sources.DATA_DIR, *sources.FORBIDDEN_DIRS)
     if sources._inside(Path(os.path.abspath(RUNS_DIR)), forbidden) or sources._inside(
         sources._real(RUNS_DIR), tuple(map(sources._real, forbidden))
     ):
-        raise RagRefused(Reason.RUN_DIR_FORBIDDEN)  # before anything is created
+        raise RagRefused(Reason.RUN_DIR_FORBIDDEN)
+    return RUNS_DIR / run_id
+
+
+def create_run_dir(run_id: str, index: bool = True) -> Path:
+    """A new `runs/<run_id>/`, with its `index/` unless `index` is false (an event log has none).
+    Every refusal is a fixed code: no path reaches an error."""
+    folder = run_folder(run_id)  # before anything is created
     failed = False
     try:
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -138,7 +146,7 @@ def create_run_dir(run_id: str) -> Path:
         failed = True
     if failed:
         raise RagAborted(Reason.RUN_DIR_FAILED)
-    folder, exists = RUNS_DIR / run_id, False
+    exists = False
     try:
         folder.mkdir()  # one atomic call: no exists() check beforehand
     except FileExistsError:
@@ -148,7 +156,7 @@ def create_run_dir(run_id: str) -> Path:
     if exists:
         raise RagRefused(Reason.RUN_EXISTS)
     try:
-        if not failed:
+        if index and not failed:
             (folder / "index").mkdir()
     except OSError:
         failed = True
