@@ -21,6 +21,7 @@ class Command(StrEnum):
     STAGE_A_EMBEDDING = "stage-a-embedding"
     COLLECT_METADATA = "collect-metadata"
     COLLECT_TEXT = "collect-text"
+    COLLECT_RESERVE = "collect-reserve"
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,12 @@ COMMANDS: dict[Command, Allowed] = {
             }
         ),
     ),
+    # The P1a reserve step (#104): membership counts only, never IDs.
+    Command.COLLECT_RESERVE: Allowed(
+        frozenset({"reserve"}),
+        frozenset({"development"}),
+        frozenset({"discussions", "metadata_eligible", "reserved", "not_reserved"}),
+    ),
 }
 
 
@@ -114,7 +121,7 @@ class Reason(StrEnum):
     IDENTITIES_ROSTER_INVALID = "identities_roster_invalid"
     BOTS_INVALID = "bots_invalid"
     METADATA_RAW_UNBOUND = "metadata_raw_unbound"
-    RESERVE_MISSING = "reserve_missing"
+    RESERVE_UNBOUND = "reserve_unbound"
     TEXT_OUTSIDE_TIME_RULE = "text_outside_time_rule"
     TEXT_NODE_INVALID = "text_node_invalid"
     COLLECTION_COUNT_MISMATCH = "collection_count_mismatch"
@@ -191,6 +198,11 @@ class Detail(StrEnum):
     RAW_BOTS_DIFFER = "raw_bots_differ"
     RAW_CATEGORY_DIFFERS = "raw_category_differs"
     RAW_DUPLICATE_ID = "raw_duplicate_id"
+    RESERVE_MALFORMED = "reserve_malformed"
+    SEED_DIFFERS = "seed_differs"
+    RESERVE_INPUT_DIFFERS = "reserve_input_differs"
+    RESERVE_COUNTS_DIFFER = "reserve_counts_differ"
+    RESERVE_IDS_DIFFER = "reserve_ids_differ"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -270,6 +282,15 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
             Detail.RAW_DUPLICATE_ID,
         }
     ),
+    Reason.RESERVE_UNBOUND: frozenset(
+        {
+            Detail.RESERVE_MALFORMED,
+            Detail.SEED_DIFFERS,
+            Detail.RESERVE_INPUT_DIFFERS,
+            Detail.RESERVE_COUNTS_DIFFER,
+            Detail.RESERVE_IDS_DIFFER,
+        }
+    ),
 }
 
 
@@ -298,7 +319,6 @@ REFUSALS = frozenset(
         Reason.MODEL_DIR_NOT_EMPTY,
         Reason.EMBEDDING_NO_WEIGHTS,
         Reason.LISTING_RECONCILIATION,
-        Reason.RESERVE_MISSING,
     }
 )
 

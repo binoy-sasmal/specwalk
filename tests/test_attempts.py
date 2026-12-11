@@ -168,6 +168,11 @@ def test_detail_comes_from_a_closed_set():
         "raw_bots_differ",
         "raw_category_differs",
         "raw_duplicate_id",
+        "reserve_malformed",
+        "seed_differs",
+        "reserve_input_differs",
+        "reserve_counts_differ",
+        "reserve_ids_differ",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -239,6 +244,13 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.RAW_CATEGORY_DIFFERS,
             Detail.RAW_DUPLICATE_ID,
         },
+        Reason.RESERVE_UNBOUND: {
+            Detail.RESERVE_MALFORMED,
+            Detail.SEED_DIFFERS,
+            Detail.RESERVE_INPUT_DIFFERS,
+            Detail.RESERVE_COUNTS_DIFFER,
+            Detail.RESERVE_IDS_DIFFER,
+        },
     }
 
 
@@ -298,7 +310,14 @@ def test_stage_a_commands_allow_no_phase_window_or_counts_and_phase_1_allows_its
         # Its count keys are pinned in test_collect_text.py (the Exclusion order and
         # test_every_exclusion_key_is_a_permitted_count), not repeated here.
         Command.COLLECT_TEXT: attempts.COMMANDS[Command.COLLECT_TEXT],
+        Command.COLLECT_RESERVE: Allowed(
+            frozenset({"reserve"}),
+            frozenset({"development"}),
+            frozenset({"discussions", "metadata_eligible", "reserved", "not_reserved"}),
+        ),
     }
+    assert Command.COLLECT_RESERVE.value == "collect-reserve"
+    assert not hasattr(Reason, "RESERVE_MISSING")
     assert Command.COLLECT_TEXT.value == "collect-text"
     assert attempts.COMMANDS[Command.COLLECT_TEXT].phases == frozenset({"text"})
     assert attempts.COMMANDS[Command.COLLECT_TEXT].windows == frozenset({"development"})
@@ -430,7 +449,6 @@ REFUSALS_TODAY = frozenset(
         Reason.MODEL_DIR_NOT_EMPTY,
         Reason.EMBEDDING_NO_WEIGHTS,
         Reason.LISTING_RECONCILIATION,
-        Reason.RESERVE_MISSING,
     }
 )
 

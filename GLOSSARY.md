@@ -225,7 +225,7 @@ A comment the protocol-timestamp workflow posts on issue #1 when a protocol file
 GitHub sets the comment creation time, so the author can't backdate it (ADR 0018).
 
 **Frozen setup output**:
-A setup output committed under `manifests/` on main whose current SHA-256 the newest protocol timestamp lists. Collection refuses a phase until that phase's required outputs are frozen, and any later change to one is a deviation (ADR 0021, ADR 0024).
+A setup output committed under `manifests/` on main whose current SHA-256 the newest protocol timestamp lists. Collection refuses a phase until that phase's required outputs are frozen (`Phase.RESERVE` needs identities and bots; `Phase.TEXT` also needs the reserve manifest), and any later change to one is a deviation (ADR 0021, ADR 0024).
 _Avoid_: Freeze (alone; that word means the P3 freeze), committed or merged (when the timestamp is meant)
 
 **Admitting comment**:
@@ -281,7 +281,10 @@ _Avoid_: Safe query
 The one registered document that reads discussion text: `node(id:)` with scalar fields only (`title`, `body`, times, `isAnswer`), pinned as normalised text and sent only by the sanctioned text reader (ADR 0045).
 
 **Sanctioned text reader**:
-`text._read_text`, the only function that sends the text query. It refuses until the P1a reserve manifest exists and aborts before sending a node that fails the time rule against phase 1's metadata (ADR 0045).
+`text._read_text`, the only function that sends the text query. It aborts before sending a node that fails the time rule against phase 1's metadata. It doesn't gate on the reserve itself: phase 2 requires the frozen reserve manifest, and `select_and_fetch` verifies membership against it before the first text request (ADR 0045, ADR 0047).
+
+**P1a reserve manifest**:
+`manifests/reserve-development.json`, written by `specwalk collect reserve` from phase 1's metadata before any text exists: the seed, counts and the SHA-256 of the sorted reserved and non-reserved ID lists, never the IDs. Phase 2 requires it frozen and recomputes membership against it (ADR 0047).
 
 **Time rule**:
 A text may be used only if it was created before the window's end and its `lastEditedAt` is absent or before the end; an unreadable time aborts, the fail-closed default while O7 is open (ADR 0045; pre-registration section 5).
