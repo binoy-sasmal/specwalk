@@ -224,6 +224,29 @@ def test_malformed_responses_abort_without_quoting(monkeypatch, data):
     assert_no_sentinel("SENTINEL-body", exc=caught.value)
 
 
+@pytest.mark.parametrize(
+    "bad", ["SENTINEL-key\n", "SENTINEL key", "SENTINEL-k\u00e9y", "SENTINEL\r\nX: y"]
+)
+def test_a_key_the_header_would_echo_aborts_before_any_request(monkeypatch, bad):
+    calls = []
+    stub(monkeypatch, calls=calls)
+    monkeypatch.setenv(KEY_ENV, bad)
+    with pytest.raises(LlmAborted) as caught:
+        complete()
+    assert caught.value.reason is Reason.PROVIDER_KEY_MISSING
+    assert_no_sentinel("SENTINEL", exc=caught.value)
+    assert calls == []
+    monkeypatch.setenv(KEY_ENV, "SENTINEL-key")  # negative control
+    assert complete().text == "the answer"
+
+
+def test_a_deeply_nested_body_aborts_with_a_fixed_code(monkeypatch):
+    stub(monkeypatch, data=b"[" * 100_000)
+    with pytest.raises(LlmAborted) as caught:
+        complete()
+    assert caught.value.reason is Reason.PROVIDER_RESPONSE_MALFORMED
+
+
 def test_a_missing_key_aborts_before_any_request(monkeypatch):
     calls = []
     stub(monkeypatch, calls=calls)

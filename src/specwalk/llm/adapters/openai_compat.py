@@ -8,6 +8,7 @@ import contextlib
 import http.client
 import json
 import os
+import re
 import ssl
 import urllib.error
 import urllib.request
@@ -21,6 +22,9 @@ from specwalk.llm.base import (
     Reason,
 )
 
+_HEADER_SAFE = re.compile(r"[\x21-\x7e]+")  # printable ASCII, no space or control character
+# shortcut: the timeout bounds each socket operation, not the whole call; a slow-dripping server
+# can hold a read open longer. Read against a monotonic deadline before an acceptance run.
 TIMEOUT_SECONDS = 120
 MAX_RESPONSE_BYTES = 1_000_000
 # shortcut: 429 and 5xx are retried on a fixed backoff and `Retry-After` is ignored; honour it
@@ -81,7 +85,13 @@ def _parse(data: bytes) -> Completion:
         content, finish = choice["message"]["content"], choice["finish_reason"]
         ok = (content is None or isinstance(content, str)) and isinstance(finish, str)
         text = content or ""
-    except (ValueError, KeyError, IndexError, TypeError):  # the messages can quote the body
+    except (
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        RecursionError,
+    ):  # the messages can quote the body
         ok = False
     if not ok:
         raise LlmAborted(Reason.PROVIDER_RESPONSE_MALFORMED)
@@ -97,7 +107,7 @@ class OpenAICompat:
         self, model: str, parameters: GenerationParameters, messages: list[dict[str, str]]
     ) -> Completion:
         key = os.environ.get(self.api_key_env)  # at call time, never stored
-        if not key:
+        if not key or not _HEADER_SAFE.fullmatch(key):  # a control character would echo the key
             raise LlmAborted(Reason.PROVIDER_KEY_MISSING)
         body = json.dumps(
             {"model": model, "messages": messages, **parameters.model_dump(exclude_none=True)}
