@@ -1,4 +1,4 @@
-"""The prompt template of the three arms (pre-registration section 11, ADR 0047).
+"""The prompt template of the three arms (pre-registration section 11, ADR 0048).
 
 One template: closed book is the RAG template with its context block removed, so the system
 message and the question text are byte-identical across arms."""

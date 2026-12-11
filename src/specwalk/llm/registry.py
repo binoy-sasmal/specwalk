@@ -1,4 +1,4 @@
-"""The role registry and the contamination guard (ADR 0005, ADR 0002, ADR 0047).
+"""The role registry and the contamination guard (ADR 0005, ADR 0002, ADR 0048).
 
 Code asks for a role and never a provider. `registry.yaml` maps roles to a provider, a model and
 parameters; a model may carry a profile with its training cutoff."""

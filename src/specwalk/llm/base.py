@@ -1,4 +1,4 @@
-"""Reason codes, errors and the typed role binding of the model layer (ADR 0047).
+"""Reason codes, errors and the typed role binding of the model layer (ADR 0048).
 
 Errors carry a fixed code, optionally `code:detail`: never a path, key, model output or value."""
 

@@ -1,4 +1,4 @@
-# 0047. Model layer and three-arm runner
+# 0048. Model layer and three-arm runner
 
 **Status:** Proposed (2026-12-11; ticket C1.4, #95). Accepted when the PR that adds it is merged. It completes the C1.4 items of ADR 0046 without rewriting it, and builds the model layer ADR 0005 chose and ADR 0044 scheduled.
 

@@ -1,4 +1,4 @@
-# Role registry (ADR 0005, ADR 0047). Code asks for a role, never a provider.
+# Role registry (ADR 0005, ADR 0048). Code asks for a role, never a provider.
 # Quote training_cutoff: an unquoted YAML date isn't a string and is refused.
 providers:
   groq:

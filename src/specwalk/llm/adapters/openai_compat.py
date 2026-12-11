@@ -1,4 +1,4 @@
-"""An OpenAI-compatible chat-completions adapter (Groq first), on the standard library (ADR 0047).
+"""An OpenAI-compatible chat-completions adapter (Groq first), on the standard library (ADR 0048).
 
 The key goes only to an `https://` `base_url`. Redirects, proxies and every non-HTTPS scheme are
 off, so `Authorization` can't reach another host or a file. Every exception is raised outside its

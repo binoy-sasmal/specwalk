@@ -1,4 +1,4 @@
-"""The three-arm runner (pre-registration section 11, ADR 0047): closed book, default RAG and
+"""The three-arm runner (pre-registration section 11, ADR 0048): closed book, default RAG and
 discovery-informed RAG, over synthetic questions, through the source gate.
 
 The two RAG arms differ in exactly one config leaf. Every case gets one terminal result per arm:

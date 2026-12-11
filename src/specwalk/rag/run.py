@@ -64,7 +64,7 @@ class RunIdentity(BaseModel):
 
 
 class ClosedBookIdentity(BaseModel):
-    """The closed-book arm has no corpus, index or config: retrieval is off (ADR 0047)."""
+    """The closed-book arm has no corpus, index or config: retrieval is off (ADR 0048)."""
 
     model_config = STRICT
 
