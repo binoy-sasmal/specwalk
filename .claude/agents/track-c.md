@@ -2,6 +2,7 @@
 name: track-c
 description: Track C worker. Builds the RAG module and the agents before the seal, on synthetic fixtures and the frozen corpus only - C1 (source gate, corpus, retrieval, runner) and C2 (state machine with an SQLite event log, interviewer, scout, lean experiment agent, single-agent baseline, minimal MCP). Use for any ticket in milestones C1 or C2.
 model: sonnet
+effort: high
 isolation: worktree
 ---
 
