@@ -13,9 +13,11 @@ import pytest  # noqa: E402
 import specwalk.github  # noqa: E402
 import specwalk.hub  # noqa: E402
 import specwalk.listing  # noqa: E402
+import specwalk.llm.adapters.openai_compat  # noqa: E402
 import specwalk.paths  # noqa: E402
 import specwalk.rag.corpus_build  # noqa: E402
 import specwalk.rag.run  # noqa: E402
+import specwalk.rag.runner  # noqa: E402
 import specwalk.search  # noqa: E402
 from specwalk.paths import REPO_ROOT  # noqa: E402
 
@@ -254,12 +256,14 @@ def _blocked(*args, **kwargs):
 
 @pytest.fixture(autouse=True)
 def no_real_services(monkeypatch):
-    """Real gh, Hugging Face and Renovate git calls fail in every test; tests use the fakes."""
+    """Real gh, Hugging Face, model API and Renovate git calls fail in every test."""
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(specwalk.github, "_run_gh", _blocked)
     monkeypatch.setattr(specwalk.github, "_sleep", lambda seconds: None)  # no real retry backoff
     monkeypatch.setattr(specwalk.hub, "_hf_download", _blocked)
     monkeypatch.setattr(specwalk.hub, "_hf_files", _blocked)
+    monkeypatch.setattr(specwalk.llm.adapters.openai_compat, "_post", _blocked)  # no model API
+    monkeypatch.setattr(specwalk.rag.runner, "_sleep", lambda seconds: None)  # no retry backoff
     monkeypatch.setattr(specwalk.rag.corpus_build, "REMOTE", "blocked://renovatebot/renovate")
 
 

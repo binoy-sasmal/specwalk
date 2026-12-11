@@ -7,11 +7,11 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Literal, NamedTuple, Self
+from typing import Annotated, Any, Literal, NamedTuple, Self
 
 from pydantic import (
     BaseModel,
@@ -72,26 +72,32 @@ def canonical_json(obj: object) -> bytes:
     ).encode("ascii")
 
 
-def validated[M: BaseModel](model: type[M], data: object, reason: Reason) -> M:
+def validated[M: BaseModel](
+    model: type[M],
+    data: object,
+    reason: StrEnum,
+    error: Callable[[Any, Detail], Exception] = RagAborted,  # the caller's family of abort
+) -> M:
     """`model` from `data`, or an abort with a fixed code. Raised outside the `except`, so the
-    exception has no `__context__`: pydantic's message echoes field names and values."""
+    exception has no `__context__`: pydantic's message echoes field names and values.
+    `error` is the abort class of the caller's family (rag, or llm with its own reason codes)."""
     try:
         return model.model_validate(data)
-    except ValidationError as error:
-        kinds = {e["type"] for e in error.errors()}
+    except ValidationError as invalid:
+        kinds = {e["type"] for e in invalid.errors()}
     if "extra_forbidden" in kinds:
         detail = Detail.UNKNOWN_FIELD
     elif "missing" in kinds:
         detail = Detail.MISSING_FIELD
     else:
         detail = Detail.INVALID_VALUE
-    raise RagAborted(reason, detail)
+    raise error(reason, detail)
 
 
 STRICT = ConfigDict(
     extra="forbid", strict=True, frozen=True, allow_inf_nan=False, revalidate_instances="always"
 )
-_HEX40, _HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
+HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 
 
 class RagConfig(BaseModel):
@@ -131,7 +137,7 @@ class CorpusIdentity(BaseModel):
     @model_validator(mode="after")
     def _tied(self) -> Self:
         frozen = self.source is Source.FROZEN_CORPUS
-        sha, variant = (_HEX40, "usage-md") if frozen else (_HEX64, "synthetic")
+        sha, variant = (HEX40, "usage-md") if frozen else (HEX64, "synthetic")
         if not sha.fullmatch(self.sha) or self.variant != variant:
             raise ValueError("source, sha and variant disagree")
         return self

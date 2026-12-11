@@ -177,6 +177,15 @@ The file, created at the P3 freeze, holding the frozen-run values named in pre-r
 The named job a model call fills: generator, interviewer, scout, experiment, eval designer, supervisor, simulator or judge. Five roles are agents; generator, simulator and judge are not.
 _Avoid_: Provider, model (when the job is meant)
 
+**Model registry**:
+The file `src/specwalk/llm/registry.yaml` mapping each model role to a provider, a model and typed parameters, with an optional per-model profile holding its training cutoff. The contamination guard reads the cutoff; code never names a provider (ADR 0005, ADR 0048).
+
+**Service error**:
+A provider failure worth retrying: HTTP 408, 429 or 5xx, a timeout, a connection fault or a truncated body. Up to 3 retries (4 attempts), then a terminal result. Any other provider error aborts the run (ADR 0048).
+
+**Terminal result**:
+The one outcome an arm records per case: an answer, or `no_output` after the retries. The runner checks that every arm holds exactly one per case before it returns (ADR 0048; pre-registration section 11).
+
 ## The corpus
 
 **Authoritative corpus commit**:
@@ -186,7 +195,7 @@ The commit the reference case's corpus is built from: the last commit on the def
 Which part of the docs at the authoritative corpus commit a RAG run uses, recorded in its fingerprint. `usage-md` is the lean variant: the markdown under `docs/usage/` only, without the generated reference docs of pre-registration section 4 (ADR 0044, #96).
 
 **Run fingerprint**:
-The SHA-256 of a run's canonical identity: corpus source, SHA, variant and file count; parser, chunker, index, embedder and reranker identities; the validated RAG config; the prompt-template hash; provider, model and parameters (ADR 0046).
+The SHA-256 of a run's canonical identity: corpus source, SHA, variant and file count; parser, chunker, index, embedder and reranker identities; the validated RAG config; the prompt-template hash; provider, model and parameters (ADR 0046). The parameters are typed: `reasoning_effort`, `temperature` and `max_tokens` (`1` and `1.0` fingerprint alike). The closed-book arm has its own identity: provider, model, parameters, template hash and `retrieval: "off"` (ADR 0048).
 
 **First-parent reading**:
 The authoritative corpus commit found by following each commit's first parent from the default branch head to the first commit with a committer date before the cutoff.

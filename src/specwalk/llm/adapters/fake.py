@@ -1,0 +1,28 @@
+"""The fake provider: deterministic, offline, scriptable. Unit tests use it and never a real API."""
+
+import hashlib
+from collections.abc import Sequence
+
+from specwalk.llm.base import Completion, GenerationParameters
+from specwalk.rag.config import canonical_json
+
+
+class FakeAdapter:
+    """Without a script, answers `fake answer <hash of the messages>`. With one, pops a
+    `Completion` to return or an exception to raise per call, then falls back to the default."""
+
+    def __init__(self, script: Sequence[Completion | Exception] | None = None):
+        self.script = list(script or [])
+        self.calls: list[list[dict[str, str]]] = []  # the messages of each call
+
+    def complete(
+        self, model: str, parameters: GenerationParameters, messages: list[dict[str, str]]
+    ) -> Completion:
+        self.calls.append([dict(m) for m in messages])
+        if self.script:
+            item = self.script.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+        digest = hashlib.sha256(canonical_json(messages)).hexdigest()[:12]
+        return Completion(f"fake answer {digest}", "stop")
