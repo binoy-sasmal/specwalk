@@ -7,9 +7,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from support_llm import fake_generator
 
 from specwalk.rag import __main__ as entry
-from specwalk.rag import corpus_build, sources
+from specwalk.rag import corpus_build, prompts, sources
 from specwalk.rag.config import frozen_corpus, parse_config
 from specwalk.rag.corpus_build import build_corpus
 from specwalk.rag.retrieve import FakeEmbedder, Index
@@ -329,13 +330,13 @@ def test_the_fingerprint_records_the_corpus_file_count(remote, corpus_dir, monke
     cfg = parse_config(
         {"max_chars": 800, "retrieval_top_k": 3, "bm25_weight": 1, "dense_weight": 1}
     )
-    args = {"prompt_template_sha256": "c" * 64, "provider": "p", "model": "m", "parameters": {}}
-    first = fingerprint(run_identity(Index.build(corpus, cfg, FakeEmbedder()), **args))
+    args = (fake_generator(), prompts.RAG)
+    first = fingerprint(run_identity(Index.build(corpus, cfg, FakeEmbedder()), *args))
     monkeypatch.setattr(sources, "CORPUS_SHA", later)  # negative control: a third file
     build_corpus(remote[0].as_uri())
     newer = frozen_corpus()
     assert newer.identity.file_count == 3
-    second = fingerprint(run_identity(Index.build(newer, cfg, FakeEmbedder()), **args))
+    second = fingerprint(run_identity(Index.build(newer, cfg, FakeEmbedder()), *args))
     assert first != second
 
 

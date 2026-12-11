@@ -8,10 +8,13 @@ from pathlib import Path
 
 import pytest
 from conftest import assert_no_sentinel
+from pydantic import ValidationError
+from support_llm import PARAMS, fake_generator, with_field
 from test_rag_sources import _link
 
+from specwalk.llm.base import GenerationParameters
 from specwalk.paths import REPO_ROOT
-from specwalk.rag import run, sources
+from specwalk.rag import prompts, run, sources
 from specwalk.rag.config import (
     CorpusIdentity,
     Detail,
@@ -24,7 +27,9 @@ from specwalk.rag.config import (
 )
 from specwalk.rag.retrieve import FakeEmbedder, Index
 from specwalk.rag.run import (
+    ClosedBookIdentity,
     RunIdentity,
+    closed_book_identity,
     create_run_dir,
     fingerprint,
     run_identity,
@@ -34,13 +39,7 @@ from specwalk.rag.run import (
 ORIGINAL_RUNS_DIR = run.RUNS_DIR  # captured at import, before the conftest redirect
 DOCS = REPO_ROOT / "tests" / "fixtures" / "synthetic" / "docs"
 BOTH = [DOCS / "getting-started.md", DOCS / "options.md"]
-TEMPLATE = "c" * 64
-ARGS = {
-    "prompt_template_sha256": TEMPLATE,
-    "provider": "fake-provider",
-    "model": "fake-model",
-    "parameters": {"temperature": 0.0, "seed": 7},
-}
+ARGS = (fake_generator(), prompts.RAG)
 
 
 def config(**change) -> RagConfig:
@@ -52,8 +51,8 @@ def build(embedder=None, **change) -> Index:
     return Index.build(synthetic_corpus(BOTH), config(**change), embedder or FakeEmbedder())
 
 
-def fp(index: Index, **change) -> str:
-    return fingerprint(run_identity(index, **(ARGS | change)))
+def fp(index: Index, generator=ARGS[0], template=ARGS[1]) -> str:
+    return fingerprint(run_identity(index, generator, template))
 
 
 def test_identical_configs_give_the_same_fingerprint():  # negative control for the next tests
@@ -77,7 +76,10 @@ def test_a_chunker_change_gives_a_new_fingerprint():
 
 
 def test_each_identity_field_changes_the_fingerprint():
-    identity = run_identity(build(), **ARGS)
+    identity = run_identity(build(), *ARGS)
+
+    def with_params(**c):
+        return identity.model_copy(update={"parameters": identity.parameters.model_copy(update=c)})
 
     def with_corpus(**c):
         return identity.model_copy(update={"corpus": identity.corpus.model_copy(update=c)})
@@ -107,12 +109,15 @@ def test_each_identity_field_changes_the_fingerprint():
         "provider": top(provider="p2"),
         "model": top(model="m2"),
         "prompt_template_sha256": top(prompt_template_sha256="e" * 64),
-        "parameters": top(parameters={"temperature": 0.5}),
+        "parameters.reasoning_effort": with_params(reasoning_effort="high"),
+        "parameters.temperature": with_params(temperature=0.5),
+        "parameters.max_tokens": with_params(max_tokens=513),
     }
     expected = (
-        (set(RunIdentity.model_fields) - {"corpus", "config"})
+        (set(RunIdentity.model_fields) - {"corpus", "config", "parameters"})
         | {f"corpus.{f}" for f in CorpusIdentity.model_fields}
         | {f"config.{f}" for f in RagConfig.model_fields}
+        | {f"parameters.{f}" for f in GenerationParameters.model_fields}
     )
     assert set(cases) == expected  # a new field needs its own case
     prints = {fingerprint(case) for case in cases.values()}
@@ -121,7 +126,7 @@ def test_each_identity_field_changes_the_fingerprint():
 
 
 def test_the_fingerprint_is_sha256_of_canonical_json():
-    identity = run_identity(build(), **ARGS)
+    identity = run_identity(build(), *ARGS)
     text = json.dumps(
         identity.model_dump(mode="json"),
         sort_keys=True,
@@ -140,43 +145,80 @@ class NamedEmbedder(FakeEmbedder):
 
 @pytest.mark.parametrize(
     "change",
-    [
-        {"prompt_template_sha256": "SENTINEL-hash"},
-        {"prompt_template_sha256": "a" * 64 + "x"},
-        {"prompt_template_sha256": "x" + "a" * 64},
-        {"prompt_template_sha256": "a" * 65},
-        {"prompt_template_sha256": "a" * 64 + "\n"},
-        {"parameters": {"t": float("nan")}},
-        {"parameters": {"t": float("inf")}},
-        {"provider": ""},
-        {"model": ""},
-        {"embedder": ""},
-        {"embedder": None},
-    ],
+    [{"provider": ""}, {"model": ""}, {"embedder": ""}, {"embedder": None}],
 )
 def test_an_invalid_run_identity_aborts(change):
     change = dict(change)  # the parametrize dict is shared between runs
     embedder = NamedEmbedder(change.pop("embedder")) if "embedder" in change else FakeEmbedder()
-    index = build(embedder)
+    generator = fake_generator()
+    if change:  # a binding built past validation, as a bug or a hostile caller could
+        generator = run_generator(generator, change)
     with pytest.raises(RagAborted) as caught:
-        run_identity(index, **(ARGS | change))
+        run_identity(build(embedder), generator, prompts.RAG)
     assert (caught.value.reason, caught.value.detail) == (
         Reason.RUN_IDENTITY_INVALID,
         Detail.INVALID_VALUE,
     )
-    assert_no_sentinel("SENTINEL-hash", exc=caught.value)
+
+
+def run_generator(generator, change):
+    return type(generator)(with_field(generator.binding, **change), generator.adapter)
 
 
 def test_a_valid_run_identity_builds():  # negative control
-    assert run_identity(build(), **ARGS).embedder == FakeEmbedder().identity
+    assert run_identity(build(), *ARGS).embedder == FakeEmbedder().identity
+
+
+def test_the_identity_comes_from_the_role_and_the_template_sent():
+    identity = run_identity(build(), *ARGS)
+    binding = ARGS[0].binding
+    assert (identity.provider, identity.model) == (binding.provider, binding.model)
+    assert identity.parameters == PARAMS
+    assert identity.prompt_template_sha256 == prompts.template_sha256(prompts.RAG)
+    variant = (prompts.SYSTEM, "VARIANT" + prompts.RAG[1])
+    assert (
+        run_identity(build(), ARGS[0], variant).prompt_template_sha256
+        != identity.prompt_template_sha256
+    )
+
+
+def test_integer_and_float_parameters_fingerprint_alike():
+    one = fake_generator(params=GenerationParameters(temperature=1))
+    other = fake_generator(params=GenerationParameters(temperature=1.0))
+    differ = fake_generator(params=GenerationParameters(temperature=0.5))  # negative control
+    index = build()
+    assert fp(index, one) == fp(index, other)
+    assert fp(index, one) != fp(index, differ)
+
+
+def test_the_closed_book_identity_records_retrieval_off():
+    generator, template = fake_generator(), prompts.CLOSED_BOOK
+    identity = closed_book_identity(generator, template)
+    assert identity.retrieval == "off"
+    base = fingerprint(identity)
+    cases = {
+        "provider": identity.model_copy(update={"provider": "p2"}),
+        "model": identity.model_copy(update={"model": "m2"}),
+        "parameters": identity.model_copy(
+            update={"parameters": identity.parameters.model_copy(update={"max_tokens": 1})}
+        ),
+        "prompt_template_sha256": identity.model_copy(update={"prompt_template_sha256": "e" * 64}),
+    }
+    assert set(cases) == set(ClosedBookIdentity.model_fields) - {
+        "retrieval"
+    }  # a new field needs a case
+    prints = {fingerprint(c) for c in cases.values()}
+    assert len(prints) == len(cases) and base not in prints
+    with pytest.raises(ValidationError):  # retrieval is a fixed literal
+        ClosedBookIdentity.model_validate(identity.model_dump() | {"retrieval": "on"})
 
 
 def test_a_nested_model_changed_after_validation_is_checked_again():
     index = build()
-    assert run_identity(index, **ARGS)  # negative control
+    assert run_identity(index, *ARGS)  # negative control
     index.config = index.config.model_copy(update={"reranker": "other"})
     with pytest.raises(RagAborted) as caught:
-        run_identity(index, **ARGS)
+        run_identity(index, *ARGS)
     assert caught.value.reason is Reason.RUN_IDENTITY_INVALID
 
 
@@ -203,22 +245,22 @@ def test_an_existing_run_folder_is_refused():
 
 def test_saving_twice_with_one_run_id_is_refused():
     index = build()
-    folder, _ = save_index(index, "run-001", **ARGS)
+    folder, _ = save_index(index, "run-001", *ARGS)
     saved = (folder / "index" / "index.json").read_bytes()
     document = json.loads(saved)
     assert len(document["chunks"]) == len(index.chunks)
     with pytest.raises(RagRefused) as caught:
-        save_index(index, "run-001", **ARGS)
+        save_index(index, "run-001", *ARGS)
     assert caught.value.reason is Reason.RUN_EXISTS
     assert (folder / "index" / "index.json").read_bytes() == saved
 
 
 def test_the_saved_fingerprint_is_the_index_s_own():
     one, other = build(), build(bm25_weight=3)
-    folder, returned = save_index(one, "run-001", **ARGS)
+    folder, returned = save_index(one, "run-001", *ARGS)
     document = json.loads((folder / "index" / "index.json").read_text(encoding="utf-8"))
     assert document["fingerprint"] == returned == fp(one)
-    folder2, returned2 = save_index(other, "run-002", **ARGS)
+    folder2, returned2 = save_index(other, "run-002", *ARGS)
     document2 = json.loads((folder2 / "index" / "index.json").read_text(encoding="utf-8"))
     assert document2["fingerprint"] == returned2 == fp(other) != returned
 
@@ -232,10 +274,10 @@ def test_a_failed_index_write_aborts_without_a_path(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(Path, "write_text", failing)
         with pytest.raises(RagAborted) as caught:
-            save_index(build(), "run-001", **ARGS)
+            save_index(build(), "run-001", *ARGS)
     assert caught.value.reason is Reason.INDEX_WRITE_FAILED
     assert_no_sentinel(sentinel, exc=caught.value)
-    assert save_index(build(), "run-002", **ARGS)[0].is_dir()  # negative control
+    assert save_index(build(), "run-002", *ARGS)[0].is_dir()  # negative control
 
 
 def test_the_saved_index_holds_no_chunk_text(tmp_path, monkeypatch):
@@ -246,7 +288,7 @@ def test_the_saved_index_holds_no_chunk_text(tmp_path, monkeypatch):
     doc.write_text(f"# Title\n\n{sentinel} body text\n", encoding="utf-8")
     index = Index.build(synthetic_corpus([doc]), config(), FakeEmbedder())
     assert sentinel in index.chunks[0].text
-    folder, _ = save_index(index, "run-001", **ARGS)
+    folder, _ = save_index(index, "run-001", *ARGS)
     assert (folder / "index" / "index.json").is_file()
     assert_no_sentinel(sentinel, folder=folder)
 
@@ -346,8 +388,8 @@ def test_an_end_to_end_synthetic_run():
     index = Index.build(corpus, parse_config({
         "max_chars": 800, "retrieval_top_k": 3, "bm25_weight": 1, "dense_weight": 1,
     }), FakeEmbedder())  # fmt: skip
-    folder, printed = save_index(index, "run-end-to-end", **ARGS)
+    folder, printed = save_index(index, "run-end-to-end", *ARGS)
     assert index.search("wickLength")
-    assert run_identity(index, **ARGS).corpus.source is sources.Source.SYNTHETIC
+    assert run_identity(index, *ARGS).corpus.source is sources.Source.SYNTHETIC
     assert (folder / "index" / "index.json").is_file()
     assert len(printed) == 64

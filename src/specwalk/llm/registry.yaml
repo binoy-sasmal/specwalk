@@ -1,0 +1,18 @@
+# Role registry (ADR 0005, ADR 0047). Code asks for a role, never a provider.
+# Quote training_cutoff: an unquoted YAML date isn't a string and is refused.
+providers:
+  groq:
+    adapter: openai_compat
+    base_url: "https://api.groq.com/openai/v1"
+    api_key_env: GROQ_API_KEY
+
+models:
+  openai/gpt-oss-120b:
+    training_cutoff: "2024-06"
+
+roles:
+  generator:
+    provider: groq
+    model: openai/gpt-oss-120b
+    parameters:
+      reasoning_effort: low

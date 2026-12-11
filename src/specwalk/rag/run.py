@@ -8,14 +8,16 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from specwalk.llm.base import GenerationParameters
+from specwalk.llm.registry import ResolvedRole
 from specwalk.paths import REPO_ROOT
 from specwalk.rag import sources
 from specwalk.rag.config import (
-    _HEX64,
+    HEX64,
     STRICT,
     CorpusIdentity,
     RagAborted,
@@ -25,12 +27,19 @@ from specwalk.rag.config import (
     canonical_json,
     validated,
 )
+from specwalk.rag.prompts import template_sha256
 from specwalk.rag.retrieve import Index
 
 RUNS_DIR = REPO_ROOT / "runs"  # read at call time so tests can point it into a temporary folder
 RUN_ID = re.compile(r"run-[0-9a-z-]{1,60}")
 
 _Name = Annotated[str, Field(min_length=1)]
+
+
+def _full_sha256(value: str) -> str:
+    if not HEX64.fullmatch(value):  # not pydantic's pattern: it needn't match the whole string
+        raise ValueError("not a SHA-256")
+    return value
 
 
 class RunIdentity(BaseModel):
@@ -46,26 +55,35 @@ class RunIdentity(BaseModel):
     provider: _Name
     model: _Name
     prompt_template_sha256: str
-    parameters: dict[str, str | int | float | bool | None]
+    parameters: GenerationParameters
 
     @field_validator("prompt_template_sha256")
     @classmethod
     def _full_hex(cls, value: str) -> str:
-        if not _HEX64.fullmatch(value):  # not pydantic's pattern: it needn't match the whole string
-            raise ValueError("not a SHA-256")
-        return value
+        return _full_sha256(value)
 
 
-def run_identity(
-    index: Index,
-    *,
-    prompt_template_sha256: str,
-    provider: str,
-    model: str,
-    parameters: dict[str, str | int | float | bool | None],
-) -> RunIdentity:
-    # shortcut: provider, model, parameters and prompt_template_sha256 come from the caller;
-    # C1.4 (#95) takes them from the resolved registry role and the loaded template.
+class ClosedBookIdentity(BaseModel):
+    """The closed-book arm has no corpus, index or config: retrieval is off (ADR 0047)."""
+
+    model_config = STRICT
+
+    provider: _Name
+    model: _Name
+    parameters: GenerationParameters
+    prompt_template_sha256: str
+    retrieval: Literal["off"]
+
+    @field_validator("prompt_template_sha256")
+    @classmethod
+    def _full_hex(cls, value: str) -> str:
+        return _full_sha256(value)
+
+
+def run_identity(index: Index, generator: ResolvedRole, template: tuple[str, str]) -> RunIdentity:
+    """Provider, model and parameters come from the resolved role, and the template hash from the
+    template the runner actually sends."""
+    binding = generator.binding
     return validated(
         RunIdentity,
         {
@@ -76,16 +94,31 @@ def run_identity(
             "embedder": index.embedder_identity,
             "reranker": index.config.reranker,
             "config": index.config,
-            "provider": provider,
-            "model": model,
-            "prompt_template_sha256": prompt_template_sha256,
-            "parameters": parameters,
+            "provider": binding.provider,
+            "model": binding.model,
+            "prompt_template_sha256": template_sha256(template),
+            "parameters": binding.parameters,
         },
         Reason.RUN_IDENTITY_INVALID,
     )
 
 
-def fingerprint(identity: RunIdentity) -> str:
+def closed_book_identity(generator: ResolvedRole, template: tuple[str, str]) -> ClosedBookIdentity:
+    binding = generator.binding
+    return validated(
+        ClosedBookIdentity,
+        {
+            "provider": binding.provider,
+            "model": binding.model,
+            "parameters": binding.parameters,
+            "prompt_template_sha256": template_sha256(template),
+            "retrieval": "off",
+        },
+        Reason.RUN_IDENTITY_INVALID,
+    )
+
+
+def fingerprint(identity: BaseModel) -> str:
     return hashlib.sha256(canonical_json(identity.model_dump(mode="json"))).hexdigest()
 
 
@@ -125,26 +158,14 @@ def create_run_dir(run_id: str) -> Path:
 
 
 def save_index(
-    index: Index,
-    run_id: str,
-    *,
-    prompt_template_sha256: str,
-    provider: str,
-    model: str,
-    parameters: dict[str, str | int | float | bool | None],
+    index: Index, run_id: str, generator: ResolvedRole, template: tuple[str, str]
 ) -> tuple[Path, str]:
     """Save the index under a fresh run folder; returns the folder and the run fingerprint.
 
     The identity is built here from the index itself, so a saved fingerprint always describes
     the index beside it. No chunk text is stored, and nothing in rag/ reads the file back.
     """
-    identity = run_identity(
-        index,
-        prompt_template_sha256=prompt_template_sha256,
-        provider=provider,
-        model=model,
-        parameters=parameters,
-    )
+    identity = run_identity(index, generator, template)
     document = {
         "fingerprint": fingerprint(identity),
         "chunks": [
