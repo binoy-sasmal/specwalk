@@ -171,10 +171,11 @@ def test_a_valid_run_identity_builds():  # negative control
     assert run_identity(build(), **ARGS).embedder == FakeEmbedder().identity
 
 
-def test_a_nested_model_changed_after_validation_is_checked_again():
-    index = build()
-    assert run_identity(index, **ARGS)  # negative control
-    index.config = index.config.model_copy(update={"reranker": "other"})
+def test_a_config_never_validated_is_checked_by_run_identity():
+    # a change after build is now impossible: see test_index_is_read_only_after_build
+    assert run_identity(build(), **ARGS)  # negative control
+    unchecked = config().model_copy(update={"reranker": "other"})  # model_copy skips validation
+    index = Index.build(synthetic_corpus(BOTH), unchecked, FakeEmbedder())
     with pytest.raises(RagAborted) as caught:
         run_identity(index, **ARGS)
     assert caught.value.reason is Reason.RUN_IDENTITY_INVALID
