@@ -160,7 +160,7 @@ def _embedding_revision(data: bytes) -> str:
 
 def draw_pairs(
     gh: GitHub,
-    embedder: Embedder,
+    load_embedder: Callable[[bytes], Embedder],
     clock: Clock = utc_now,
     manifests_dir: Path | None = None,
     code_state: Callable[[], str] = clean_head,
@@ -182,6 +182,8 @@ def draw_pairs(
         seed = reserve.seed(identities["corpus_sha"])
         text_counts, pool_ref, text_attempt = _text_manifest(verified[TEXT_MANIFEST])
         revision = _embedding_revision(verified["embedding.json"])
+        # from the gate-verified record, before any text is opened: a model fault aborts here
+        embedder = load_embedder(verified["embedding.json"])
         # the pool file, never the `-reserved` one: the manifest's name must be the pool's
         records = _read_pool(pool_ref, pool_ref["file"] == f"{WINDOW}-{text_attempt}.json")
         if len(records) != text_counts["eligible"] - text_counts["reserved"]:

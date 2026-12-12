@@ -1,16 +1,22 @@
 """The embedding record: the model's resolved revision and file digests (pre-registration
-section 10, ADR 0026)."""
+section 10, ADR 0026), and the real embedder that loads the model from those digests (ADR 0051)."""
 
 import hashlib
+import importlib.metadata
 import json
-from collections.abc import Callable
+import math
+import re
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
+
+import numpy as np
 
 from specwalk import paths
-from specwalk.attempts import Aborted, Command, Reason, Refused, attempt
+from specwalk.attempts import Aborted, Command, Detail, Reason, Refused, attempt
 from specwalk.clock import Clock, utc_now
 from specwalk.corpus import check_corpus_commit, require_commit_id
-from specwalk.github import GitHub
+from specwalk.github import GitHub, _unique_pairs
 from specwalk.hub import FileMetadata, HubDownloader, git_blob_id
 from specwalk.manifests import shared_fields, write_atomic
 from specwalk.worktree import clean_head
@@ -92,4 +98,326 @@ def setup_embedding(
             manifests_dir / "embedding.json",
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         )
+    return 0
+
+
+# --- the real embedder (#122, ADR 0051)
+
+DIM = 768
+MAX_TOKENS = 512
+ONNX = "onnx/model.onnx"
+TOKENIZER = "tokenizer.json"
+POOLING_CONFIG = "1_Pooling/config.json"
+SENTENCE_BERT = "sentence_bert_config.json"
+SENTENCE_TRANSFORMERS = "config_sentence_transformers.json"
+# The only files the embedder opens; model.safetensors and pytorch_model.bin are never read.
+LOADED = (ONNX, TOKENIZER, POOLING_CONFIG, SENTENCE_BERT, SENTENCE_TRANSFORMERS)
+CHECKED = (*LOADED, "tokenizer_config.json", "modules.json", "README.md")  # embedding-check
+HIDDEN = "last_hidden_state"
+_INPUTS = frozenset({"input_ids", "attention_mask", "token_type_ids"})
+_SHA64, _SHA40 = re.compile(r"[0-9a-f]{64}"), re.compile(r"[0-9a-f]{40}")
+_VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]*")
+_NAME = re.compile(r"[A-Za-z0-9_.]{1,64}")
+_POOLING_MODES = (
+    ("cls", "cls_token"),
+    ("mean", "mean_tokens"),
+    ("max", "max_tokens"),
+    ("mean_sqrt_len", "mean_sqrt_len_tokens"),
+    ("weightedmean", "weightedmean_tokens"),
+    ("lasttoken", "lasttoken"),
+)
+CHECK_TEXT = "specwalk embedding check"  # fixed synthetic text for embedding-check
+
+
+def _unbound(detail: Detail) -> Aborted:
+    return Aborted(Reason.EMBEDDING_FILES_UNBOUND, detail)
+
+
+def _unexpected(detail: Detail) -> Aborted:
+    return Aborted(Reason.EMBEDDING_CONFIG_UNEXPECTED, detail)
+
+
+def _external_data(key: str) -> bool:
+    """A listed file the ONNX runtime could pull in beyond the one verified model file."""
+    k = key.lower()
+    return k.endswith((".onnx_data", ".data")) or (k.startswith("onnx/") and k != ONNX)
+
+
+def _parse_record(record: bytes, names: Sequence[str]) -> tuple[str, dict[str, str]]:
+    """(revision, SHA-256 by file name) from the embedding record; every other shape aborts."""
+    malformed = _unbound(Detail.EMBEDDING_RECORD_MALFORMED)
+    try:
+        doc = json.loads(record, object_pairs_hook=_unique_pairs)
+    except ValueError:
+        raise malformed from None
+    if not (isinstance(doc, dict) and isinstance(doc.get("model"), str)):
+        raise malformed
+    if doc["model"] != MODEL:
+        raise _unbound(Detail.MODEL_NAME_DIFFERS)
+    revision, files = doc.get("revision"), doc.get("files")
+    if not (isinstance(revision, str) and _SHA40.fullmatch(revision) and isinstance(files, dict)):
+        raise malformed
+    if any(_external_data(key) for key in files):
+        raise malformed
+    digests: dict[str, str] = {}
+    for name in names:
+        entry = files.get(name)
+        if not (
+            isinstance(entry, dict)
+            and isinstance(entry.get("sha256"), str)
+            and _SHA64.fullmatch(entry["sha256"])
+        ):
+            raise malformed
+        digests[name] = entry["sha256"]
+    if files[ONNX].get("weights") is not True:
+        raise malformed
+    return revision, digests
+
+
+def _read_verified(digests: dict[str, str]) -> dict[str, bytes]:
+    """Each file read once and hashed; everything later uses these same bytes."""
+    folder = paths.MODELS_DIR / MODEL  # read at call time: tests redirect it
+    files = {}
+    for name, digest in digests.items():
+        try:
+            data = (folder / name).read_bytes()
+        except OSError:
+            raise _unbound(Detail.MODEL_FILE_MISSING) from None
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise _unbound(Detail.MODEL_FILE_DIFFERS)
+        files[name] = data
+    return files
+
+
+def _config(data: bytes) -> dict:
+    try:
+        doc = json.loads(data, object_pairs_hook=_unique_pairs)
+    except ValueError:
+        raise _unexpected(Detail.CONFIG_MALFORMED) from None
+    if not isinstance(doc, dict):
+        raise _unexpected(Detail.CONFIG_MALFORMED)
+    return doc
+
+
+def _check_configs(files: dict[str, bytes]) -> tuple[Any, int]:
+    """Item (5) of the 2026-12-11 section 16 row, as the model's own digest-verified files say
+    it: CLS pooling, 512 tokens, no default prompt. Returns the tokenizer and the [CLS] ID."""
+    modes = {
+        k: v for k, v in _config(files[POOLING_CONFIG]).items() if k.startswith("pooling_mode_")
+    }
+    if any(type(v) is not bool for v in modes.values()) or "pooling_mode_cls_token" not in modes:
+        raise _unexpected(Detail.CONFIG_MALFORMED)
+    if not modes["pooling_mode_cls_token"] or any(
+        v for k, v in modes.items() if k != "pooling_mode_cls_token"
+    ):
+        raise _unexpected(Detail.POOLING_NOT_CLS)
+    length = _config(files[SENTENCE_BERT]).get("max_seq_length")
+    if type(length) is not int:
+        raise _unexpected(Detail.CONFIG_MALFORMED)
+    if length != MAX_TOKENS:
+        raise _unexpected(Detail.MAX_LENGTH_DIFFERS)
+    prompts = _config(files[SENTENCE_TRANSFORMERS])
+    if not isinstance(prompts.get("prompts", {}), dict):
+        raise _unexpected(Detail.CONFIG_MALFORMED)
+    if prompts.get("default_prompt_name") is not None:  # named prompts are never applied
+        raise _unexpected(Detail.PROMPT_PRESENT)
+    from tokenizers import Tokenizer  # lazy: other commands don't pay the import
+
+    try:
+        tokenizer = Tokenizer.from_str(files[TOKENIZER].decode("utf-8"))
+    except Exception:
+        raise _unexpected(Detail.CONFIG_MALFORMED) from None
+    # explicit, not whatever tokenizer.json carries
+    tokenizer.enable_truncation(max_length=MAX_TOKENS, direction="right")
+    tokenizer.no_padding()
+    cls_id = tokenizer.token_to_id("[CLS]")
+    if cls_id is None:
+        raise _unexpected(Detail.CLS_TOKEN_MISSING)
+    return tokenizer, cls_id
+
+
+def _check_session(session: Any) -> frozenset[str]:
+    names = frozenset(arg.name for arg in session.get_inputs())
+    if "input_ids" not in names or not names <= _INPUTS:
+        raise _unexpected(Detail.INPUTS_UNEXPECTED)
+    shapes = [arg.shape for arg in session.get_outputs() if arg.name == HIDDEN]
+    if not (len(shapes) == 1 and isinstance(shapes[0], list | tuple) and len(shapes[0]) == 3):
+        raise _unexpected(Detail.OUTPUT_UNEXPECTED)
+    return names
+
+
+def _onnx_session(data: bytes) -> Any:
+    """The CPU session over the verified bytes: one thread, sequential, deterministic."""
+    import onnxruntime as ort  # lazy: other commands don't pay the import
+
+    ort.disable_telemetry_events()  # section 9.6; Windows builds emit ETW events otherwise
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    options.use_deterministic_compute = True  # the exact onnxruntime pin guarantees it exists
+    return ort.InferenceSession(data, sess_options=options, providers=["CPUExecutionProvider"])
+
+
+def _version(package: str) -> str:
+    version = importlib.metadata.version(package)
+    if not _VERSION.fullmatch(version):
+        raise ValueError("unexpected package version")
+    return version
+
+
+class OnnxEmbedder:
+    """bge-base-en-v1.5 over ONNX: [CLS] hidden state, L2-normalised, at most 512 tokens, no
+    prefix. One text per run with no padding, so no batch or thread effect can move a vector."""
+
+    def __init__(
+        self, session: Any, tokenizer: Any, cls_id: int, inputs: frozenset[str], identity: str
+    ):
+        self.session, self.tokenizer, self.cls_id = session, tokenizer, cls_id
+        self.inputs, self.identity = inputs, identity
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self._embed_one(text) for text in texts]
+
+    def _embed_one(self, text: str) -> list[float]:
+        ids = self.tokenizer.encode(text).ids
+        if not (0 < len(ids) <= MAX_TOKENS and ids[0] == self.cls_id):
+            raise _unexpected(Detail.TOKEN_IDS_UNEXPECTED)
+        n = len(ids)
+        feeds = {"input_ids": np.array([ids], dtype=np.int64)}
+        if "attention_mask" in self.inputs:
+            feeds["attention_mask"] = np.ones((1, n), dtype=np.int64)
+        if "token_type_ids" in self.inputs:
+            feeds["token_type_ids"] = np.zeros((1, n), dtype=np.int64)
+        outputs = self.session.run([HIDDEN], feeds)
+        out = outputs[0] if isinstance(outputs, list) and len(outputs) == 1 else None
+        if not (isinstance(out, np.ndarray) and out.dtype.kind == "f" and out.shape == (1, n, DIM)):
+            raise Aborted(Reason.EMBEDDING_OUTPUT_INVALID, Detail.HIDDEN_STATE_INVALID)
+        cls = out[0, 0, :].tolist()
+        norm = math.sqrt(sum(x * x for x in cls)) if all(map(math.isfinite, cls)) else 0.0
+        if not (math.isfinite(norm) and norm > 0):
+            raise Aborted(Reason.EMBEDDING_OUTPUT_INVALID, Detail.CLS_VECTOR_INVALID)
+        return [x / norm for x in cls]
+
+
+def _build(
+    revision: str,
+    digests: dict[str, str],
+    files: dict[str, bytes],
+    session_factory: Callable[[bytes], Any],
+) -> OnnxEmbedder:
+    tokenizer, cls_id = _check_configs(files)
+    session = session_factory(files[ONNX])
+    inputs = _check_session(session)
+    identity = (
+        f"bge-onnx-cls-v1:model={MODEL};revision={revision};onnx={digests[ONNX]};"
+        f"tokenizer={digests[TOKENIZER]};pooling=cls;normalise=l2;max_tokens={MAX_TOKENS};"
+        f"prefix=none;batch=1;threads=1;onnxruntime={_version('onnxruntime')};"
+        f"tokenizers={_version('tokenizers')}"
+    )
+    return OnnxEmbedder(session, tokenizer, cls_id, inputs, identity)
+
+
+def load_embedder(
+    record: bytes, session_factory: Callable[[bytes], Any] | None = None
+) -> OnnxEmbedder:
+    """The embedder for the local model files, which must match the embedding record's digests.
+    `record` is the gate-verified embedding.json; no file is used before its digest is checked."""
+    revision, digests = _parse_record(record, LOADED)
+    return _build(revision, digests, _read_verified(digests), session_factory or _onnx_session)
+
+
+# --- `specwalk stage-a embedding-check`: offline, read-only, fixed output lines only
+
+
+class _Missing:
+    pass
+
+
+MISSING = _Missing()
+
+
+def _fact(value: object, kind: type) -> str:
+    """A bool, an int or a plain name as is; a missing key as `absent`; anything else (a float, a
+    string with spaces) as `unexpected`, so no model-file text is ever printed."""
+    if value is MISSING:
+        return "absent"
+    if kind is str:
+        return value if isinstance(value, str) and _NAME.fullmatch(value) else "unexpected"
+    return str(value) if type(value) is kind else "unexpected"
+
+
+def _facts(revision: str, files: dict[str, bytes], session: Any) -> list[str]:
+    def doc(name: str) -> object:
+        try:
+            return json.loads(files[name], object_pairs_hook=_unique_pairs)
+        except ValueError:
+            return None
+
+    def get(d: object, key: str) -> object:
+        return d.get(key, MISSING) if isinstance(d, dict) else None
+
+    pooling, prompts = doc(POOLING_CONFIG), doc(SENTENCE_TRANSFORMERS)
+    known = {f"pooling_mode_{key}" for _, key in _POOLING_MODES}
+    other = sum(
+        v is True
+        for k, v in (pooling.items() if isinstance(pooling, dict) else ())
+        if k.startswith("pooling_mode_") and k not in known
+    )
+    named = get(prompts, "prompts")
+    default = get(prompts, "default_prompt_name")
+    modules = doc("modules.json")
+    types = [get(m, "type") for m in modules] if isinstance(modules, list) else None
+    shapes = [arg.shape for arg in session.get_outputs() if arg.name == HIDDEN]
+    rank = len(shapes[0]) if shapes and isinstance(shapes[0], list | tuple) else None
+    return [
+        f"files: {len(files)} match manifests/embedding.json at revision {revision}",
+        "pooling: "
+        + " ".join(
+            f"{label}={_fact(get(pooling, 'pooling_mode_' + key), bool)}"
+            for label, key in _POOLING_MODES
+        )
+        + f" other_true={other}",
+        f"sentence_bert max_seq_length: {_fact(get(doc(SENTENCE_BERT), 'max_seq_length'), int)}",
+        "tokenizer_config model_max_length: "
+        + _fact(get(doc("tokenizer_config.json"), "model_max_length"), int),
+        "prompts: "
+        + (str(len(named)) if isinstance(named, dict) else "unexpected")
+        + " default_prompt_name: "
+        + (
+            "unexpected"
+            if not isinstance(prompts, dict)
+            else "none"
+            if default is None or default is MISSING
+            else "set"
+        ),
+        "modules: "
+        + ("unexpected" if types is None else ",".join(_fact(t, str) for t in types))
+        + "  normalize_module: "
+        + str(any(isinstance(t, str) and t.endswith(".Normalize") for t in types or [])),
+        "onnx inputs: "
+        + ",".join(sorted(_fact(arg.name, str) for arg in session.get_inputs()))
+        + f"  output {HIDDEN} rank: "
+        + ("absent" if not shapes else str(rank) if rank is not None else "unexpected"),
+    ]
+
+
+def check_embedding(session_factory: Callable[[bytes], Any] | None = None) -> int:
+    """`specwalk stage-a embedding-check`: digest-checks the model files against the working-tree
+    manifests/embedding.json (not gate-verified bytes), prints the model's own pooling and
+    truncation facts, then loads the embedder, so every assertion runs, and embeds a fixed string.
+    Writes nothing and makes no network call; the owner runs it, never an agent."""
+    try:
+        record = (paths.MANIFESTS_DIR / "embedding.json").read_bytes()
+    except OSError:
+        raise _unbound(Detail.EMBEDDING_RECORD_MALFORMED) from None
+    revision, digests = _parse_record(record, CHECKED)
+    files = _read_verified(digests)
+    session = (session_factory or _onnx_session)(files[ONNX])
+    for line in _facts(revision, files, session):
+        print(line)
+    embedder = _build(revision, digests, files, lambda _data: session)
+    [vector] = embedder.embed([CHECK_TEXT])
+    print(f"dimension: {len(vector)}  norm: {math.sqrt(sum(x * x for x in vector)):.6f}")
+    print(f"identity: {embedder.identity}")
     return 0

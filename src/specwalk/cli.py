@@ -8,13 +8,13 @@ import uuid
 from specwalk import paths
 from specwalk.attempts import Refused, reason_for
 from specwalk.collect import collect_metadata
-from specwalk.embedding import setup_embedding
+from specwalk.embedding import check_embedding, load_embedder, setup_embedding
 from specwalk.github import GhTransport, TransportError
 from specwalk.hub import HubDownloader
 from specwalk.platforms import setup_platforms
 from specwalk.stage_a import setup
 from specwalk.text import collect_reserve, collect_text
-from specwalk.tuning import label_pairs
+from specwalk.tuning import draw_pairs, label_pairs
 
 
 def _error_lines(error: BaseException) -> list[str]:
@@ -68,6 +68,10 @@ def main(argv: list[str] | None = None) -> int:
     actions.add_parser(
         "embedding", help="download the embedding model and record its revision and digests"
     )
+    actions.add_parser(
+        "embedding-check",
+        help="offline: verify the local model files and print their pooling and truncation facts",
+    )
     collect = commands.add_parser("collect", help="date-safe collection")
     phases = collect.add_subparsers(dest="action", required=True)
     phases.add_parser("metadata", help="phase 1: development metadata and the bot list")
@@ -77,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     phases.add_parser("text", help="phase 2: development text, after phase 1 is merged")
     tune = commands.add_parser("tune", help="duplicate tuning (reads discussion text)")
     tuning = tune.add_subparsers(dest="action", required=True)
-    # shortcut: no real Embedder exists (O1); wire draw_pairs here when it lands
+    tuning.add_parser("draw", help="score every pool pair and draw 100 (reads discussion text)")
     tuning.add_parser("label", help="label the drawn pairs, in a terminal")
     args = parser.parse_args(argv)
     if args.command is None:
@@ -85,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         if args.command == "tune":
+            if args.action == "draw":
+                return draw_pairs(GhTransport(), load_embedder)
             interactive = sys.stdin.isatty() and sys.stdout.isatty()
             return label_pairs(GhTransport(), interactive=interactive, read=input, write=print)
         if args.command == "collect":
@@ -95,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
             return collect_metadata(GhTransport())
         if args.action == "platforms":
             return setup_platforms(GhTransport(warning_ids=True))
+        if args.action == "embedding-check":
+            return check_embedding()
         if args.action == "embedding":
             return setup_embedding(GhTransport(warning_ids=True), HubDownloader())
         return setup(GhTransport(warning_ids=True))

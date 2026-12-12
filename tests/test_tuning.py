@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import sys
 from datetime import UTC, datetime
 
@@ -15,11 +16,12 @@ import pytest
 from conftest import assert_no_sentinel
 from test_collect import PINNED_IDS
 from test_collect_text import Run
+from test_embedder import ModelFolder, Sessions
 from test_frozen_setup import stamp
 from test_stage_a import clean, entries
 
 import specwalk.github
-from specwalk import attempts, cli, duplicates, paths, reserve, tuning
+from specwalk import attempts, cli, duplicates, embedding, paths, reserve, tuning
 from specwalk.attempts import Aborted, Detail, Reason, Refused
 from specwalk.collect import _dump
 from specwalk.corpus import PINNED_SHA
@@ -115,10 +117,11 @@ class World:
         frozen = {n: d for n, d in files.items() if n not in leave_out}
         return Run._fake([stamp(FROZEN_AT, frozen, "IC_frozen")])
 
-    def draw(self, embedder=None, **freeze):
+    def draw(self, embedder=None, load=None, **freeze):
         embedder = embedder or Spy()
         gh = self.freeze(**freeze)
-        return tuning.draw_pairs(gh, embedder, clock, self.manifests, code_state=clean)
+        loader = load or (lambda _record: embedder)
+        return tuning.draw_pairs(gh, loader, clock, self.manifests, code_state=clean)
 
     # --- labelling
 
@@ -495,6 +498,74 @@ def test_no_sentinel_when_the_embedder_raises(tmp_path, capsys, caplog):
     assert reason_of(w.manifests)[:2] == ("aborted", "unexpected_error")
 
 
+# --- the draw: the embedder is loaded from the gate-verified record (ADR 0051)
+
+
+def test_loader_gets_the_gate_verified_embedding_bytes(tmp_path):
+    w = World(tmp_path)
+    got: list[bytes] = []
+
+    def load(record):
+        got.append(record)
+        return Spy()
+
+    assert w.draw(load=load) == 0
+    assert got == [w.files["embedding.json"]]
+
+
+def test_loader_not_called_before_the_gate(tmp_path):
+    w = World(tmp_path)
+    called: list[bytes] = []
+
+    def load(record):
+        called.append(record)
+        return Spy()
+
+    with pytest.raises(Refused) as info:
+        w.draw(load=load, leave_out=("embedding.json",))
+    assert info.value.reason == Reason.SETUP_NOT_FROZEN and called == []
+    assert World(tmp_path / "ok").draw(load=load) == 0 and len(called) == 1  # the control
+
+
+def test_loader_abort_is_logged_and_no_text_is_read(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    opened: list[str] = []
+    real = pathlib.Path.read_bytes
+    monkeypatch.setattr(pathlib.Path, "read_bytes", lambda s: opened.append(str(s)) or real(s))
+
+    def load(record):
+        raise Aborted(Reason.EMBEDDING_FILES_UNBOUND, Detail.MODEL_FILE_DIFFERS)
+
+    with pytest.raises(Aborted):
+        w.draw(load=load)
+    assert reason_of(w.manifests) == ("aborted", "embedding_files_unbound", "model_file_differs")
+    assert not any(POOL_NAME in p or "reserved.json" in p for p in opened)
+    assert tuning_files() == [] and not (w.manifests / tuning.DRAW_MANIFEST).exists()
+
+
+def test_draw_with_the_real_embedder_class(tmp_path, capsys, caplog):
+    folder = ModelFolder()
+    w = World(tmp_path)
+    w.files["embedding.json"] = folder.bytes()
+    sessions = Sessions()
+    made: list = []
+
+    def load(record):
+        made.append(embedding.load_embedder(record, sessions))
+        return made[-1]
+
+    assert w.draw(load=load) == 0
+    manifest = w.draw_manifest()
+    assert manifest["embedder"] == {"identity": made[0].identity}
+    assert manifest["embedding"] == {"revision": "a" * 40}
+    assert len(sessions.made[0].calls) == 15  # one run per case: the texts did reach the session
+    captured = capsys.readouterr()
+    for secret in SECRETS:
+        assert secret not in captured.out + captured.err + caplog.text
+        assert_no_sentinel(secret, folder=w.manifests)
+        assert_no_sentinel(secret, folder=paths.RAW_DIR / "tuning")
+
+
 # --- the label view
 
 
@@ -787,10 +858,34 @@ def test_cli_label_passes_tty_state(tmp_path, monkeypatch, capsys):
     assert reason_of(w.manifests)[1] == "setup_not_frozen"
 
 
-def test_cli_has_no_tune_draw(capsys):
-    with pytest.raises(SystemExit) as info:
-        cli.main(["tune", "draw"])
-    assert info.value.code == 2
+def test_cli_tune_draw_routes_to_draw_pairs(monkeypatch):
+    seen: list = []
+
+    def spy(transport, loader):
+        seen.append((transport, loader))
+        return 0
+
+    def no_label(*args, **kwargs):
+        raise AssertionError("label must not run")
+
+    monkeypatch.setattr(cli, "draw_pairs", spy)
+    monkeypatch.setattr(cli, "label_pairs", no_label)
+    assert cli.main(["tune", "draw"]) == 0
+    [(transport, loader)] = seen
+    assert isinstance(transport, specwalk.github.GhTransport)
+    assert loader is embedding.load_embedder
+
+
+def test_cli_tune_draw_abort_prints_reason_only(monkeypatch, capsys):
+    def abort(transport, loader):
+        raise Aborted(Reason.EMBEDDING_CONFIG_UNEXPECTED, Detail.POOLING_NOT_CLS)
+
+    monkeypatch.setattr(cli, "draw_pairs", abort)
+    assert cli.main(["tune", "draw"]) == 1
+    assert re.fullmatch(
+        r"aborted: embedding_config_unexpected \(error record: [0-9a-f]{32}\.txt\)\n",
+        capsys.readouterr().err,
+    )
 
 
 def test_the_new_commands_log_only_their_allowed_counts():

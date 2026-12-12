@@ -185,6 +185,21 @@ def test_detail_comes_from_a_closed_set():
         "draw_file_differs",
         "draw_pairs_invalid",
         "reserved_in_draw",
+        # the real embedder (ADR 0051)
+        "embedding_record_malformed",
+        "model_name_differs",
+        "model_file_missing",
+        "model_file_differs",
+        "config_malformed",
+        "pooling_not_cls",
+        "max_length_differs",
+        "prompt_present",
+        "inputs_unexpected",
+        "output_unexpected",
+        "cls_token_missing",
+        "token_ids_unexpected",
+        "hidden_state_invalid",
+        "cls_vector_invalid",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -277,6 +292,26 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.DRAW_FILE_DIFFERS,
             Detail.DRAW_PAIRS_INVALID,
             Detail.RESERVED_IN_DRAW,
+        },
+        Reason.EMBEDDING_FILES_UNBOUND: {
+            Detail.EMBEDDING_RECORD_MALFORMED,
+            Detail.MODEL_NAME_DIFFERS,
+            Detail.MODEL_FILE_MISSING,
+            Detail.MODEL_FILE_DIFFERS,
+        },
+        Reason.EMBEDDING_CONFIG_UNEXPECTED: {
+            Detail.CONFIG_MALFORMED,
+            Detail.POOLING_NOT_CLS,
+            Detail.MAX_LENGTH_DIFFERS,
+            Detail.PROMPT_PRESENT,
+            Detail.INPUTS_UNEXPECTED,
+            Detail.OUTPUT_UNEXPECTED,
+            Detail.CLS_TOKEN_MISSING,
+            Detail.TOKEN_IDS_UNEXPECTED,
+        },
+        Reason.EMBEDDING_OUTPUT_INVALID: {
+            Detail.HIDDEN_STATE_INVALID,
+            Detail.CLS_VECTOR_INVALID,
         },
     }
 
