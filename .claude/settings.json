@@ -31,7 +31,9 @@
       "PowerShell(gh api*merge*)",
       "Read(./data/**)",
       "Bash(*specwalk tune*)",
-      "PowerShell(*specwalk tune*)"
+      "PowerShell(*specwalk tune*)",
+      "Bash(*embedding-check*)",
+      "PowerShell(*embedding-check*)"
     ],
     "allow": [
       "Bash(uv run python scripts/merge_pr.py:*)",
