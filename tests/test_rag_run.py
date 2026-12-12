@@ -32,6 +32,7 @@ from specwalk.rag.run import (
     closed_book_identity,
     create_run_dir,
     fingerprint,
+    run_folder,
     run_identity,
     save_index,
 )
@@ -394,3 +395,29 @@ def test_an_end_to_end_synthetic_run():
     assert run_identity(index, *ARGS).corpus.source is sources.Source.SYNTHETIC
     assert (folder / "index" / "index.json").is_file()
     assert len(printed) == 64
+
+
+def test_index_false_creates_no_index_folder_and_the_default_does():  # C2.1a, #127
+    assert [p.name for p in create_run_dir("run-001", index=False).iterdir()] == []
+    assert (create_run_dir("run-002").parent / "run-002" / "index").is_dir()  # the control
+    assert (create_run_dir("run-003", index=True) / "index").is_dir()
+    with pytest.raises(RagRefused) as caught:
+        create_run_dir("run-001", index=False)  # an existing folder is refused either way
+    assert caught.value.reason is Reason.RUN_EXISTS
+
+
+def test_run_folder_checks_the_id_and_the_location_and_creates_nothing(tmp_path, monkeypatch):
+    assert run_folder("run-001") == run.RUNS_DIR / "run-001"
+    assert not run.RUNS_DIR.exists()  # nothing was created
+    for bad in ["../x", "RUN-1", "", "run-001\n"]:
+        with pytest.raises(RagAborted) as caught:
+            run_folder(bad)
+        assert caught.value.reason is Reason.RUN_ID_MALFORMED
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(sources, "DATA_DIR", data)
+    monkeypatch.setattr(run, "RUNS_DIR", data / "runs")
+    with pytest.raises(RagRefused) as caught:
+        run_folder("run-001")
+    assert caught.value.reason is Reason.RUN_DIR_FORBIDDEN
+    assert list(data.iterdir()) == []

@@ -22,3 +22,7 @@ Several agents write to shared engagement state. If a prompt is all that enforce
 - Every node that records an answer, charges a budget or sends a question has to be safe to replay. A test crashes between recording an answer and acknowledging it.
 - Rewriting past state creates a fork, and the original is kept for audit.
 - If a step ever gains an irreversible external effect, this ADR has to be revisited.
+
+## Notes
+
+Note 2026-12-12 (ADR 0050): for the first release, the durability bullet is met by a plain state machine over an append-only SQLite event log instead of LangGraph checkpointing, and the budget bullet is narrowed to counts of model calls, tool calls and stakeholder questions, enforced by code outside agent code; token and cost caps and the spending-rate breaker are deferred. The rest of this ADR is unchanged.
