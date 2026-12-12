@@ -105,10 +105,12 @@ def _row_hash(row: tuple) -> str:
     return hashlib.sha256(row[9].encode("ascii") + canonical_json(fields)).hexdigest()
 
 
-def _is_canonical(text: str) -> bool:
+def _is_canonical_object(text: str) -> bool:
+    """A payload is the canonical JSON of an object, as `append` writes it."""
     ok = False
     try:
-        ok = canonical_json(json.loads(text)).decode("ascii") == text
+        value = json.loads(text)
+        ok = isinstance(value, dict) and canonical_json(value).decode("ascii") == text
     except (ValueError, RecursionError):
         pass
     return ok
@@ -130,7 +132,7 @@ def _chain_ok(rows: list[tuple]) -> bool:
             and _HEX64.fullmatch(sha)
         ):
             return False
-        if before != prev or not _is_canonical(payload):
+        if before != prev or not _is_canonical_object(payload):
             return False
         if sha != hashlib.sha256(payload.encode("ascii")).hexdigest() or own != _row_hash(row):
             return False
@@ -167,8 +169,18 @@ class LogReader:
             *connection.execute("SELECT schema_version, engagement_id FROM meta").fetchone()
         )
 
+    def _fetch(self, sql: str) -> list[tuple]:
+        rows, failed = [], False
+        try:
+            rows = self._conn.execute(sql).fetchall()
+        except sqlite3.Error:
+            failed = True
+        if failed:
+            raise AgentAborted(Reason.EVENT_LOG_UNREADABLE)
+        return rows
+
     def events(self) -> list[Event]:
-        rows = self._conn.execute(f"SELECT {_COLUMNS} FROM events ORDER BY seq").fetchall()
+        rows = self._fetch(f"SELECT {_COLUMNS} FROM events ORDER BY seq")
         return [
             Event(
                 row[0],
@@ -187,7 +199,7 @@ class LogReader:
         ]
 
     def head(self) -> int:
-        return self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+        return self._fetch("SELECT COALESCE(MAX(seq), 0) FROM events")[0][0]
 
     def close(self) -> None:
         self._conn.close()
@@ -209,6 +221,8 @@ class Log(LogReader):
         existing seq, checked before the base. A different triple aborts `event_id_conflict`; a
         `base_seq` that isn't the head is refused `proposal_stale`."""
         actor = Actor(actor)
+        if respondent_id is not None and not isinstance(respondent_id, str):
+            raise ValueError("a respondent ID is text")  # a caller bug, not a log fault
         text = canonical_json(payload.model_dump(mode="json")).decode("ascii")
         sha = hashlib.sha256(text.encode("ascii")).hexdigest()
         seq, failure, failed = 0, None, False

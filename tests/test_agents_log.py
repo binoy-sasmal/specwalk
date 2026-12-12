@@ -309,10 +309,16 @@ def test_a_tampered_row_aborts_chain(statement):
 
 
 def rewrite(
-    engagement_id: str, payloads: dict[int, str], *, stale_sha: bool = False, genesis: str = GENESIS
+    engagement_id: str,
+    payloads: dict[int, str],
+    *,
+    stale_sha: bool = False,
+    genesis: str = GENESIS,
+    columns: dict[int, dict[str, object]] | None = None,
 ) -> None:
     """Rebuild the whole chain, as a forger who knows the formula would, with some payloads set,
-    optionally leaving each stored payload hash as it was or starting from another genesis."""
+    optionally leaving each stored payload hash as it was, starting from another genesis or
+    storing other values in the named columns (hashed as text where they are bytes)."""
     with raw(engagement_id) as connection:
         rows = connection.execute(
             "SELECT seq, event_id, base_seq, actor, kind, respondent_id, payload, recorded_at, "
@@ -328,7 +334,9 @@ def rewrite(
                 "kind": kind, "respondent_id": respondent, "payload": payload,
                 "payload_sha256": sha, "recorded_at": recorded_at, "prev_hash": prev,
             }  # fmt: skip
-            row_hash = hashlib.sha256(prev.encode() + config.canonical_json(fields)).hexdigest()
+            fields |= (columns or {}).get(seq, {})
+            hashed = {k: v.decode() if isinstance(v, bytes) else v for k, v in fields.items()}
+            row_hash = hashlib.sha256(prev.encode() + config.canonical_json(hashed)).hexdigest()
             connection.execute(
                 "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?)", (*fields.values(), row_hash)
             )
@@ -339,6 +347,18 @@ def test_a_rebuilt_chain_over_canonical_payloads_still_opens():  # control for t
     engagement_id = started()
     rewrite(engagement_id, {})
     assert open_log(engagement_id, "rw").head() == 3
+
+
+@pytest.mark.parametrize(
+    "column",
+    [{"base_seq": "x"}, {"respondent_id": b"respondent"}],
+)
+def test_a_rebuilt_chain_with_a_wrongly_typed_column_aborts_chain(column):
+    engagement_id = started()
+    rewrite(engagement_id, {}, columns={2: column})
+    expect(engagement_id, "event_log_corrupt:chain")
+    rewrite(engagement_id, {}, columns={2: {"base_seq": 1, "respondent_id": None}})
+    assert open_log(engagement_id, "rw").head() == 3  # control: right types open
 
 
 def test_a_rebuilt_chain_with_a_stale_payload_hash_aborts_chain():
@@ -353,7 +373,7 @@ def test_a_rebuilt_chain_that_starts_from_another_genesis_aborts_chain():
     expect(engagement_id, "event_log_corrupt:chain")
 
 
-@pytest.mark.parametrize("payload", ['{ "text": "spaced" }', "not json", "[1,", "é"])
+@pytest.mark.parametrize("payload", ['{ "text": "spaced" }', "not json", "[1,", "é", "[]", "1"])
 def test_a_rebuilt_chain_over_a_payload_that_is_not_canonical_json_aborts_chain(payload):
     engagement_id = started()
     rewrite(engagement_id, {2: payload})
@@ -364,14 +384,14 @@ def test_a_rebuilt_chain_over_a_payload_that_is_not_canonical_json_aborts_chain(
 
 
 def test_trusted_schema_is_off_on_every_connection(connections):
+    default = sqlite3.connect(":memory:")  # control: a plain connection of this build trusts it
+    if default.execute("PRAGMA trusted_schema").fetchone() != (1,):
+        pytest.skip("this SQLite build already defaults trusted_schema to 0: the test can't bite")
     engagement_id = new_engagement_id()
     opened = [open_log(engagement_id, mode) for mode in ("rwc", "rw", "ro")]
-    assert len(connections) == 3
-    for connection in connections:
+    assert len(connections) == 4  # the plain one, then the three of open_log
+    for connection in connections[1:]:
         assert connection.execute("PRAGMA trusted_schema").fetchone() == (0,)
-    default = sqlite3.connect(":memory:")  # control: the pragma query can read a nonzero value
-    default.execute("PRAGMA trusted_schema=ON")
-    assert default.execute("PRAGMA trusted_schema").fetchone() == (1,)
     assert len(opened) == 3
 
 
@@ -419,39 +439,52 @@ def test_a_stale_base_seq_is_refused_and_the_head_is_accepted():
     assert mine.append("b", 1, Actor.ENGINE, "note", Note(text="two")) == 2  # control
 
 
-def test_a_failed_append_rolls_back_and_the_handle_still_works():
+class FailsOnce:
+    """A connection stand-in whose first statement starting with `prefix` fails, as a disk would."""
+
+    def __init__(self, connection, prefix: str):
+        self.connection, self.prefix, self.armed = connection, prefix, True
+
+    @property
+    def in_transaction(self):
+        return self.connection.in_transaction
+
+    def execute(self, sql, *args):
+        if sql.startswith(self.prefix) and self.armed:
+            self.armed = False
+            raise sqlite3.OperationalError("disk full")
+        return self.connection.execute(sql, *args)
+
+
+@pytest.mark.parametrize("prefix", ["INSERT INTO events", "COMMIT", "SELECT seq, hash"])
+def test_a_failed_write_rolls_back_and_the_handle_still_works(prefix):
     _, opened = start()
-    with pytest.raises(AgentAborted) as caught:
-        opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x"), {})  # type: ignore[arg-type]
-    assert str(caught.value) == "event_log_unreadable"
-    assert opened.head() == 0
-    assert opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x")) == 1  # control
-
-
-def test_a_failed_commit_rolls_back_and_the_handle_still_works():
-    class FailsOnce:
-        def __init__(self, connection):
-            self.connection, self.armed = connection, True
-
-        @property
-        def in_transaction(self):
-            return self.connection.in_transaction
-
-        def execute(self, sql, *args):
-            if sql == "COMMIT" and self.armed:
-                self.armed = False
-                raise sqlite3.OperationalError("disk full")
-            return self.connection.execute(sql, *args)
-
-    _, opened = start()
-    opened._conn = FailsOnce(opened._conn)  # type: ignore[assignment]
+    opened._conn = FailsOnce(opened._conn, prefix)  # type: ignore[assignment]
     with pytest.raises(AgentAborted) as caught:
         opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x"))
     assert str(caught.value) == "event_log_unreadable"
     assert opened.head() == 0  # nothing was kept
-    assert (
-        opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x")) == 1
-    )  # control: a retry works
+    assert opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x")) == 1  # control: a retry
+
+
+@pytest.mark.parametrize("read", ["events", "head"])
+def test_a_read_failure_after_open_is_unreadable_too(read):
+    _, opened = start()
+    fill(opened, 1)
+    assert opened.events() and opened.head() == 1  # control: both read fine
+    opened._conn = FailsOnce(opened._conn, "SELECT")  # type: ignore[assignment]
+    with pytest.raises(AgentAborted) as caught:
+        getattr(opened, read)()
+    assert str(caught.value) == "event_log_unreadable"
+    assert caught.value.__context__ is None
+
+
+def test_a_respondent_id_that_is_not_text_is_a_caller_bug_before_any_write():
+    _, opened = start()
+    with pytest.raises(ValueError):
+        opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x"), b"r")  # type: ignore[arg-type]
+    assert opened.head() == 0 and not opened._conn.in_transaction
+    assert opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x"), "r") == 1  # control
 
 
 def test_a_crash_between_record_and_ack_leaves_one_row():  # ADR 0004

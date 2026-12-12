@@ -7,6 +7,7 @@ guards against ordinary edits, not deliberate obfuscation (ADR 0050)."""
 import ast
 import importlib
 import inspect
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -156,6 +157,9 @@ def _imports(name: str, tree: ast.Module) -> list[str]:
                 problems.append(f"{name}: banned-module")
             if "sys" in banned and name != "mcp.py":
                 problems.append(f"{name}: sys-outside-mcp")
+            # `from sys import x` and `import sys as s` hide uses from the attribute rule below
+            if top == "sys" and (isinstance(node, ast.ImportFrom) or node.names[0].asname):
+                problems.append(f"{name}: sys-use")
             if "sqlite3" in banned and name != "log.py":
                 problems.append(f"{name}: sqlite3-outside-log")
             if top == "specwalk":
@@ -234,8 +238,8 @@ def agents_problems(package: Path) -> list[str]:
         problems += _imports(name, tree) + _constructs(name, tree, sites)
     if sites["connect"] != [("log.py", "open_log")]:
         problems.append("log.py: connect-site")
-    if len(sites["stdin"]) > 1 or any(site != "mcp.py" for site in sites["stdin"]):
-        problems.append("mcp.py: stdin-site")  # at most one, in mcp.py (C2.7 pins exactly one)
+    if sites["stdin"] != (["mcp.py"] if (package / "mcp.py").exists() else []):
+        problems.append("mcp.py: stdin-site")  # exactly one, in mcp.py, once mcp.py exists
     return sorted(set(problems))
 
 
@@ -322,6 +326,12 @@ PLANTS = {
     "stdin in the engine": ("engine.py", "\nline = input()\n", "stdin-site"),
     "mcp uses another sys attribute": ("mcp.py", "\nsys.exit(1)\n", "sys-use"),
     "mcp passes sys around": ("mcp.py", "\nalias = sys\nalias.exit(1)\n", "sys-use"),
+    "mcp from sys import": (
+        "mcp.py",
+        "\nfrom sys import stdin\nfor line in stdin:\n    pass\n",
+        "sys-use",
+    ),
+    "mcp aliases sys": ("mcp.py", "\nimport sys as s\ns.exit(1)\n", "sys-use"),
     # the table
     "log imports the runner": (
         "log.py",
@@ -510,16 +520,31 @@ def test_each_clean_control_module_passes_alone(tmp_path, module):
     assert agents_problems(planted_copy(tmp_path, module)) == []
 
 
-RULES = {
-    "relative-import", "proposer-import", "proposer-name", "banned-module", "sys-outside-mcp",
-    "sqlite3-outside-log", "import-table", "third-party-import", "read-call", "connect-site",
-    "stdin-site", "gateway-call", "proposer-call", "dunder-import", "dunder-attribute", "sys-use",
-    "not-in-the-table",
-}  # fmt: skip
+def emitted_rules() -> set[str]:
+    """Every `<module>: <rule>` string the check functions above can emit, read from this file."""
+    checks = {"_imports", "_proposer_import", "_constructs", "agents_problems"}
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    rules = set()
+    for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
+        for node in function.body if function.name in checks else []:
+            for text in (n for n in ast.walk(node) if isinstance(n, ast.Constant)):
+                match = re.fullmatch(r"(?:\S+)?: ([a-z0-9]+(?:-[a-z0-9]+)*)", str(text.value))
+                if match:
+                    rules.add(match.group(1))
+    return rules
 
 
-def test_every_rule_the_check_can_name_has_a_plant():
-    assert {rule for _, _, rule in PLANTS.values()} == RULES
+def test_every_rule_the_check_can_emit_has_a_plant():
+    emitted = emitted_rules()
+    assert len(emitted) >= 17  # the scan itself finds the rules, or this proves nothing
+    assert {rule for _, _, rule in PLANTS.values()} == emitted
+
+
+def test_a_package_with_mcp_but_no_stdin_read_fails_the_stdin_rule(tmp_path):
+    copy = planted_copy(tmp_path, "mcp.py")
+    assert agents_problems(copy) == []  # control: the clean mcp.py reads stdin once
+    (copy / "mcp.py").write_text("import sys\nsys.stdout.write('x')\n", encoding="utf-8")
+    assert agents_problems(copy) == ["mcp.py: stdin-site"]
 
 
 def test_a_name_that_resolves_to_a_module_is_the_case_the_proposer_rule_is_for():
