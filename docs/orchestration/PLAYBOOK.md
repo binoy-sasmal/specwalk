@@ -22,10 +22,10 @@
 Work milestone by milestone, in the order of plan v4.0 and the GitHub issues. The two tracks run in parallel; inside a track, tickets run in order. For each ticket:
 
 1. **Planner plans.** Give the planner the ticket number, its track and the ticket's text. It returns the plan (`.claude/agents/planner.md`, "The plan"). Questions it marks as the owner's go to the owner queue. A ticket they block waits.
-2. **Review the plan.** Send it to the reviewer. If the plan verdict is REQUEST_CHANGES, the planner revises and the reviewer checks again.
+2. **Review the plan, once** (ADR 0053). Send it to the reviewer for one round. The orchestrator then writes a binding amendment on the issue that settles every finding: blockers, should-fix items and nits. The worker builds from the plan plus that amendment. A second plan round happens only if a blocker changes the design (a new module, a new reason code family, or a change to what the data or the agents may see), or touches integrity code (CLAUDE.md §3's TDD list).
 3. **Build test-first.** Start the track's worker with the ticket and the approved plan. It branches from `origin/main`, writes the failing tests, then the code, runs every check, pushes and opens the PR.
 4. **Review the PR.** Check branch hygiene (below) first. Write `git diff origin/main...HEAD` from the worker's worktree to a file in the session scratchpad, and give the reviewer the PR number, head commit, worktree path and diff file.
-5. **Fix.** The worker fixes every blocker and should-fix on the same branch. Each push changes the head commit, so go back to step 4.
+5. **Fix.** The worker fixes every blocker and should-fix on the same branch. Each push changes the head commit, so the reviewer checks it again, but only against the fix diff (`git diff <reviewed commit>..HEAD`) and the findings it raised, not as a full review (ADR 0053). Nits go to one follow-up issue, not into a fix round. A fix that touches integrity code beyond the findings gets a full review again.
 6. **Record the verdict.** Post the reviewer's final line, word for word, as the **first line** of a PR comment, then its findings below it. Only the orchestrator posts it, and only as the reviewer returned it. Workers never post verdicts or run the merge script.
 7. **Merge.** In the orchestrator's checkout on `main`, run `git pull --ff-only`, then `uv run python scripts/merge_pr.py <number>`. If the script refuses or aborts, queue the PR for the owner (below).
 
