@@ -1,5 +1,5 @@
 """The embedding record: the model's resolved revision and file digests (pre-registration
-section 10, ADR 0026), and the real embedder that loads the model from those digests (ADR 0050)."""
+section 10, ADR 0026), and the real embedder that loads the model from those digests (ADR 0051)."""
 
 import hashlib
 import importlib.metadata
@@ -101,7 +101,7 @@ def setup_embedding(
     return 0
 
 
-# --- the real embedder (#122, ADR 0050)
+# --- the real embedder (#122, ADR 0051)
 
 DIM = 768
 MAX_TOKENS = 512

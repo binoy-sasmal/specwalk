@@ -498,7 +498,7 @@ def test_no_sentinel_when_the_embedder_raises(tmp_path, capsys, caplog):
     assert reason_of(w.manifests)[:2] == ("aborted", "unexpected_error")
 
 
-# --- the draw: the embedder is loaded from the gate-verified record (ADR 0050)
+# --- the draw: the embedder is loaded from the gate-verified record (ADR 0051)
 
 
 def test_loader_gets_the_gate_verified_embedding_bytes(tmp_path):

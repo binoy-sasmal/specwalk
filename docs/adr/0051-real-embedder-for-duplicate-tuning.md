@@ -1,4 +1,4 @@
-# 0050. Real embedder for duplicate tuning
+# 0051. Real embedder for duplicate tuning
 
 **Status:** Proposed (2026-12-12; ticket #122). Accepted when the PR that adds it is merged.
 

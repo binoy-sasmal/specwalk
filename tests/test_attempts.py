@@ -185,7 +185,7 @@ def test_detail_comes_from_a_closed_set():
         "draw_file_differs",
         "draw_pairs_invalid",
         "reserved_in_draw",
-        # the real embedder (ADR 0050)
+        # the real embedder (ADR 0051)
         "embedding_record_malformed",
         "model_name_differs",
         "model_file_missing",

@@ -166,7 +166,7 @@ class Reason(StrEnum):
     TUNING_COUNT_MISMATCH = "tuning_count_mismatch"
     TUNING_DRAW_UNBOUND = "tuning_draw_unbound"
     TUNING_LABELS_INVALID = "tuning_labels_invalid"
-    # the real embedder (#122, ADR 0050): all aborts, none a rule judging complete data
+    # the real embedder (#122, ADR 0051): all aborts, none a rule judging complete data
     EMBEDDING_FILES_UNBOUND = "embedding_files_unbound"
     EMBEDDING_CONFIG_UNEXPECTED = "embedding_config_unexpected"
     EMBEDDING_OUTPUT_INVALID = "embedding_output_invalid"

@@ -308,7 +308,7 @@ The author's yes or no on "same information need under compatible conditions" fo
 What `specwalk tune label` prints: the two titles and bodies of the current pair and its position, nothing else, in an interactive terminal only (ADR 0049).
 
 **Embedder identity**:
-The string `OnnxEmbedder.identity`, recorded in the tuning draw manifest (and later in run fingerprints): the model, revision, the digests of the ONNX and tokenizer files, pooling, normalisation, truncation, prefix, batch and thread settings, and the onnxruntime and tokenizers versions (ADR 0050).
+The string `OnnxEmbedder.identity`, recorded in the tuning draw manifest (and later in run fingerprints): the model, revision, the digests of the ONNX and tokenizer files, pooling, normalisation, truncation, prefix, batch and thread settings, and the onnxruntime and tokenizers versions (ADR 0051).
 
 **Time rule**:
 A text may be used only if it was created before the window's end and its `lastEditedAt` is absent or before the end; an unreadable time aborts, the fail-closed default while O7 is open (ADR 0045; pre-registration section 5).

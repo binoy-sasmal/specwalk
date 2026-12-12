@@ -1,4 +1,4 @@
-"""The real embedder (#122, ADR 0050): digest-bound local files, CLS pooling, L2, 512 tokens.
+"""The real embedder (#122, ADR 0051): digest-bound local files, CLS pooling, L2, 512 tokens.
 
 Synthetic model folder, a real tiny `tokenizers` tokenizer and a fake ONNX session only: no model
 file, no network and no Hugging Face call. Sentinels mark text that must never reach output.
