@@ -103,15 +103,15 @@ Initial focus: **internal knowledge assistants (RAG)**.
 
 - **State machine.** Phase transitions, which agent may write which fields, budgets and approval validity are enforced in code. The supervisor's proposals are checked against those rules.
 - **Proposals, not overwrites.** Every change is a typed proposal with a stable ID and a base revision. It is committed once; stale writes are rejected explicitly.
-- **Safe to replay.** LangGraph restarts an interrupted node from the beginning, so any node that records an answer, charges a budget or sends a question must be safe to run twice. This is tested by crashing between recording an answer and acknowledging it.
+- **Safe to replay.** A resumed engagement restarts an interrupted step from the beginning, so any step that records an answer, charges a budget or sends a question must be safe to run twice. This is tested by crashing between recording an answer and acknowledging it.
 - **Dependency tracking.** Evidence → requirement → config → eval item. Replacing a source or reversing an approval invalidates everything downstream of it.
 - **Budgets per engagement**, covering retries, model calls, parser trials and fan-out. Token and cost caps and a spending-rate breaker are enforced **at a gateway outside agent code**, so an agent can't skip its own check. Every loop has three kinds of stop condition: success (a goal check that passes), failure (retry limit), and limits (iterations, time, tokens, no progress such as repeated calls or near-identical plans). When repeated work adds no new evidence, the system stops and returns its best partial result with the decisions still open.
 - **Least privilege per agent.** Each agent has its own tool permissions and its own identity in traces: the scout is read-only. The experiment agent **proposes typed experiments**; a separately authorised runner performs index builds and evaluation runs. The agent itself holds no write tools and no outbound network access, so this is consistent with removing write tools whenever untrusted evidence is in context (section 11). No agent ever has more access than the person who started the engagement.
-- **Durability decision.** LangGraph checkpointing plus idempotency keys is sufficient, because no step has irreversible external effects. A durable-execution engine (e.g. Temporal) is not needed.
+- **Durability decision.** A plain state machine over an append-only SQLite event log, plus idempotency keys, is sufficient (owner, 2026-12-12; the C2 ADR, which narrows ADR 0004), because no step has irreversible external effects. A durable-execution engine (e.g. Temporal) is not needed.
 - **Edits are forks.** Rewriting past state creates a new branch; the original is kept for audit.
 - **Waiting vs. blocked.** Waiting for a person is a different state from being unable to proceed. Every conflict has an owner and an expiry. **Silence never counts as approval.**
 - **Who answered, who approved.** Every answer and approval records the respondent explicitly, separately from the chat or thread ID. Agents and hosts see only what their role allows, including in traces, citations and pending questions.
-- **Stack:** LangGraph (supervisor, subgraphs, interrupts, a durable checkpointer with a stable thread ID), Pydantic, a provider-neutral model layer, per-agent tracing.
+- **Stack:** a plain state machine with an append-only SQLite event log (owner, 2026-12-12; LangGraph was the earlier choice and may be revisited), Pydantic, a provider-neutral model layer, per-agent tracing.
 
 ## 6. What it considers
 
@@ -351,6 +351,10 @@ specwalk-bench                     ← regression scenarios, simulators, scorer
 7. Which coding agent attempts the handover, and what counts as a failed handover? (Later, P4)
 
 ---
+
+## Amendment to v4.0 (owner decision, 2026-12-12)
+
+- Section 5: the durability and stack lines now name a plain state machine with an append-only SQLite event log instead of LangGraph (milestone C2, owner decision O1; the C2 ADR records it and narrows ADR 0004).
 
 ## Changes in v4.0 (owner decisions, 2026-12-10)
 
