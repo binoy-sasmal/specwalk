@@ -26,14 +26,29 @@ class Reason(StrEnum):
     EVENT_ID_CONFLICT = "event_id_conflict"  # one event_id, a different (actor, kind, payload)
     ENGAGEMENT_UNKNOWN = "engagement_unknown"  # a well-formed handle with no log
     ENGAGEMENT_ID_MALFORMED = "engagement_id_malformed"
+    PROPOSAL_MALFORMED = "proposal_malformed"  # model output isn't JSON or fails its schema
+    EVENT_MALFORMED = "event_malformed"  # a stored payload, kind or sequence fails the fold
+    ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"  # a resume under changes
+    ANSWER_MALFORMED = "answer_malformed"  # the stakeholder's answer isn't 1..2000 characters
+    MODEL_CALL_UNEXPECTED = "model_call_unexpected"  # a non-LLM exception in the call window
+    ANSWER_INPUT_CLOSED = "answer_input_closed"  # stdin hit EOF at the answer prompt
     # refused: a rule judged complete data and said no
     PROPOSAL_STALE = "proposal_stale"  # the proposal was made against an older head
+    ENGAGEMENT_CLOSED = "engagement_closed"  # resume of a done or stopped engagement
+    REQUEST_EMPTY = "request_empty"
+    REQUEST_TOO_LARGE = "request_too_large"  # over 16 000 characters
+    STAKEHOLDER_NOT_INTERACTIVE = "stakeholder_not_interactive"  # stdin or stdout isn't a TTY
 
 
+_SHAPE = frozenset({"unknown_field", "missing_field", "invalid_value"})
 DETAILS: Mapping[Reason, frozenset[str]] = {
     Reason.EVENT_LOG_CORRUPT: frozenset(
         {"chain", "sequence", "schema", "schema_version", "engagement", "meta"}
     ),
+    Reason.PROPOSAL_MALFORMED: _SHAPE | {"not_json"},
+    Reason.EVENT_MALFORMED: _SHAPE,
+    Reason.ENGAGEMENT_FINGERPRINT_MISMATCH: frozenset({"roles", "templates"}),  # T2 to T4 add
+    Reason.ANSWER_MALFORMED: frozenset({"invalid_value"}),
 }
 
 

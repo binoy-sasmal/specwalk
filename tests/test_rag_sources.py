@@ -20,6 +20,7 @@ from specwalk.rag.sources import (
     SourceAborted,
     SourceRefused,
     admit,
+    read_demo_text,
     read_records,
     read_text,
 )
@@ -38,11 +39,12 @@ def write_jsonl(path: Path, *records: dict) -> Path:
 def roots(tmp_path, monkeypatch):
     """Every gate root inside the test folder; the real repo roots stay untouched."""
     root = tmp_path / "repo"
-    for name in ("data", "sealed", "holdout", "synthetic", "corpus", "elsewhere"):
+    for name in ("data", "sealed", "holdout", "synthetic", "corpus", "elsewhere", "demo"):
         (root / name).mkdir(parents=True)
     monkeypatch.setattr(sources, "DATA_DIR", root / "data")
     monkeypatch.setattr(sources, "FORBIDDEN_DIRS", (root / "sealed", root / "holdout"))
     monkeypatch.setattr(sources, "SYNTHETIC_DIR", root / "synthetic")
+    monkeypatch.setattr(sources, "DEMO_DIR", root / "demo")
     monkeypatch.setattr(sources, "CORPUS_DIR", root / "corpus")
     monkeypatch.setattr(sources, "CORPUS_SHA", PINNED)
     return root
@@ -231,7 +233,12 @@ _READS = {
     "open", "listdir", "scandir", "walk", "iterdir", "glob", "rglob", "connect", "system", "popen",
 }  # fmt: skip
 _READ_PREFIXES = ("read", "load", "copy")
-_GATE_API = {"read_text", "read_records", "read_corpus"}  # allowed only as `sources.<name>(...)`
+_GATE_API = {
+    "read_text",
+    "read_records",
+    "read_corpus",
+    "read_demo_text",
+}  # allowed only as `sources.<name>(...)`
 
 
 def _reads(func: ast.expr) -> bool:
@@ -298,15 +305,17 @@ def test_the_architecture_check_catches_listings_and_library_loaders(tmp_path):
 
 def test_gate_functions_are_allowed_only_on_sources(tmp_path):
     (tmp_path / "m.py").write_text(
-        "sources.read_text(p)\nsources.read_records(p)\nsources.read_corpus()\njson.loads('{}')\n",
+        "sources.read_text(p)\nsources.read_records(p)\nsources.read_corpus()\n"
+        "sources.read_demo_text(p)\njson.loads('{}')\n",
         encoding="utf-8",
     )
     assert gate_violations(tmp_path) == []  # negative control
     (tmp_path / "m.py").write_text(
-        "Path(p).read_text()\nx.read_text()\nother.read_corpus()\nread_records(p)\n",
+        "Path(p).read_text()\nx.read_text()\nother.read_corpus()\nread_records(p)\n"
+        "other.read_demo_text(p)\nread_demo_text(p)\n",
         encoding="utf-8",
     )
-    assert len(gate_violations(tmp_path)) == 4
+    assert len(gate_violations(tmp_path)) == 6
 
 
 def test_a_forbidden_path_is_refused_before_it_is_resolved(roots, monkeypatch):
@@ -332,3 +341,96 @@ def test_a_file_that_cannot_be_checked_for_links_aborts(roots, monkeypatch):
     with pytest.raises(SourceAborted) as caught:
         admit(path)
     assert caught.value.reason is Reason.SOURCE_UNREADABLE
+
+
+# --- the demo root: the owner's request, read by `read_demo_text` and nothing else ---
+
+
+def demo_file(roots, name="x.md", text="An invented request.\n") -> Path:
+    path = roots / "demo" / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_demo_markdown_file_is_read_and_other_suffixes_are_not(roots):
+    assert read_demo_text(demo_file(roots)) == "An invented request.\n"  # the control
+    assert refused(read_demo_text, demo_file(roots, "x.txt")) is Reason.UNKNOWN
+
+
+def test_read_demo_text_refuses_every_other_root_before_opening(roots):
+    demo_file(roots)
+    assert read_demo_text(roots / "demo" / "x.md")  # the control, before reads are blocked
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(builtins, "open", lambda *a, **k: pytest.fail("opened"))
+        m.setattr(pathlib.Path, "read_text", lambda *a, **k: pytest.fail("opened"))
+        assert refused(read_demo_text, roots / "synthetic" / "x.md") is Reason.UNKNOWN
+        assert refused(read_demo_text, roots / "corpus" / PINNED / "x.md") is Reason.UNKNOWN
+        assert refused(read_demo_text, roots / "elsewhere" / "x.md") is Reason.UNKNOWN
+        assert refused(read_demo_text, roots / "data" / "x.md") is Reason.FORBIDDEN
+        assert refused(read_demo_text, roots / "sealed" / "x.md") is Reason.FORBIDDEN
+        assert refused(read_demo_text, roots / "demo" / "x.key") is Reason.FORBIDDEN
+        assert refused(read_demo_text, roots / "demo" / ".." / "data" / "x.md") is Reason.FORBIDDEN
+        assert (
+            refused(read_demo_text, roots / "demo" / ".." / "elsewhere" / "x.md") is Reason.UNKNOWN
+        )
+
+
+def test_other_readers_and_the_gate_do_not_see_the_demo_root(roots):
+    path = demo_file(roots)
+    assert read_demo_text(path)  # the control: the same file reads through its own reader
+    assert refused(read_text, path) is Reason.UNKNOWN
+    assert refused(read_records, path) is Reason.UNKNOWN
+    assert refused(admit, path) is Reason.UNKNOWN
+    assert set(Source) == {Source.SYNTHETIC, Source.FROZEN_CORPUS}
+
+
+def test_a_link_from_the_demo_root_to_data_is_refused(roots):
+    (roots / "data" / "raw").mkdir()
+    (roots / "data" / "raw" / "q.md").write_text("x", encoding="utf-8")
+    (roots / "elsewhere" / "y.md").write_text("x", encoding="utf-8")
+    _link(roots / "demo" / "link", roots / "data" / "raw")
+    _link(roots / "demo" / "out", roots / "elsewhere")
+    assert refused(read_demo_text, roots / "demo" / "link" / "q.md") is Reason.FORBIDDEN
+    assert refused(read_demo_text, roots / "demo" / "out" / "y.md") is Reason.UNKNOWN
+
+
+def test_a_hard_link_from_the_demo_root_to_a_data_file_is_refused(roots):
+    target = roots / "data" / "q.md"
+    target.write_text("x", encoding="utf-8")
+    link = roots / "demo" / "q.md"
+    os.link(target, link)
+    assert refused(read_demo_text, link) is Reason.HARD_LINKED
+    target.unlink()  # one name left: the same file is admitted
+    assert read_demo_text(link) == "x"
+
+
+def test_demo_errors_never_show_the_path(roots):
+    sentinel = "SENTINEL-d41c"
+    (roots / "demo" / f"{sentinel}.md").write_bytes(b"\xff\xfe")
+    with pytest.raises(SourceAborted) as caught:
+        read_demo_text(roots / "demo" / f"{sentinel}.md")
+    assert caught.value.reason is Reason.NOT_UTF8
+    assert_no_sentinel(sentinel, exc=caught.value)
+    for where in ("elsewhere", "demo/sub"):
+        with pytest.raises(SourceRefused) as refusal:
+            read_demo_text(roots / where / f"{sentinel}.txt")
+        assert_no_sentinel(sentinel, exc=refusal.value)
+
+
+def test_a_missing_demo_file_aborts_with_a_fixed_code(roots):
+    (roots / "demo" / "dir.md").mkdir()
+    for path in (roots / "demo" / "missing.md", roots / "demo" / "dir.md"):
+        with pytest.raises(SourceAborted) as caught:
+            read_demo_text(path)
+        assert caught.value.reason is Reason.SOURCE_UNREADABLE
+    assert read_demo_text(demo_file(roots))  # the control
+
+
+def test_read_demo_text_is_called_only_from_the_cli():
+    src = REPO_ROOT / "src"
+    callers = {
+        path.relative_to(src).as_posix()
+        for path in src.rglob("*.py")
+        if "read_demo_text(" in path.read_text(encoding="utf-8") and path.name != "sources.py"
+    }
+    assert callers == {"specwalk/cli.py"}

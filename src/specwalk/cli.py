@@ -6,12 +6,22 @@ import traceback
 import uuid
 
 from specwalk import paths
+from specwalk.agents import engine
+from specwalk.agents.errors import AgentAborted, AgentRefused
+from specwalk.agents.errors import Reason as AgentReason
+from specwalk.agents.gateway import Gateway
+from specwalk.agents.state import ANSWER_MAX
 from specwalk.attempts import Refused, reason_for
 from specwalk.collect import collect_metadata
+from specwalk.duplicates import shown
 from specwalk.embedding import check_embedding, load_embedder, setup_embedding
 from specwalk.github import GhTransport, TransportError
 from specwalk.hub import HubDownloader
+from specwalk.llm.base import LlmAborted, LlmRefused
 from specwalk.platforms import setup_platforms
+from specwalk.rag import sources
+from specwalk.rag.config import RagAborted, RagRefused
+from specwalk.rag.sources import SourceAborted, SourceRefused
 from specwalk.stage_a import setup
 from specwalk.text import collect_reserve, collect_text
 from specwalk.tuning import draw_pairs, label_pairs
@@ -55,6 +65,58 @@ def _record_error(error: BaseException) -> str:
     return name
 
 
+_REFUSED = (AgentRefused, RagRefused, SourceRefused, LlmRefused)
+_CODED = (*_REFUSED, AgentAborted, RagAborted, SourceAborted, LlmAborted)
+
+
+def _code(error: BaseException) -> str:
+    """The fixed `code[:detail]` of a coded error: its reason and detail, never its message."""
+    reason, detail = getattr(error, "reason"), getattr(error, "detail", None)  # noqa: B009
+    return reason.value if detail is None else f"{reason.value}:{detail}"
+
+
+def _answer(n: int, total: int, question: str) -> str:
+    """The stakeholder's answer, typed here. A blank or over-long line is asked again."""
+    print(f"[{n}/{total}] {shown(question)}")
+    while True:
+        closed, line = False, ""
+        try:
+            line = input("> ")
+        except EOFError:
+            closed = True
+        if closed:
+            raise AgentAborted(AgentReason.ANSWER_INPUT_CLOSED)
+        if line.strip() and len(line) <= ANSWER_MAX:
+            return line
+        print(f"answer must be 1 to {ANSWER_MAX} characters")
+
+
+def _discover(args: argparse.Namespace) -> int:
+    """`specwalk discover <request.md>` or `--resume <id>`: the owner is the stakeholder, typing
+    in this terminal (ADR 0052). The family clauses print fixed codes only (decision rule 4)."""
+    engagement_id = args.resume
+    try:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):  # a tripwire against an agent host
+            raise AgentRefused(AgentReason.STAKEHOLDER_NOT_INTERACTIVE)
+        request = None if args.resume else sources.read_demo_text(args.request)
+        gateway = Gateway.from_registry()
+        if request is not None:
+            engagement_id = engine.start(gateway, request)
+        print(f"engagement: {engagement_id}")
+        result = engine.run(gateway, engagement_id, _answer)
+        print(f"result: {result.phase} ({result.reason}), questions asked: {result.questions}")
+        return 0 if result.phase == "done" else 1
+    except _CODED as error:
+        kind = "refused" if isinstance(error, _REFUSED) else "aborted"
+        print(f"{kind}: {_code(error)}", file=sys.stderr)
+    except KeyboardInterrupt:
+        hint = f"; resume with: specwalk discover --resume {engagement_id}" if engagement_id else ""
+        print(f"interrupted{hint}", file=sys.stderr)
+    except Exception as error:
+        print(f"aborted: unexpected_error (error record: {_record_error(error)})", file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="specwalk",
@@ -83,10 +145,18 @@ def main(argv: list[str] | None = None) -> int:
     tuning = tune.add_subparsers(dest="action", required=True)
     tuning.add_parser("draw", help="score every pool pair and draw 100 (reads discussion text)")
     tuning.add_parser("label", help="label the drawn pairs, in a terminal")
+    discover = commands.add_parser(
+        "discover", help="interview the owner about a request in the terminal (calls a model)"
+    )
+    source = discover.add_mutually_exclusive_group(required=True)
+    source.add_argument("request", nargs="?", help="a markdown file under demo/")
+    source.add_argument("--resume", metavar="ID", help="resume an engagement")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 0
+    if args.command == "discover":
+        return _discover(args)
     try:
         if args.command == "tune":
             if args.action == "draw":

@@ -19,6 +19,7 @@ DATA_DIR = REPO_ROOT / "data"
 FORBIDDEN_DIRS = (REPO_ROOT / "sealed", REPO_ROOT / "holdout")
 FORBIDDEN_SUFFIXES = frozenset({".age", ".key"})
 SYNTHETIC_DIR = REPO_ROOT / "tests" / "fixtures" / "synthetic"
+DEMO_DIR = REPO_ROOT / "demo"  # the owner's request, written from the docs; `read_demo_text` only
 CORPUS_DIR = REPO_ROOT / "corpus"  # gitignored: the docs are fetched, never vendored (ADR 0006)
 CORPUS_SHA = PINNED_SHA
 # shortcut: the lean variant holds the hand-written usage docs only; the generated reference
@@ -83,8 +84,11 @@ def _real(path: Path) -> Path:
     return Path(os.path.realpath(path))  # follows symlinks and junctions; opens no file
 
 
-def _admit(path: str | os.PathLike) -> tuple[Source, Path]:
-    """The source and the resolved path to read; checked lexically first, then resolved."""
+def _admit(
+    path: str | os.PathLike, roots: tuple[tuple[Source | None, Path], ...] | None = None
+) -> tuple[Source | None, Path]:
+    """The source and the resolved path to read; checked lexically first, then resolved.
+    `roots` defaults to the synthetic and corpus roots; the demo reader passes its own."""
     lexical = Path(os.path.abspath(path))
     forbidden = (DATA_DIR, *FORBIDDEN_DIRS)
 
@@ -95,7 +99,7 @@ def _admit(path: str | os.PathLike) -> tuple[Source, Path]:
     check(lexical, forbidden)  # before any resolving: a path naming data/ is never touched
     real = _real(lexical)
     check(real, tuple(map(_real, forbidden)))
-    for source, root in (
+    for source, root in roots or (
         (Source.SYNTHETIC, SYNTHETIC_DIR),
         (Source.FROZEN_CORPUS, CORPUS_DIR / CORPUS_SHA),
     ):
@@ -115,7 +119,18 @@ def _admit(path: str | os.PathLike) -> tuple[Source, Path]:
 
 def admit(path: str | os.PathLike) -> Source:
     """Which allowed source `path` belongs to; refuses anything else without opening it."""
-    return _admit(path)[0]
+    source = _admit(path)[0]
+    assert source is not None
+    return source
+
+
+def _text(real: Path) -> str:
+    try:
+        return real.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise SourceAborted(Reason.NOT_UTF8) from None
+    except OSError:  # missing, a folder, no permission: the message would name the path
+        raise SourceAborted(Reason.SOURCE_UNREADABLE) from None
 
 
 def read_text(path: str | os.PathLike) -> str:
@@ -123,10 +138,16 @@ def read_text(path: str | os.PathLike) -> str:
     source, real = _admit(path)
     if source is not Source.SYNTHETIC:
         raise SourceRefused(Reason.CORPUS_VIA_GIT_ONLY)
-    try:
-        return real.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        raise SourceAborted(Reason.NOT_UTF8) from None
+    return _text(real)
+
+
+def read_demo_text(path: str | os.PathLike) -> str:
+    """The owner's request: a markdown file under `demo/`, through the same forbidden-folder,
+    key-file and hard-link checks. Any other path is `source_unknown`; `demo/` is not a `Source`."""
+    _, real = _admit(path, ((None, DEMO_DIR),))
+    if real.suffix.lower() != ".md":
+        raise SourceRefused(Reason.UNKNOWN)
+    return _text(real)
 
 
 def read_records(path: str | os.PathLike) -> list[dict]:

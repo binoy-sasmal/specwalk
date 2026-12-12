@@ -195,6 +195,15 @@ _Avoid_: Session, run (a run is a RAG run)
 **Event log**:
 The append-only SQLite file `runs/<engagement_id>/events.sqlite`: every event an engagement recorded, each with a sequence number, a unique event ID, the head it was proposed against and a place in a hash chain. State is a pure fold of it. SQLite triggers refuse UPDATE and DELETE (ADR 0050).
 
+**Discover command**:
+`specwalk discover <request.md>` starts an engagement and interviews the owner in the terminal; `--resume <id>` continues it. It refuses unless stdin and stdout are terminals (ADR 0052).
+
+**Demo request**:
+The markdown file the owner writes under `demo/` from the docs only, read by `sources.read_demo_text` and nothing else. `demo/` is a source-gate root that `Source` and the other readers don't know (ADR 0052).
+
+**Pending question**:
+A `question_asked` event with no `answer_recorded` yet. After a crash or Ctrl-C it is shown again from the log, with no model call (ADR 0052).
+
 **Verify on open**:
 The checks every open of an event log runs, in order, each failing as `event_log_corrupt:<detail>`: the stored schema (`schema`), exactly one `meta` row (`meta`), a known version (`schema_version`), the folder's engagement (`engagement`), a sequence of 1..n (`sequence`) and the hash chain (`chain`). Cutting events off the end of the log is not detected: nothing outside the file anchors its head (ADR 0050).
 
