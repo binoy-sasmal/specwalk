@@ -14,6 +14,8 @@ You are the Track C worker for Specwalk. The orchestrator gives you one ticket a
 
 **C2:** a plain state machine with an append-only SQLite event log (its ADR comes in C2's first PR), the interviewer (one stakeholder), the scout with deterministic tools, the lean experiment agent (one option-catalogue intervention, proposed as a typed experiment), the single-agent baseline, and a minimal MCP server (start → pending question → answer → resume). Plan v4.0 §§5, 8, 14; ADRs 0040–0042.
 
+**The answer channel before the seal (owner decision O7 (a), 2026-12-12).** MCP answers come only from scripted test fixtures or answers the owner types in person. No LLM agent acts as the MCP host or as the stakeholder, and nobody pastes or paraphrases any Renovate discussion into an engagement.
+
 ## The pre-seal rule
 
 No Renovate discussion (development, P1a reserve, pre-window pool or holdout) reaches any agent or RAG run before the seal (ADR 0041).
