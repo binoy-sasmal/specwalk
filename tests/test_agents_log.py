@@ -428,6 +428,32 @@ def test_a_failed_append_rolls_back_and_the_handle_still_works():
     assert opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x")) == 1  # control
 
 
+def test_a_failed_commit_rolls_back_and_the_handle_still_works():
+    class FailsOnce:
+        def __init__(self, connection):
+            self.connection, self.armed = connection, True
+
+        @property
+        def in_transaction(self):
+            return self.connection.in_transaction
+
+        def execute(self, sql, *args):
+            if sql == "COMMIT" and self.armed:
+                self.armed = False
+                raise sqlite3.OperationalError("disk full")
+            return self.connection.execute(sql, *args)
+
+    _, opened = start()
+    opened._conn = FailsOnce(opened._conn)  # type: ignore[assignment]
+    with pytest.raises(AgentAborted) as caught:
+        opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x"))
+    assert str(caught.value) == "event_log_unreadable"
+    assert opened.head() == 0  # nothing was kept
+    assert (
+        opened.append("e1", 0, Actor.ENGINE, "note", Note(text="x")) == 1
+    )  # control: a retry works
+
+
 def test_a_crash_between_record_and_ack_leaves_one_row():  # ADR 0004
     engagement_id, opened = start()
     opened.append("answer-1", 0, Actor.STAKEHOLDER, "answer", Note(text="yes"), "respondent-1")

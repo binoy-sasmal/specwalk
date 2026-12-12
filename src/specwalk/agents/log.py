@@ -101,7 +101,7 @@ def new_engagement_id() -> str:
 
 def _row_hash(row: tuple) -> str:
     """SHA-256 of `prev_hash` followed by the canonical JSON of the row's other fields."""
-    fields = dict(zip(_FIELDS, row, strict=False))
+    fields = dict(zip(_FIELDS, row[: len(_FIELDS)], strict=True))
     return hashlib.sha256(row[9].encode("ascii") + canonical_json(fields)).hexdigest()
 
 
@@ -252,10 +252,11 @@ class Log(LogReader):
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             yield
+            self._conn.execute("COMMIT")
         except BaseException:
-            self._conn.execute("ROLLBACK")
+            if self._conn.in_transaction:  # a failed COMMIT leaves it open
+                self._conn.execute("ROLLBACK")
             raise
-        self._conn.execute("COMMIT")
 
 
 def _create(connection: sqlite3.Connection, engagement_id: str) -> None:
@@ -275,7 +276,9 @@ def open_log(engagement_id: str, mode: Mode, clock: Clock = utc_now) -> LogReade
 
     `rwc` starts it (a fresh folder, no `index/`), `rw` resumes it and `ro` reads a partner's.
     The handle is checked before any path is built; a handle with no log is
-    `engagement_unknown`; any other failure to open or read is `event_log_unreadable`."""
+    `engagement_unknown`; any other failure to open or read is `event_log_unreadable`. The run
+    folder's own codes (`run_exists`, `run_dir_forbidden`, `run_dir_failed`) pass through as
+    `RagRefused` and `RagAborted`. A failed start leaves its folder, so that handle is spent."""
     if not ENGAGEMENT_ID.fullmatch(engagement_id):
         raise AgentAborted(Reason.ENGAGEMENT_ID_MALFORMED)
     if mode == "rwc":
@@ -294,6 +297,10 @@ def open_log(engagement_id: str, mode: Mode, clock: Clock = utc_now) -> LogReade
         detail = _verify(connection, engagement_id)
     except sqlite3.Error:
         failed = True
+    except BaseException:
+        if connection is not None:
+            connection.close()  # Windows keeps the file locked otherwise
+        raise
     if failed or detail is not None:
         if connection is not None:
             connection.close()
