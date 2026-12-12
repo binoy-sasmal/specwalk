@@ -192,6 +192,15 @@ def test_a_hard_link_from_an_allowed_root_to_a_data_file_is_refused(roots):
     assert read_records(link) == [RECORD]
 
 
+def test_a_missing_synthetic_file_aborts_with_a_fixed_code(roots):
+    path = roots / "synthetic" / "missing.md"
+    with pytest.raises(SourceAborted) as caught:
+        read_text(path)
+    assert caught.value.reason is Reason.SOURCE_UNREADABLE
+    path.write_text("x", encoding="utf-8")
+    assert read_text(path) == "x"  # the control
+
+
 def test_a_file_that_is_not_utf8_aborts_with_a_reason(roots):
     path = roots / "synthetic" / "bad.md"
     path.write_bytes(b"\xff\xfe")

@@ -1,6 +1,7 @@
-"""The source gate (ADR 0041): before the seal, agent and RAG runs read synthetic fixtures and the
-frozen corpus only. Every agent and RAG loader reads through this module; anything else is
-refused before a file is opened."""
+"""The source gate (ADR 0041): before the seal, agent and RAG runs read synthetic fixtures, the
+frozen corpus and, through `read_demo_text` alone, the owner's `demo/` folder (ADR 0052). Every
+agent and RAG loader reads through this module; anything else is refused before a file is
+opened."""
 
 import hashlib
 import json
@@ -37,7 +38,9 @@ class Source(StrEnum):
 class Reason(StrEnum):
     FORBIDDEN = "source_forbidden"  # data/, sealed/, holdout/, a key or an encrypted file
     UNKNOWN = "source_unknown"  # outside both allowed roots
-    SOURCE_UNREADABLE = "source_unreadable"  # a file that exists but can't be checked
+    SOURCE_UNREADABLE = (
+        "source_unreadable"  # can't be checked or read: missing, a folder, no access
+    )
     HARD_LINKED = "source_hard_linked"  # a file with a second name, maybe one under data/
     CORPUS_VIA_GIT_ONLY = "corpus_read_via_git_only"  # corpus text comes from read_corpus alone
     NOT_SYNTHETIC = "record_not_synthetic"  # a record without the marker or a syn- ID

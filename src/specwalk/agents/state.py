@@ -228,7 +228,7 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
                 ok = not state.open_call and payload.reason == "questions_exhausted"
                 ok = ok and event_id == "interviewing:done"
             return _next(state, phase="done", reason=payload.reason) if ok else _bad()
-        case _:  # engagement_started again, or a stop
+        case _:  # only engagement_stopped is left: ALLOWED already rejected engagement_started
             if kind != "engagement_stopped" or event_id != "engagement:stopped":
                 return _bad()
             return state._replace(phase="stopped", reason=payload.reason, open_call=False)

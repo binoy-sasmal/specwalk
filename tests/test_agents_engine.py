@@ -251,6 +251,14 @@ def test_a_changed_template_aborts_the_resume_on_templates(monkeypatch):
     assert str(error) == "engagement_fingerprint_mismatch:templates"
 
 
+def test_the_note_the_model_sees_is_part_of_the_templates_fingerprint(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, ASK, DONE)
+    raised(engine.run, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    monkeypatch.setattr(interviewer, "INVALID_NOTE", interviewer.INVALID_NOTE + " Be brief.")
+    error = raised(engine.run, gateway, eid, Stakeholder("a"))
+    assert str(error) == "engagement_fingerprint_mismatch:templates"
+
+
 def test_a_log_without_a_recorded_field_counts_as_changed():
     current = fingerprint.current({"interviewer": {"model": "m"}})
     assert fingerprint.check(current, current) is None
@@ -281,8 +289,10 @@ def test_a_blank_request_is_refused_and_nothing_is_created(monkeypatch, request_
 def test_request_size_boundary(monkeypatch):
     gateway = make_gateway(monkeypatch, scripted())
     assert engine.start(gateway, "x" * 16_000)  # the control: exactly the cap
+    created = sorted(p.name for p in run.RUNS_DIR.iterdir())
     error = raised(engine.start, gateway, "x" * 16_001)
     assert isinstance(error, AgentRefused) and error.reason is Reason.REQUEST_TOO_LARGE
+    assert sorted(p.name for p in run.RUNS_DIR.iterdir()) == created  # nothing new on refusal
 
 
 @pytest.mark.parametrize("answer", ["", "  \n", "x" * 2001, 7])
@@ -361,6 +371,8 @@ def test_a_valid_log_folds_and_continues():  # the control for every plant below
     assert fold([*valid(), stop()]).phase == "stopped"
 
 
+# a valid charge payload, in order, by an actor the interviewing phase doesn't allow it to
+ENGINE_CHARGE = ev("engine", "model_call_charged", charge().payload, charge().event_id)
 PLANTS = {
     "an empty log": [],
     "no engagement_started first": [charge(), asked()],
@@ -386,6 +398,7 @@ PLANTS = {
     ],  # fmt: skip
     "two charges in a row": [begun(), charge(), charge()],
     "an outcome with no charge": [begun(), asked()],
+    "a pair the ALLOWED table lacks": [begun(), ENGINE_CHARGE],
     "a question number that jumps": [begun(), charge(), asked(0, 2)],
     "an answer with no question": [begun(), answer()],
 }

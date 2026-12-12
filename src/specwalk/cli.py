@@ -10,6 +10,7 @@ from specwalk.agents import engine
 from specwalk.agents.errors import AgentAborted, AgentRefused
 from specwalk.agents.errors import Reason as AgentReason
 from specwalk.agents.gateway import Gateway
+from specwalk.agents.log import ENGAGEMENT_ID
 from specwalk.agents.state import ANSWER_MAX
 from specwalk.attempts import Refused, reason_for
 from specwalk.collect import collect_metadata
@@ -94,14 +95,19 @@ def _answer(n: int, total: int, question: str) -> str:
 def _discover(args: argparse.Namespace) -> int:
     """`specwalk discover <request.md>` or `--resume <id>`: the owner is the stakeholder, typing
     in this terminal (ADR 0052). The family clauses print fixed codes only (decision rule 4)."""
-    engagement_id = args.resume
+    engagement_id = None  # set only once it is a valid handle: raw argv is never printed
     try:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):  # a tripwire against an agent host
             raise AgentRefused(AgentReason.STAKEHOLDER_NOT_INTERACTIVE)
-        request = None if args.resume else sources.read_demo_text(args.request)
+        if args.request is None:
+            if not ENGAGEMENT_ID.fullmatch(args.resume):
+                raise AgentAborted(AgentReason.ENGAGEMENT_ID_MALFORMED)
+            engagement_id = args.resume
+        request = None if args.request is None else sources.read_demo_text(args.request)
         gateway = Gateway.from_registry()
         if request is not None:
             engagement_id = engine.start(gateway, request)
+        assert engagement_id is not None  # set by the resume or the start branch above
         print(f"engagement: {engagement_id}")
         result = engine.run(gateway, engagement_id, _answer)
         print(f"result: {result.phase} ({result.reason}), questions asked: {result.questions}")

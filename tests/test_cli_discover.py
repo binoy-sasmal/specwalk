@@ -222,6 +222,16 @@ def test_request_and_resume_are_exclusive(term):
 def test_resume_of_an_unknown_or_malformed_handle(term, handle, code):
     assert cli.main(["discover", "--resume", handle]) == 1
     assert term.err() == f"aborted: {code}\n"
+    # a handle is printed only once it is well formed: raw argv never reaches stdout
+    assert term.text() == ("" if code == "engagement_id_malformed" else f"engagement: {handle}\n")
+
+
+def test_an_empty_resume_handle_is_refused_cleanly_and_ctrl_c_hints_a_valid_handle_only(term):
+    assert cli.main(["discover", "--resume", ""]) == 1
+    assert term.err() == "aborted: engagement_id_malformed\n" and term.text() == ""
+    term.play([ASK], [KeyboardInterrupt()])  # the control: a started engagement hints its handle
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err().endswith(f"--resume {term.engagement()}\n")
 
 
 def test_resume_of_a_closed_engagement_is_refused(term):

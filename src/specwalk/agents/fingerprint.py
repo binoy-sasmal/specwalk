@@ -13,7 +13,10 @@ FIELDS = ("roles", "templates")  # T2 to T4 extend this, in ADR 0050's order
 
 def current(bindings: dict[str, Any]) -> dict[str, Any]:
     """The fingerprint of this code and these role bindings."""
-    return {"roles": bindings, "templates": {"interviewer": template_sha256(interviewer.TEMPLATE)}}
+    system, user = interviewer.TEMPLATE
+    # the note is part of what the model sees, so it is hashed with the template
+    sent = (system, f"{user}\n{interviewer.INVALID_NOTE}")
+    return {"roles": bindings, "templates": {"interviewer": template_sha256(sent)}}
 
 
 def check(recorded: dict[str, Any], current: dict[str, Any]) -> None:
