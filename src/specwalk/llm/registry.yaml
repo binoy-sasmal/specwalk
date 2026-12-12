@@ -16,3 +16,8 @@ roles:
     model: openai/gpt-oss-120b
     parameters:
       reasoning_effort: low
+  interviewer:  # O3 of ADR 0050; no temperature or max_tokens
+    provider: groq
+    model: openai/gpt-oss-120b
+    parameters:
+      reasoning_effort: low

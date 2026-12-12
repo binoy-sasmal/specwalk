@@ -90,7 +90,9 @@ def _questions(path: str | os.PathLike) -> list[tuple[str, str]]:
     return cases
 
 
-def _call(generator: ResolvedRole, messages: list[dict[str, str]]) -> tuple[Completion | None, int]:
+def call_with_retries(
+    generator: ResolvedRole, messages: list[dict[str, str]]
+) -> tuple[Completion | None, int]:
     """Up to MAX_ATTEMPTS calls, retrying service errors only; anything else propagates."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
@@ -135,7 +137,9 @@ def run_arms(
         for arm in Arm:
             hits: list[Hit] = [] if arm is Arm.CLOSED_BOOK else indexes[arm].search(question)
             template = closed_template if arm is Arm.CLOSED_BOOK else rag_template
-            completion, attempts = _call(generator, prompts.render(template, question, hits))
+            completion, attempts = call_with_retries(
+                generator, prompts.render(template, question, hits)
+            )
             locators = tuple(h.chunk.locator for h in hits)
             if completion is None:
                 prediction = Prediction(case_id, arm, "no_output", "", None, attempts, locators)
