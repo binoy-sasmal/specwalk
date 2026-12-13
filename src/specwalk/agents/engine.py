@@ -267,13 +267,15 @@ def _tool_call(proposal: scout.Proposal, state: State, tools: ScoutTools, sha: s
     elif proposal.action == "read_block":
         argument = tools.raw(proposal.locator or "")  # the RAW form is what the log keeps
         returned = [argument or ""]
-    return ToolCalled(
-        tool_id=f"t{len(state.tool_calls) + 1}",
-        tool=proposal.action,  # type: ignore[arg-type]  # `report` took the other branch
-        argument=argument,
-        returned=returned,
-        output_sha256=sha,
-    )
+    call = {
+        "tool_id": f"t{len(state.tool_calls) + 1}",
+        "tool": proposal.action,
+        "argument": argument,
+        "returned": returned,
+        "output_sha256": sha,
+    }
+    # a coded abort, not a bare ValidationError, if a config change let a search outgrow the payload
+    return validated(ToolCalled, call, Reason.EVENT_MALFORMED, error=AgentAborted)
 
 
 def data_report(state: State, tools: ScoutTools) -> DataReport:

@@ -80,7 +80,7 @@ _SearchId = Annotated[str, Field(pattern=r"^t[1-9][0-9]{0,3}$")]
 
 def has_control(text: str) -> bool:
     """A control character (C0, DEL, C1) or a line or paragraph separator."""
-    return any(c < " " or "\x7f" <= c <= "\x9f" or c in "  " for c in text)
+    return any(c < " " or "\x7f" <= c <= "\x9f" or ord(c) in (0x2028, 0x2029) for c in text)
 
 
 class Claim(BaseModel):

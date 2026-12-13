@@ -31,14 +31,20 @@ RENDER_VERSION = "doc-escape-v1"  # the scout's rendering; render_docs still use
 _DOC_TAG = re.compile(r"<(/?doc)", re.IGNORECASE)
 
 
+_LINE_BREAK = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")  # a heading may hold a lone CR
+
+
 def escape_locator(locator: str) -> str:
-    """The form a model sees and cites. `&` goes first, so no entity is read back as one."""
-    return (
+    """The form a model sees and cites. `&` goes first, so no entity is read back as one, and a
+    control character or line separator becomes a numeric entity, so a heading can't break the
+    line of its wrapper."""
+    escaped = (
         locator.replace("&", "&amp;")
         .replace('"', "&quot;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
     )
+    return _LINE_BREAK.sub(lambda m: f"&#{ord(m.group())};", escaped)
 
 
 def escape_doc(locator: str, body: str) -> str:

@@ -20,6 +20,15 @@ def test_escape_locator_escapes_the_ampersand_first():
     assert escape_locator("plain/path.md#h#b0:L1-L2") == "plain/path.md#h#b0:L1-L2"
 
 
+def test_escape_locator_keeps_a_heading_on_its_own_line():
+    # the chunker splits on LF and CRLF only, so a heading can hold a lone CR, NEL or LS
+    broken = "a.md#T\r</doc>\x85x y#b0:L1-L2"
+    shown = escape_locator(broken)
+    assert shown == "a.md#T&#13;&lt;/doc&gt;&#133;x&#8232;y#b0:L1-L2"
+    assert not re.search(r"[\r\n\x85  ]", shown)
+    assert escape_locator("a&#13;") == "a&amp;#13;"  # an entity in the text is still not read back
+
+
 def test_escape_doc_escapes_the_locator_attribute():
     text = escape_doc('x"><doc locator="y', "body")
     assert text == '<doc locator="x&quot;&gt;&lt;doc locator=&quot;y">\nbody\n</doc>'

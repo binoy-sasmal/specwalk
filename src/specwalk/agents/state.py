@@ -106,7 +106,7 @@ class AnswerRecorded(BaseModel):
 
 
 def _control(text: str) -> bool:
-    return any(c < " " or "\x7f" <= c <= "\x9f" or c in "  " for c in text)
+    return any(c < " " or "\x7f" <= c <= "\x9f" or ord(c) in (0x2028, 0x2029) for c in text)
 
 
 class ToolCalled(BaseModel):

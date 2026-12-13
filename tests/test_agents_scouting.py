@@ -463,6 +463,7 @@ def test_the_scout_caps_agree_across_the_modules_that_cannot_import_each_other()
     assert scout.CITES_MAX == state.CITES_MAX == 5
     assert state.HITS_MAX == scout_tools.SCOUT_CONFIG.retrieval_top_k == 5
     assert scout.has_control("a\nb") and state._control("a\nb") and not state._control("ab")
+    assert scout.has_control("a b") and state._control("a b")  # separators too
 
 
 # --- the fold's own checks (it has no corpus: it checks sequence and provenance) ---
