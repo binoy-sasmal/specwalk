@@ -4,6 +4,7 @@ One template: closed book is the RAG template with its context block removed, so
 message and the question text are byte-identical across arms."""
 
 import hashlib
+import re
 
 from specwalk.rag.config import canonical_json
 from specwalk.rag.retrieve import Hit
@@ -24,6 +25,26 @@ CLOSED_BOOK = (SYSTEM, QUESTION)
 
 def template_sha256(template: tuple[str, str]) -> str:
     return hashlib.sha256(canonical_json(list(template))).hexdigest()
+
+
+RENDER_VERSION = "doc-escape-v1"  # the scout's rendering; render_docs still uses its own (ADR 0054)
+_DOC_TAG = re.compile(r"<(/?doc)", re.IGNORECASE)
+
+
+def escape_locator(locator: str) -> str:
+    """The form a model sees and cites. `&` goes first, so no entity is read back as one."""
+    return (
+        locator.replace("&", "&amp;")
+        .replace('"', "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def escape_doc(locator: str, body: str) -> str:
+    """One quoted document: the locator escaped, and any `<doc` or `</doc` in the body, in any
+    letter case, neutralised so the body can't close the wrapper or forge a document."""
+    return f'<doc locator="{escape_locator(locator)}">\n{_DOC_TAG.sub(r"&lt;\1", body)}\n</doc>'
 
 
 def render_docs(hits: list[Hit]) -> str:

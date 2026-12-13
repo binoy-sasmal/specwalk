@@ -10,17 +10,24 @@ import pytest
 from conftest import assert_no_sentinel
 from support_agents import (
     ASK,
+    CORPUS,
     DONE,
+    REPORT,
     REQUEST,
     completion,
     connections,  # noqa: F401  (a fixture)
+    hostile_corpus,
+    read_block,
+    report,
     scripted,
+    search,
 )
 
 from specwalk import cli, paths
 from specwalk.agents import engine
 from specwalk.agents.errors import AgentAborted, AgentRefused
 from specwalk.agents.errors import Reason as AgentReason
+from specwalk.agents.scout_tools import ScoutTools
 from specwalk.llm import registry
 from specwalk.llm.base import LlmAborted, LlmRefused
 from specwalk.llm.base import Reason as LlmReason
@@ -66,9 +73,14 @@ class Terminal:
         self.adapter = scripted()
         monkeypatch.setattr(sources, "DEMO_DIR", self.demo)
         monkeypatch.setattr(sources, "DATA_DIR", tmp_path / "data")
+        self.monkeypatch = monkeypatch
+        self.use_corpus(CORPUS)  # the real corpus is fetched, never read by a test
         monkeypatch.setattr(cli, "sys", self.fake_sys)
         monkeypatch.setattr("builtins.input", self.read)
         monkeypatch.setitem(registry.ADAPTERS, "openai_compat", lambda provider: self.adapter)
+
+    def use_corpus(self, corpus):
+        self.monkeypatch.setattr(config, "frozen_corpus", lambda: corpus)
 
     def read(self, prompt=""):
         item = self.keys.pop(0)
@@ -113,14 +125,14 @@ def term(capsys, monkeypatch, tmp_path, connections):  # noqa: F811
 
 
 def test_discover_runs_an_interview_to_the_end(term):
-    term.play([ASK, DONE], ["unknown"])
+    term.play([ASK, DONE, REPORT], ["unknown"])
     assert cli.main(["discover", term.request()]) == 0
     assert term.err() == ""
     lines = term.text().splitlines()
     assert ID.fullmatch(lines[0].removeprefix("engagement: "))
     assert lines[1:] == [
         "[1/8] Which teams will use it first?",
-        "result: done (interviewer_done), questions asked: 1",
+        "result: done (scout_reported), questions asked: 1, tool calls: 0, findings: 0",
     ]
 
 
@@ -132,7 +144,7 @@ def test_discover_refuses_without_a_terminal(term):
         assert term.err() == "refused: stakeholder_not_interactive\n"
         assert term.text() == "" and not run.RUNS_DIR.exists()
     term.fake_sys.stdin.tty = term.fake_sys.stdout.tty = True  # the control
-    term.play([DONE], [])
+    term.play([DONE, REPORT], [])
     assert cli.main(["discover", path]) == 0
 
 
@@ -157,7 +169,7 @@ def test_the_request_goes_through_the_gate(term, tmp_path):
         assert cli.main(["discover", path]) == 1
         assert term.err() == f"refused: {code}\n"
         assert not run.RUNS_DIR.exists()
-    term.play([DONE], [])  # the control: the same text, in the demo folder
+    term.play([DONE, REPORT], [])  # the control: the same text, in the demo folder
     assert cli.main(["discover", term.request()]) == 0
 
 
@@ -171,14 +183,14 @@ def test_the_console_holds_fixed_text_ids_counts_and_shown_questions(term):
 
 
 def test_the_question_display_neutralises_control_characters(term):
-    term.play(['{"action": "ask", "question": "Use \\u001b[31mred?"}', DONE], ["a"])
+    term.play(['{"action": "ask", "question": "Use \\u001b[31mred?"}', DONE, REPORT], ["a"])
     assert cli.main(["discover", term.request()]) == 0
     text = term.text()
     assert "\\u001b[31mred?" in text and "\x1b" not in text
 
 
 def test_empty_and_overlong_answers_are_prompted_again_not_recorded(term):
-    term.play([ASK, DONE], ["", "   ", "x" * 2001, "x" * 2000])
+    term.play([ASK, DONE, REPORT], ["", "   ", "x" * 2001, "x" * 2000])
     assert cli.main(["discover", term.request()]) == 0
     assert term.text().count("answer must be 1 to 2000 characters") == 3
     reader = engine.open_log(term.engagement(), "ro")
@@ -188,16 +200,16 @@ def test_empty_and_overlong_answers_are_prompted_again_not_recorded(term):
 
 
 def test_end_of_input_aborts_and_the_engagement_stays_resumable(term):
-    term.play([ASK, DONE], [EOFError()])
+    term.play([ASK, DONE, REPORT], [EOFError()])
     assert cli.main(["discover", term.request()]) == 1
     assert term.err() == "aborted: answer_input_closed\n"
     term.keys.append("fine")
     assert cli.main(["discover", "--resume", term.engagement()]) == 0
-    assert "result: done (interviewer_done)" in term.text()
+    assert "result: done (scout_reported)" in term.text()
 
 
 def test_ctrl_c_prints_the_resume_hint_and_the_resume_completes(term):
-    term.play([ASK, DONE], [KeyboardInterrupt()])
+    term.play([ASK, DONE, REPORT], [KeyboardInterrupt()])
     assert cli.main(["discover", term.request()]) == 1
     err = term.err()
     assert err == f"interrupted; resume with: specwalk discover --resume {term.engagement()}\n"
@@ -211,7 +223,7 @@ def test_request_and_resume_are_exclusive(term):
         with pytest.raises(SystemExit) as caught:
             cli.main(argv)
         assert caught.value.code == 2
-    term.play([DONE], [])
+    term.play([DONE, REPORT], [])
     assert cli.main(["discover", term.request()]) == 0  # the control
 
 
@@ -235,7 +247,7 @@ def test_an_empty_resume_handle_is_refused_cleanly_and_ctrl_c_hints_a_valid_hand
 
 
 def test_resume_of_a_closed_engagement_is_refused(term):
-    term.play([DONE], [])
+    term.play([DONE, REPORT], [])
     cli.main(["discover", term.request()])
     assert cli.main(["discover", "--resume", term.engagement()]) == 1
     assert term.err() == "refused: engagement_closed\n"
@@ -258,7 +270,7 @@ FAMILIES = [
 
 @pytest.mark.parametrize(("error", "line"), FAMILIES)
 def test_the_error_families_print_their_fixed_code_only(term, monkeypatch, error, line):
-    def failing(*args):
+    def failing(*args, **kwargs):
         raise error
 
     monkeypatch.setattr(engine, "run", failing)
@@ -268,7 +280,7 @@ def test_the_error_families_print_their_fixed_code_only(term, monkeypatch, error
 
 
 def test_anything_else_prints_only_a_fixed_code_and_an_error_record(term, monkeypatch):
-    def failing(*args):
+    def failing(*args, **kwargs):
         raise RuntimeError(SECRET)
 
     monkeypatch.setattr(engine, "run", failing)
@@ -283,3 +295,52 @@ def test_a_model_runtime_error_reaches_the_console_as_a_code(term):
     term.play([RuntimeError(SECRET)], [])
     assert cli.main(["discover", term.request()]) == 1
     assert term.err() == "aborted: model_call_unexpected\n"
+
+
+# --- the corpus: loaded before anything is asked, and never echoed ---
+
+REAL_FROZEN_CORPUS = config.frozen_corpus  # kept before any test patches it
+HEAD, BODY, CLAIM = "SENTINEL-h", "SENTINEL-b", "SENTINEL-c"
+
+
+def test_a_missing_corpus_aborts_before_anything_is_asked_or_created(term, monkeypatch, tmp_path):
+    monkeypatch.setattr(sources, "CORPUS_DIR", tmp_path / "no-corpus")  # nothing there
+    monkeypatch.setattr(config, "frozen_corpus", REAL_FROZEN_CORPUS)  # the real loader and code
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "aborted: corpus_missing\n"
+    assert term.text() == "" and not run.RUNS_DIR.exists()
+    term.use_corpus(CORPUS)  # the control: with a corpus the same request runs
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+
+
+def logged(text: str) -> bool:
+    return any(text.encode() in p.read_bytes() for p in run.RUNS_DIR.rglob("*") if p.is_file())
+
+
+def test_corpus_sentinels_never_reach_the_console_or_the_errors(term):
+    files = {"docs/a.md": f"# {HEAD}\n\nalpha {BODY} beta\n"}
+    tools = ScoutTools.build(hostile_corpus(files))
+    ((raw, _),) = tools.search("alpha")
+    rendered = tools.rendered(raw)
+    cited = {"kind": "evidence", "claim": CLAIM, "locators": [rendered]}
+    stderr = []
+    term.use_corpus(hostile_corpus(files))
+    term.play([DONE, search("alpha"), read_block(rendered), report(cited)], [])
+    assert cli.main(["discover", term.request()]) == 0  # to done
+    assert "tool calls: 2, findings: 1" in term.text()
+    term.play([DONE, "junk", "junk", "junk"], [])
+    assert cli.main(["discover", term.request()]) == 1  # to a stop
+    stderr.append(term.err())
+    term.play([DONE, RuntimeError(BODY)], [])
+    assert cli.main(["discover", term.request()]) == 1  # to an abort from the model call
+    stderr.append(term.err())
+    assert stderr[-1] == "aborted: model_call_unexpected\n"
+    term.use_corpus(hostile_corpus({"docs/a.md": f"# {HEAD}{'h' * 1000}\n\nalpha {BODY}\n"}))
+    assert cli.main(["discover", term.request()]) == 1  # to an abort from the corpus itself
+    stderr.append(term.err())
+    assert stderr[-1] == "aborted: scout_index_invalid:locator_too_long\n"
+    shown = term.text() + "".join(stderr)
+    assert not [s for s in (HEAD, BODY, CLAIM) if s in shown]
+    assert_no_sentinel(BODY, folder=run.RUNS_DIR)  # not even the log holds a block body
+    assert logged(HEAD) and logged(CLAIM)  # the controls: locators and claims are in the log

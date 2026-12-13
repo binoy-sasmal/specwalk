@@ -42,7 +42,8 @@ GRAPH: dict[str, dict] = {
     }
     | _own("errors"),
     "state.py": _own("errors", rag=("config",)),
-    "scout_tools.py": _own("errors", rag=("retrieve", "chunk", "prompts")),
+    # `config` for RagConfig and Corpus: ADR 0050's consequences predicted it (ADR 0054)
+    "scout_tools.py": _own("errors", rag=("retrieve", "chunk", "prompts", "config")),
     "checks.py": _own("errors", rag=("retrieve", "chunk", "prompts")),
     "fingerprint.py": _own(
         "errors",
@@ -419,6 +420,11 @@ PLANTS = {
     "scout_tools imports the log": (
         "scout_tools.py",
         "\nfrom specwalk.agents.log import Log\n",
+        "import-table",
+    ),
+    "scout_tools imports the gate": (
+        "scout_tools.py",
+        "\nfrom specwalk.rag.sources import read_corpus\n",
         "import-table",
     ),
     "checks imports llm": ("checks.py", "\nfrom specwalk.llm import registry\n", "import-table"),

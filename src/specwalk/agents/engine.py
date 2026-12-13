@@ -1,14 +1,18 @@
-"""The engagement loop (ADR 0050, ADR 0052): a plain state machine over the event log.
+"""The engagement loop (ADR 0050, 0052, 0054): a plain state machine over the event log.
 
 `start` records the request; `run` is both the first run and every resume. Each pass folds the
 log, takes one step and appends what happened, so a crash at any point repeats at most the step
-it died in. The stakeholder is a callback: this module has no terminal of its own."""
+it died in. The stakeholder is a callback: this module has no terminal of its own.
+
+Scouting runs after the interview. Models propose and code decides: the tools run here, the
+budget is checked here, and every locator and search ID a model names must have been returned or
+made by an earlier tool call."""
 
 import hashlib
 from collections.abc import Callable
 from typing import NamedTuple
 
-from specwalk.agents import fingerprint
+from specwalk.agents import fingerprint, interviewer, scout
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason, validated
 from specwalk.agents.gateway import (
     BUDGET_EXHAUSTED,
@@ -18,23 +22,30 @@ from specwalk.agents.gateway import (
     Rejected,
     record,
 )
-from specwalk.agents.interviewer import Proposal, View, messages
 from specwalk.agents.log import Actor, Log, new_engagement_id, open_log
+from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import (
     CLOSED,
     MALFORMED_LIMIT,
     REQUEST_MAX,
     AnswerRecorded,
     Budget,
+    Coverage,
+    DataReport,
     EngagementStarted,
     EngagementStopped,
+    Finding,
+    FindingsReported,
     PhaseDone,
     ProposalRejected,
     QuestionAsked,
+    ReportFinding,
     State,
+    ToolCalled,
     fold,
     step_id,
 )
+from specwalk.rag.config import Corpus
 
 type Ask = Callable[[int, int, str], str]  # (question number, of how many, the question) -> answer
 RESPONDENT = "terminal"
@@ -44,21 +55,24 @@ class Result(NamedTuple):
     phase: str  # done or stopped
     reason: str | None
     questions: int
+    tool_calls: int = 0
+    findings: int = 0
 
 
-def start(gateway: Gateway, request: str, budget: Budget | None = None) -> str:
+def start(gateway: Gateway, request: str, budget: Budget | None = None, *, corpus: Corpus) -> str:
     """A new engagement holding `request`; returns its handle. Nothing is created if the
-    request is blank or over the cap."""
+    request is blank or over the cap, or the corpus can't be indexed."""
     if not request.strip():
         raise AgentRefused(Reason.REQUEST_EMPTY)
     if len(request) > REQUEST_MAX:
         raise AgentRefused(Reason.REQUEST_TOO_LARGE)
+    tools = ScoutTools.build(corpus)
     started = EngagementStarted(  # built first: a failed start leaves its folder behind
         request=request,
         request_sha256=hashlib.sha256(request.encode("utf-8", "surrogatepass")).hexdigest(),
         budget=budget or Budget(),
         malformed_limit=MALFORMED_LIMIT,
-        fingerprint=fingerprint.current(gateway.bindings()),
+        fingerprint=fingerprint.current(gateway.bindings(), tools),
     )
     engagement_id = new_engagement_id()
     log = open_log(engagement_id, "rwc")
@@ -69,18 +83,22 @@ def start(gateway: Gateway, request: str, budget: Budget | None = None) -> str:
     return engagement_id
 
 
-def run(gateway: Gateway, engagement_id: str, ask: Ask) -> Result:
+def run(gateway: Gateway, engagement_id: str, ask: Ask, *, corpus: Corpus) -> Result:
     """Run or resume an engagement until it is done or stopped. A closed one is refused."""
     log = open_log(engagement_id, "rw")
     try:
         state = fold(log.events())
         if state.phase in CLOSED:
             raise AgentRefused(Reason.ENGAGEMENT_CLOSED)
-        fingerprint.check(state.started.fingerprint, fingerprint.current(gateway.bindings()))
+        tools = ScoutTools.build(corpus)  # once: the tools are pure, and keep their results
+        fingerprint.check(state.started.fingerprint, fingerprint.current(gateway.bindings(), tools))
         while state.phase not in CLOSED:
-            STEPS[state.phase](gateway, log, state, ask)
+            STEPS[state.phase](gateway, log, state, ask, tools)
             state = fold(log.events())
-        return Result(state.phase, state.reason, state.questions_asked)
+        found = 0 if state.findings is None else len(state.findings.findings)
+        return Result(
+            state.phase, state.reason, state.questions_asked, len(state.tool_calls), found
+        )
     finally:
         log.close()
 
@@ -90,7 +108,13 @@ def _stop(log: Log, reason: str, counter: str | None = None) -> None:
     record(log, "engagement:stopped", Actor.ENGINE, "engagement_stopped", stopped)
 
 
-def _interview(gateway: Gateway, log: Log, state: State, ask: Ask) -> None:
+def _reject(log: Log, actor: Actor, step: str, code: str, detail: str | None, sha: str) -> None:
+    payload = {"code": code, "detail": detail, "output_sha256": sha}
+    rejected = ProposalRejected.model_validate(payload)
+    record(log, f"{step}:rejected", actor, "proposal_rejected", rejected)
+
+
+def _interview(gateway: Gateway, log: Log, state: State, ask: Ask, tools: ScoutTools) -> None:
     budget = state.started.budget
     if state.pending is not None:  # shown again from the log after a crash: no model call
         text = ask(state.questions_asked, budget.stakeholder_questions, state.pending.question)
@@ -105,29 +129,35 @@ def _interview(gateway: Gateway, log: Log, state: State, ask: Ask) -> None:
         done = PhaseDone(phase="interviewing", reason="questions_exhausted")
         record(log, "interviewing:done", Actor.ENGINE, "phase_done", done)
         return
-    step = step_id(state.outcomes)
-    view = View(
+    step = step_id("interviewer", "interviewing", state.outcomes)
+    view = interviewer.View(
         request=state.started.request,
         transcript=state.transcript,
         left=budget.stakeholder_questions - state.questions_asked,
         rejections=state.rejections,
     )
     outcome = gateway.propose(
-        log, Actor.INTERVIEWER, step, messages(view), Proposal, state, budget.interview_calls
+        log,
+        Actor.INTERVIEWER,
+        step,
+        interviewer.messages(view),
+        interviewer.Proposal,
+        state,
+        budget.interview_calls,
     )
     if outcome == BUDGET_EXHAUSTED:
         _stop(log, "budget_exhausted", "interview_calls")
     elif outcome == NO_OUTPUT:
         _stop(log, "no_output")
     elif isinstance(outcome, Rejected):
-        rejected = ProposalRejected.model_validate(
-            {
-                "code": "proposal_malformed",
-                "detail": outcome.detail,
-                "output_sha256": outcome.output_sha256,
-            }  # fmt: skip
+        _reject(
+            log,
+            Actor.INTERVIEWER,
+            step,
+            "proposal_malformed",
+            outcome.detail,
+            outcome.output_sha256,
         )
-        record(log, f"{step}:rejected", Actor.INTERVIEWER, "proposal_rejected", rejected)
     elif isinstance(outcome, Proposed):
         proposal = outcome.proposal
         if proposal.action == "ask":
@@ -142,4 +172,130 @@ def _interview(gateway: Gateway, log: Log, state: State, ask: Ask) -> None:
             record(log, f"{step}:proposal", Actor.INTERVIEWER, "phase_done", done)
 
 
-STEPS = {"interviewing": _interview, "awaiting_answer": _interview}  # T2 to T4 add theirs
+def _replay(call: ToolCalled, tools: ScoutTools) -> scout.ToolView:
+    """A logged tool call run again through the tools, as the prompt shows it. A locator the
+    index lacks, or a search whose hits differ from the logged ones, is `event_malformed`: the
+    log would feed the model text the provenance check never approved."""
+    if call.tool == "list_documents":
+        listing = "\n".join(f"{doc} ({n} blocks)" for doc, n in tools.documents())
+        return scout.ToolView(call.tool_id, call.tool, None, (("documents", listing),))
+    if call.tool == "search":
+        hits = tools.search(call.argument or "")
+        if [locator for locator, _ in hits] != call.returned:
+            raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+        return scout.ToolView(call.tool_id, call.tool, call.argument, tuple(hits))
+    raw = call.argument or ""
+    block = tools.block(raw)  # aborts if the index lacks it
+    return scout.ToolView(call.tool_id, call.tool, tools.rendered(raw), (block,))
+
+
+def _scout(gateway: Gateway, log: Log, state: State, ask: Ask, tools: ScoutTools) -> None:
+    budget = state.started.budget
+    if state.findings is not None:  # the report is in: a normal end
+        done = PhaseDone(phase="scouting", reason="scout_reported")
+        record(log, "scouting:done", Actor.ENGINE, "phase_done", done)
+        return
+    if state.rejections >= state.started.malformed_limit:
+        return _stop(log, "malformed_limit")
+    step = step_id("scout", "scouting", state.outcomes)
+    view = scout.View(
+        request=state.started.request,
+        transcript=state.transcript,
+        results=tuple(_replay(call, tools) for call in state.tool_calls),
+        tools_left=budget.tool_calls - len(state.tool_calls),
+        rejection=state.last_rejection,
+    )
+    outcome = gateway.propose(
+        log, Actor.SCOUT, step, scout.messages(view), scout.Proposal, state, budget.scout_calls
+    )
+    if outcome == BUDGET_EXHAUSTED:
+        _stop(log, "budget_exhausted", "scout_calls")
+    elif outcome == NO_OUTPUT:
+        _stop(log, "no_output")
+    elif isinstance(outcome, Rejected):
+        _reject(log, Actor.SCOUT, step, "proposal_malformed", outcome.detail, outcome.output_sha256)
+    elif isinstance(outcome, Proposed):
+        proposal, sha = outcome.proposal, outcome.output_sha256
+        refusal = _refusal(proposal, state, tools)  # schema, then the tool budget, then provenance
+        if refusal is not None:
+            _reject(log, Actor.SCOUT, step, refusal, None, sha)
+        elif proposal.action == "report":
+            found = FindingsReported(findings=_findings(proposal, tools), output_sha256=sha)
+            record(log, f"{step}:proposal", Actor.SCOUT, "findings_reported", found)
+        else:
+            call = _tool_call(proposal, state, tools, sha)
+            record(log, f"{step}:proposal", Actor.SCOUT, "tool_called", call)
+
+
+def _refusal(proposal: scout.Proposal, state: State, tools: ScoutTools) -> str | None:
+    """The code a valid proposal is refused with, if any. A report is never refused for the
+    tool budget."""
+    seen = state.seen
+    if proposal.action == "report":
+        searches = {c.tool_id for c in state.tool_calls if c.tool == "search"}
+        for claim in proposal.findings or []:
+            cited = {tools.raw(rendered) for rendered in claim.locators}
+            if None in cited or not cited <= seen or not set(claim.searches) <= searches:
+                return "provenance_unseen"
+        return None
+    if len(state.tool_calls) >= state.started.budget.tool_calls:
+        return "tool_budget_exhausted"
+    if proposal.action == "read_block" and tools.raw(proposal.locator or "") not in seen:
+        return "provenance_unseen"  # also when the locator maps to nothing: `None` is never seen
+    return None
+
+
+def _findings(proposal: scout.Proposal, tools: ScoutTools) -> list[Finding]:
+    """The report's findings with raw locators, which `_refusal` has shown are all seen."""
+    return [
+        Finding(
+            kind=claim.kind,
+            claim=claim.claim,
+            locators=[tools.raw(rendered) or "" for rendered in claim.locators],
+            searches=list(claim.searches),
+        )
+        for claim in proposal.findings or []
+    ]
+
+
+def _tool_call(proposal: scout.Proposal, state: State, tools: ScoutTools, sha: str) -> ToolCalled:
+    argument: str | None = None
+    returned: list[str] = []
+    if proposal.action == "search":
+        argument = proposal.query
+        returned = [locator for locator, _ in tools.search(proposal.query or "")]
+    elif proposal.action == "read_block":
+        argument = tools.raw(proposal.locator or "")  # the RAW form is what the log keeps
+        returned = [argument or ""]
+    return ToolCalled(
+        tool_id=f"t{len(state.tool_calls) + 1}",
+        tool=proposal.action,  # type: ignore[arg-type]  # `report` took the other branch
+        argument=argument,
+        returned=returned,
+        output_sha256=sha,
+    )
+
+
+def data_report(state: State, tools: ScoutTools) -> DataReport:
+    """The scout's coverage and findings, a pure function of the fold and the index. Code counts
+    the coverage; the model proposed only the claims and their citations. A document is found
+    through the index, never by splitting a locator."""
+    documents, blocks = tools.totals()
+    reported = [] if state.findings is None else state.findings.findings
+    searches = [c for c in state.tool_calls if c.tool == "search"]
+    coverage = Coverage(
+        documents=documents,
+        blocks=blocks,
+        documents_seen=len({tools.doc(locator) for locator in state.seen}),
+        blocks_seen=len(state.seen),
+        blocks_cited=len({locator for f in reported for locator in f.locators}),
+        tool_calls=len(state.tool_calls),
+        searches=len(searches),
+        empty_searches=sum(1 for c in searches if not c.returned),
+        reads=sum(1 for c in state.tool_calls if c.tool == "read_block"),
+    )
+    findings = [ReportFinding(id=f"f{n}", finding=f) for n, f in enumerate(reported, 1)]
+    return DataReport(coverage=coverage, findings=findings)
+
+
+STEPS = {"interviewing": _interview, "awaiting_answer": _interview, "scouting": _scout}

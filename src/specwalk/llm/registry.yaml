@@ -21,3 +21,8 @@ roles:
     model: openai/gpt-oss-120b
     parameters:
       reasoning_effort: low
+  scout:  # O3 and O4 (a) of ADR 0050, as the interviewer
+    provider: groq
+    model: openai/gpt-oss-120b
+    parameters:
+      reasoning_effort: low

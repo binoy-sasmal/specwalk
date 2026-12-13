@@ -10,7 +10,9 @@ from conftest import assert_no_sentinel
 from support_agents import (
     ASK,
     BAD,
+    CORPUS,
     DONE,
+    REPORT,
     REQUEST,
     Stakeholder,
     connections,  # noqa: F401  (a fixture)
@@ -22,6 +24,7 @@ from specwalk.agents import engine, fingerprint, interviewer, state
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason
 from specwalk.agents.gateway import Gateway
 from specwalk.agents.log import open_log
+from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import Budget, fold
 from specwalk.llm import registry
 from specwalk.llm.base import LlmAborted, LlmRefused, ProviderUnavailable
@@ -30,6 +33,15 @@ from specwalk.rag import run
 
 pytestmark = pytest.mark.usefixtures("connections")
 SECRET = "SENTINEL-secret-3d9a"
+
+
+def go(gateway, engagement_id, ask):
+    """`engine.run` over the Lanternfile fixture corpus."""
+    return engine.run(gateway, engagement_id, ask, corpus=CORPUS)
+
+
+def start(gateway, request, budget=None):
+    return engine.start(gateway, request, budget, corpus=CORPUS)
 
 
 def events_of(engagement_id: str) -> list:
@@ -47,7 +59,7 @@ def kinds(engagement_id: str) -> list[str]:
 def begin(monkeypatch, *script, budget: Budget | None = None, request: str = REQUEST):
     adapter = scripted(*script)
     gateway = make_gateway(monkeypatch, adapter)
-    engagement_id = engine.start(gateway, request, budget or Budget())
+    engagement_id = start(gateway, request, budget or Budget())
     return engagement_id, gateway, adapter
 
 
@@ -65,9 +77,9 @@ def raised(call, *args) -> BaseException:
 
 
 def test_interview_runs_to_done(monkeypatch):
-    eid, gateway, adapter = begin(monkeypatch, ASK, ASK, DONE)
+    eid, gateway, adapter = begin(monkeypatch, ASK, ASK, DONE, REPORT)
     asker = Stakeholder("one", "unknown")
-    result = engine.run(gateway, eid, asker)
+    result = go(gateway, eid, asker)
     assert kinds(eid) == [
         "engagement_started",
         "model_call_charged",
@@ -77,10 +89,13 @@ def test_interview_runs_to_done(monkeypatch):
         "question_asked",
         "answer_recorded",
         "model_call_charged",
-        "phase_done",
+        "phase_done",  # the interviewer's: the interview is over
+        "model_call_charged",
+        "findings_reported",
+        "phase_done",  # the engine's: the scout has reported
     ]
-    assert result == engine.Result("done", "interviewer_done", 2)
-    assert len(adapter.calls) == 3 and [s[:2] for s in asker.shown] == [(1, 8), (2, 8)]
+    assert result == engine.Result("done", "scout_reported", 2, 0, 0)
+    assert len(adapter.calls) == 4 and [s[:2] for s in asker.shown] == [(1, 8), (2, 8)]
     answers = [e for e in events_of(eid) if e.kind == "answer_recorded"]
     assert [a.payload["text"] for a in answers] == ["one", "unknown"]  # no special status
     assert {a.respondent_id for a in answers} == {"terminal"}
@@ -88,30 +103,33 @@ def test_interview_runs_to_done(monkeypatch):
 
 @pytest.mark.parametrize(("limit", "questions"), [(2, 2), (3, 3)])
 def test_question_budget_ends_the_phase_normally(monkeypatch, limit, questions):
-    eid, gateway, adapter = begin(
-        monkeypatch, ASK, ASK, ASK, DONE, budget=Budget(stakeholder_questions=limit)
-    )
-    result = engine.run(gateway, eid, Stakeholder("a", "b", "c"))
-    assert result == engine.Result("done", "questions_exhausted", questions)
-    assert len(adapter.calls) == questions  # no call once the questions are used
+    script = [*[ASK] * questions, REPORT]  # the scout's call follows the last question
+    eid, gateway, adapter = begin(monkeypatch, *script, budget=Budget(stakeholder_questions=limit))
+    result = go(gateway, eid, Stakeholder("a", "b", "c"))
+    assert result == engine.Result("done", "scout_reported", questions)
+    assert len(adapter.calls) == questions + 1  # no interview call once the questions are used
+    phases = [e.payload["reason"] for e in events_of(eid) if e.kind == "phase_done"]
+    assert phases == ["questions_exhausted", "scout_reported"]
     assert last(eid).kind == "phase_done" and "engagement_stopped" not in kinds(eid)
 
 
 def test_call_budget_stops_before_the_call(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, ASK, ASK, ASK, budget=Budget(interview_calls=2))
-    result = engine.run(gateway, eid, Stakeholder("a", "b"))
+    result = go(gateway, eid, Stakeholder("a", "b"))
     assert result == engine.Result("stopped", "budget_exhausted", 2)
     assert len(adapter.calls) == 2
     assert last(eid).payload == {"reason": "budget_exhausted", "counter": "interview_calls"}
     # the control: one call more and the third call is made
-    eid, gateway, adapter = begin(monkeypatch, ASK, ASK, DONE, budget=Budget(interview_calls=3))
-    assert engine.run(gateway, eid, Stakeholder("a", "b")).reason == "interviewer_done"
-    assert len(adapter.calls) == 3
+    eid, gateway, adapter = begin(
+        monkeypatch, ASK, ASK, DONE, REPORT, budget=Budget(interview_calls=3)
+    )
+    assert go(gateway, eid, Stakeholder("a", "b")).phase == "done"
+    assert len(adapter.calls) == 4  # three interview calls, then the scout's own budget
 
 
 def test_three_malformed_in_a_row_stop_and_each_is_charged(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, BAD, BAD, BAD)
-    result = engine.run(gateway, eid, Stakeholder())
+    result = go(gateway, eid, Stakeholder())
     assert result == engine.Result("stopped", "malformed_limit", 0)
     events = events_of(eid)
     charges = [e.event_id for e in events if e.kind == "model_call_charged"]
@@ -126,14 +144,14 @@ def test_three_malformed_in_a_row_stop_and_each_is_charged(monkeypatch):
 
 
 def test_a_good_proposal_resets_the_malformed_count(monkeypatch):
-    eid, gateway, _ = begin(monkeypatch, BAD, BAD, ASK, BAD, BAD, DONE)  # the control
-    result = engine.run(gateway, eid, Stakeholder("a"))
-    assert result == engine.Result("done", "interviewer_done", 1)
+    eid, gateway, _ = begin(monkeypatch, BAD, BAD, ASK, BAD, BAD, DONE, REPORT)  # the control
+    result = go(gateway, eid, Stakeholder("a"))
+    assert result == engine.Result("done", "scout_reported", 1)
 
 
 def test_the_note_after_a_rejection_reaches_the_next_call(monkeypatch):
-    eid, gateway, adapter = begin(monkeypatch, BAD, DONE)
-    engine.run(gateway, eid, Stakeholder())
+    eid, gateway, adapter = begin(monkeypatch, BAD, DONE, REPORT)
+    go(gateway, eid, Stakeholder())
     assert interviewer.INVALID_NOTE not in adapter.calls[0][1]["content"]
     assert interviewer.INVALID_NOTE in adapter.calls[1][1]["content"]
 
@@ -141,37 +159,39 @@ def test_the_note_after_a_rejection_reaches_the_next_call(monkeypatch):
 def test_no_output_after_four_service_errors(monkeypatch):
     down = ProviderUnavailable()
     eid, gateway, adapter = begin(monkeypatch, down, down, down, down)
-    result = engine.run(gateway, eid, Stakeholder())
+    result = go(gateway, eid, Stakeholder())
     assert result == engine.Result("stopped", "no_output", 0)
     assert len(adapter.calls) == 4 and kinds(eid).count("model_call_charged") == 1
     assert last(eid).payload["reason"] == "no_output"
-    eid, gateway, adapter = begin(monkeypatch, down, down, down, DONE)  # the control: 3 then ok
-    assert engine.run(gateway, eid, Stakeholder()).reason == "interviewer_done"
+    eid, gateway, adapter = begin(monkeypatch, down, down, down, DONE, REPORT)  # the control
+    assert go(gateway, eid, Stakeholder()).phase == "done"  # 3 failures, then ok
 
 
 # --- crashes and resume ---
 
 
 def test_ctrl_c_at_the_prompt_resumes_without_a_model_call(monkeypatch):
-    eid, gateway, adapter = begin(monkeypatch, ASK, DONE)
-    interrupted = raised(engine.run, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    eid, gateway, adapter = begin(monkeypatch, ASK, DONE, REPORT)
+    interrupted = raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
     assert isinstance(interrupted, KeyboardInterrupt)
     assert len(adapter.calls) == 1
     again = Stakeholder("a")
-    assert engine.run(gateway, eid, again).phase == "done"
+    assert go(gateway, eid, again).phase == "done"
     assert [s[2] for s in again.shown] == ["Which teams will use it first?"]  # shown again
-    assert kinds(eid).count("question_asked") == 1 and len(adapter.calls) == 2
+    assert kinds(eid).count("question_asked") == 1 and len(adapter.calls) == 3
 
 
 def test_ctrl_c_inside_the_model_call_repeats_it_uncharged(monkeypatch):
     # one call allowed: the repeated call is a replay, so the exhausted budget doesn't stop it
     eid, gateway, adapter = begin(
-        monkeypatch, KeyboardInterrupt(), DONE, budget=Budget(interview_calls=1)
+        monkeypatch, KeyboardInterrupt(), DONE, REPORT, budget=Budget(interview_calls=1)
     )
-    assert isinstance(raised(engine.run, gateway, eid, Stakeholder()), KeyboardInterrupt)
+    assert isinstance(raised(go, gateway, eid, Stakeholder()), KeyboardInterrupt)
     assert kinds(eid) == ["engagement_started", "model_call_charged"]
-    assert engine.run(gateway, eid, Stakeholder()).reason == "interviewer_done"
-    assert kinds(eid).count("model_call_charged") == 1 and len(adapter.calls) == 2
+    assert go(gateway, eid, Stakeholder()).phase == "done"
+    charged = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
+    assert charged == ["interviewer:interviewing:0:call:0", "scout:scouting:0:call:0"]
+    assert len(adapter.calls) == 3  # the interrupted call, its repeat and the scout's
 
 
 @pytest.mark.parametrize(
@@ -179,14 +199,18 @@ def test_ctrl_c_inside_the_model_call_repeats_it_uncharged(monkeypatch):
     [LlmAborted(LlmReason.PROVIDER_REQUEST_REJECTED), LlmRefused(LlmReason.PROVIDER_URL_REFUSED)],
 )
 def test_an_llm_abort_is_recorded_and_the_resume_is_charged(monkeypatch, failure):
-    eid, gateway, adapter = begin(monkeypatch, failure, DONE)
-    assert raised(engine.run, gateway, eid, Stakeholder()) is failure
+    eid, gateway, adapter = begin(monkeypatch, failure, DONE, REPORT)
+    assert raised(go, gateway, eid, Stakeholder()) is failure
     aborted = last(eid)
     assert aborted.kind == "model_call_aborted"
     assert aborted.payload["code"] == failure.reason.value and aborted.payload["k"] == 0
-    assert engine.run(gateway, eid, Stakeholder()).phase == "done"
+    assert go(gateway, eid, Stakeholder()).phase == "done"
     charges = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
-    assert charges == ["interviewer:interviewing:0:call:0", "interviewer:interviewing:0:call:1"]
+    assert charges == [
+        "interviewer:interviewing:0:call:0",
+        "interviewer:interviewing:0:call:1",
+        "scout:scouting:0:call:0",
+    ]
 
 
 def test_a_resume_loop_after_aborts_ends_in_budget_exhausted(monkeypatch):
@@ -195,45 +219,44 @@ def test_a_resume_loop_after_aborts_ends_in_budget_exhausted(monkeypatch):
         monkeypatch, failure, failure, DONE, budget=Budget(interview_calls=2)
     )
     for _ in range(2):
-        assert isinstance(raised(engine.run, gateway, eid, Stakeholder()), LlmAborted)
-    assert engine.run(gateway, eid, Stakeholder()) == engine.Result(
-        "stopped", "budget_exhausted", 0
-    )
+        assert isinstance(raised(go, gateway, eid, Stakeholder()), LlmAborted)
+    assert go(gateway, eid, Stakeholder()) == engine.Result("stopped", "budget_exhausted", 0)
     assert len(adapter.calls) == 2
 
 
 def test_an_unexpected_adapter_error_is_recorded_and_shows_nothing(monkeypatch):
-    eid, gateway, _ = begin(monkeypatch, RuntimeError(SECRET), DONE)
-    error = raised(engine.run, gateway, eid, Stakeholder())
+    eid, gateway, _ = begin(monkeypatch, RuntimeError(SECRET), DONE, REPORT)
+    error = raised(go, gateway, eid, Stakeholder())
     assert isinstance(error, AgentAborted) and error.reason is Reason.MODEL_CALL_UNEXPECTED
     assert error.__context__ is None and error.__cause__ is None
     assert_no_sentinel(SECRET, exc=error)
     assert last(eid).payload["code"] == "unexpected"
     assert SECRET not in json.dumps([e.payload for e in events_of(eid)])
-    assert engine.run(gateway, eid, Stakeholder()).phase == "done"  # still resumable
+    assert go(gateway, eid, Stakeholder()).phase == "done"  # still resumable
 
 
 def test_a_closed_engagement_is_refused_on_resume(monkeypatch):
-    eid, gateway, _ = begin(monkeypatch, ASK, DONE)
-    raised(engine.run, gateway, eid, Stakeholder(KeyboardInterrupt()))
-    assert engine.run(gateway, eid, Stakeholder("a")).phase == "done"  # open until now: the control
-    error = raised(engine.run, gateway, eid, Stakeholder())  # done
+    eid, gateway, _ = begin(monkeypatch, ASK, DONE, REPORT)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    assert go(gateway, eid, Stakeholder("a")).phase == "done"  # open until now: the control
+    error = raised(go, gateway, eid, Stakeholder())  # done
     assert isinstance(error, AgentRefused) and error.reason is Reason.ENGAGEMENT_CLOSED
     stopped, gateway, _ = begin(monkeypatch, BAD, BAD, BAD)
-    engine.run(gateway, stopped, Stakeholder())
-    error = raised(engine.run, gateway, stopped, Stakeholder())  # stopped
+    go(gateway, stopped, Stakeholder())
+    error = raised(go, gateway, stopped, Stakeholder())  # stopped
     assert isinstance(error, AgentRefused) and error.reason is Reason.ENGAGEMENT_CLOSED
 
 
 def test_a_changed_binding_aborts_the_resume_on_roles(monkeypatch):
-    eid, gateway, adapter = begin(monkeypatch, ASK, DONE)
-    raised(engine.run, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    eid, gateway, adapter = begin(monkeypatch, ASK, DONE, REPORT)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    changed = {"provider": "fake", "model": "another-model"}
     other = registry.parse_registry(
-        {**_data(), "roles": {"interviewer": {"provider": "fake", "model": "another-model"}}}
+        {**_data(), "roles": {"interviewer": changed, "scout": changed}}
     )
-    error = raised(engine.run, Gateway(other), eid, Stakeholder("a"))
+    error = raised(go, Gateway(other), eid, Stakeholder("a"))
     assert isinstance(error, AgentAborted) and str(error) == "engagement_fingerprint_mismatch:roles"
-    assert engine.run(gateway, eid, Stakeholder("a")).phase == "done"  # unchanged: the control
+    assert go(gateway, eid, Stakeholder("a")).phase == "done"  # unchanged: the control
 
 
 def _data() -> dict:
@@ -244,35 +267,42 @@ def _data() -> dict:
 
 
 def test_a_changed_template_aborts_the_resume_on_templates(monkeypatch):
-    eid, gateway, _ = begin(monkeypatch, ASK, DONE)
-    raised(engine.run, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    eid, gateway, _ = begin(monkeypatch, ASK, DONE, REPORT)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
     monkeypatch.setattr(interviewer, "TEMPLATE", (interviewer.TEMPLATE[0] + " ", "{request}"))
-    error = raised(engine.run, gateway, eid, Stakeholder("a"))
+    error = raised(go, gateway, eid, Stakeholder("a"))
     assert str(error) == "engagement_fingerprint_mismatch:templates"
 
 
 def test_the_note_the_model_sees_is_part_of_the_templates_fingerprint(monkeypatch):
-    eid, gateway, _ = begin(monkeypatch, ASK, DONE)
-    raised(engine.run, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    eid, gateway, _ = begin(monkeypatch, ASK, DONE, REPORT)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
     monkeypatch.setattr(interviewer, "INVALID_NOTE", interviewer.INVALID_NOTE + " Be brief.")
-    error = raised(engine.run, gateway, eid, Stakeholder("a"))
+    error = raised(go, gateway, eid, Stakeholder("a"))
     assert str(error) == "engagement_fingerprint_mismatch:templates"
 
 
 def test_a_log_without_a_recorded_field_counts_as_changed():
-    current = fingerprint.current({"interviewer": {"model": "m"}})
+    current = fingerprint.current({"interviewer": {"model": "m"}}, ScoutTools.build(CORPUS))
     assert fingerprint.check(current, current) is None
     for recorded in ({}, {"roles": current["roles"]}, {"templates": current["templates"]}):
         assert str(raised(fingerprint.check, recorded, current)).startswith(
             "engagement_fingerprint_mismatch:"
         )
+    t1_era = {"roles": current["roles"], "templates": current["templates"]}
+    assert str(raised(fingerprint.check, t1_era, current)) == (
+        "engagement_fingerprint_mismatch:corpus"
+    )  # the first field a T1-era log lacks
 
 
-def test_the_shipped_registry_binds_the_interviewer(monkeypatch):
+@pytest.mark.parametrize("role", ["interviewer", "scout"])
+def test_the_shipped_registry_binds_the_role(monkeypatch, role):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)  # resolving needs no key
-    binding = Gateway.from_registry().bindings()["interviewer"]
+    binding = Gateway.from_registry().bindings()[role]
     assert binding["model"] == "openai/gpt-oss-120b" and binding["provider"] == "groq"
-    assert binding["parameters"]["reasoning_effort"] == "low"
+    parameters = binding["parameters"]
+    assert parameters["reasoning_effort"] == "low"
+    assert parameters.get("temperature") is None and parameters.get("max_tokens") is None
 
 
 # --- the request and answer caps ---
@@ -281,16 +311,16 @@ def test_the_shipped_registry_binds_the_interviewer(monkeypatch):
 @pytest.mark.parametrize("request_text", ["", "   \n\t"])
 def test_a_blank_request_is_refused_and_nothing_is_created(monkeypatch, request_text):
     gateway = make_gateway(monkeypatch, scripted())
-    error = raised(engine.start, gateway, request_text)
+    error = raised(start, gateway, request_text)
     assert isinstance(error, AgentRefused) and error.reason is Reason.REQUEST_EMPTY
     assert not run.RUNS_DIR.exists()
 
 
 def test_request_size_boundary(monkeypatch):
     gateway = make_gateway(monkeypatch, scripted())
-    assert engine.start(gateway, "x" * 16_000)  # the control: exactly the cap
+    assert start(gateway, "x" * 16_000)  # the control: exactly the cap
     created = sorted(p.name for p in run.RUNS_DIR.iterdir())
-    error = raised(engine.start, gateway, "x" * 16_001)
+    error = raised(start, gateway, "x" * 16_001)
     assert isinstance(error, AgentRefused) and error.reason is Reason.REQUEST_TOO_LARGE
     assert sorted(p.name for p in run.RUNS_DIR.iterdir()) == created  # nothing new on refusal
 
@@ -298,11 +328,11 @@ def test_request_size_boundary(monkeypatch):
 @pytest.mark.parametrize("answer", ["", "  \n", "x" * 2001, 7])
 def test_the_engine_rechecks_the_answer(monkeypatch, answer):
     eid, gateway, _ = begin(monkeypatch, ASK, DONE)
-    error = raised(engine.run, gateway, eid, Stakeholder(answer))
+    error = raised(go, gateway, eid, Stakeholder(answer))
     assert isinstance(error, AgentAborted) and str(error) == "answer_malformed:invalid_value"
     assert kinds(eid)[-1] == "question_asked"  # nothing was recorded; still resumable
-    eid, gateway, _ = begin(monkeypatch, ASK, DONE)  # the control: the cap itself passes
-    assert engine.run(gateway, eid, Stakeholder("x" * 2000)).phase == "done"
+    eid, gateway, _ = begin(monkeypatch, ASK, DONE, REPORT)  # the control: the cap itself passes
+    assert go(gateway, eid, Stakeholder("x" * 2000)).phase == "done"
 
 
 # --- the fold ---
@@ -347,7 +377,7 @@ def done(actor="interviewer", reason="interviewer_done", event_id=None):
     return ev(actor, "phase_done", payload, event_id or f"{STEP}:proposal")
 
 
-def stop(reason="budget_exhausted", counter="interview_calls"):
+def stop(reason="budget_exhausted", counter: str | None = "interview_calls"):
     payload = {"reason": reason, "counter": counter}
     return ev("engine", "engagement_stopped", payload, "engagement:stopped")
 
@@ -365,7 +395,8 @@ def test_a_valid_log_folds_and_continues():  # the control for every plant below
     assert folded.phase == "interviewing" and folded.transcript == (("Q?", "a"),)
     assert folded.pending is None and folded.questions_asked == 1 and folded.outcomes == 1
     finished = [*valid(), charge(1), done(event_id="interviewer:interviewing:1:proposal")]
-    assert fold(finished).phase == "done"
+    assert fold(finished).phase == "scouting"  # the interview ends in the scout's phase
+    assert fold(finished).outcomes == 0 and fold(finished).charges == 0  # its own counts
     assert fold([*valid(), charge(1)]).open_call and fold([*valid(), charge(1)]).charges == 2
     assert fold([begun(), charge(), asked()]).phase == "awaiting_answer"
     assert fold([*valid(), stop()]).phase == "stopped"
@@ -429,6 +460,8 @@ def test_the_event_kinds_are_exactly_the_payload_models():
         "question_asked",
         "proposal_rejected",
         "answer_recorded",
+        "tool_called",
+        "findings_reported",
         "phase_done",
         "engagement_stopped",
     }
@@ -440,18 +473,18 @@ def test_the_event_kinds_are_exactly_the_payload_models():
 def test_sentinels_never_reach_errors_or_the_log_by_the_wrong_route(monkeypatch):
     request, typed, output = f"req {SECRET}-r", f"{SECRET}-a" + "x" * 2000, f"junk {SECRET}-m"
     eid, gateway, _ = begin(monkeypatch, ASK, output, output, output, request=request)
-    result = engine.run(gateway, eid, Stakeholder("fine"))  # a malformed output, three times
+    result = go(gateway, eid, Stakeholder("fine"))  # a malformed output, three times
     assert result.reason == "malformed_limit"
     text = json.dumps([e.payload for e in events_of(eid)])
     assert f"{SECRET}-r" in text  # the control: the request is in the log
     assert f"{SECRET}-m" not in text  # the model output is not: its hash only
     eid, gateway, _ = begin(monkeypatch, ASK, request=request)
-    error = raised(engine.run, gateway, eid, Stakeholder(typed))  # an over-long answer
+    error = raised(go, gateway, eid, Stakeholder(typed))  # an over-long answer
     assert str(error) == "answer_malformed:invalid_value"
     assert_no_sentinel(SECRET, exc=error)
     assert f"{SECRET}-a" not in json.dumps([e.payload for e in events_of(eid)])
     eid, gateway, _ = begin(monkeypatch, ASK, RuntimeError(f"{SECRET}-e"), request=request)
-    error = raised(engine.run, gateway, eid, Stakeholder("typed " + f"{SECRET}-t"))
+    error = raised(go, gateway, eid, Stakeholder("typed " + f"{SECRET}-t"))
     assert isinstance(error, AgentAborted) and str(error) == "model_call_unexpected"
     assert_no_sentinel(SECRET, exc=error)
     assert f"{SECRET}-t" in json.dumps([e.payload for e in events_of(eid)])  # the control
