@@ -2,6 +2,7 @@
 exit paths. The shipped registry is used, with its provider adapter replaced by a scripted fake,
 and no key is set: no model is ever called. Synthetic text only."""
 
+import json
 import os
 import re
 import sys
@@ -12,18 +13,22 @@ from support_agents import (
     ASK,
     CORPUS,
     DONE,
+    EXPERIMENT,
+    QUESTIONS,
     REPORT,
     REQUEST,
     completion,
     connections,  # noqa: F401  (a fixture)
     hostile_corpus,
+    no_real_embedder,  # noqa: F401  (a fixture)
+    question,
     read_block,
     report,
     scripted,
     search,
 )
 
-from specwalk import cli, paths
+from specwalk import attempts, cli, embedding, paths
 from specwalk.agents import engine
 from specwalk.agents.errors import AgentAborted, AgentRefused
 from specwalk.agents.errors import Reason as AgentReason
@@ -33,6 +38,7 @@ from specwalk.llm.base import LlmAborted, LlmRefused
 from specwalk.llm.base import Reason as LlmReason
 from specwalk.rag import config, run, sources
 from specwalk.rag.config import RagAborted, RagRefused
+from specwalk.rag.retrieve import FakeEmbedder
 from specwalk.rag.sources import Reason as SourceReason
 from specwalk.rag.sources import SourceAborted, SourceRefused
 
@@ -74,13 +80,26 @@ class Terminal:
         monkeypatch.setattr(sources, "DEMO_DIR", self.demo)
         monkeypatch.setattr(sources, "DATA_DIR", tmp_path / "data")
         self.monkeypatch = monkeypatch
+        self.embedder = FakeEmbedder()
+        self.records: list[bytes] = []  # what the fake loader was given
+        monkeypatch.setattr(cli, "load_embedder", self.load)  # the real one reads model files
         self.use_corpus(CORPUS)  # the real corpus is fetched, never read by a test
         monkeypatch.setattr(cli, "sys", self.fake_sys)
         monkeypatch.setattr("builtins.input", self.read)
         monkeypatch.setitem(registry.ADAPTERS, "openai_compat", lambda provider: self.adapter)
 
-    def use_corpus(self, corpus):
+    def load(self, record: bytes):
+        self.records.append(record)
+        return self.embedder
+
+    def use_corpus(self, corpus, questions=None):
+        """The corpus `frozen_corpus` returns, and the owner's questions about it."""
         self.monkeypatch.setattr(config, "frozen_corpus", lambda: corpus)
+        self.use_questions(QUESTIONS if questions is None else questions)
+
+    def use_questions(self, records):
+        text = "".join(json.dumps(r) + "\n" for r in records)
+        (self.demo / "questions.jsonl").write_text(text, encoding="utf-8")
 
     def read(self, prompt=""):
         item = self.keys.pop(0)
@@ -105,7 +124,8 @@ class Terminal:
         return str(self.demo / name)
 
     def play(self, model: list, keys: list) -> None:
-        self.adapter.script.extend(completion(i) for i in model)
+        """Script the model, then one valid experiment, for a run that gets that far."""
+        self.adapter.script.extend(completion(i) for i in [*model, EXPERIMENT])
         self.keys.extend(keys)
 
     def engagement(self) -> str:
@@ -115,7 +135,7 @@ class Terminal:
 
 
 @pytest.fixture(autouse=True)
-def no_key(monkeypatch):
+def no_key(monkeypatch, no_real_embedder):  # noqa: F811
     monkeypatch.delenv("GROQ_API_KEY", raising=False)  # even if set, the adapter is replaced
 
 
@@ -132,8 +152,11 @@ def test_discover_runs_an_interview_to_the_end(term):
     assert ID.fullmatch(lines[0].removeprefix("engagement: "))
     assert lines[1:] == [
         "[1/8] Which teams will use it first?",
-        "result: done (scout_reported), questions asked: 1, tool calls: 0, findings: 0",
+        "embedding: 8/8",  # the corpus's blocks, once: the candidate reuses them
+        "result: done (experiment_measured), questions asked: 1, tool calls: 0, findings: 0",
+        "experiment: larger_top_k 5 -> 8; hits 3/3 -> 3/3 (unchanged)",
     ]
+    assert term.records == [b""]  # the fake loader was the embedder, given the (absent) record
 
 
 def test_discover_refuses_without_a_terminal(term):
@@ -205,7 +228,7 @@ def test_end_of_input_aborts_and_the_engagement_stays_resumable(term):
     assert term.err() == "aborted: answer_input_closed\n"
     term.keys.append("fine")
     assert cli.main(["discover", "--resume", term.engagement()]) == 0
-    assert "result: done (scout_reported)" in term.text()
+    assert "result: done (experiment_measured)" in term.text()
 
 
 def test_ctrl_c_prints_the_resume_hint_and_the_resume_completes(term):
@@ -325,7 +348,7 @@ def test_corpus_sentinels_never_reach_the_console_or_the_errors(term):
     rendered = tools.rendered(raw)
     cited = {"kind": "evidence", "claim": CLAIM, "locators": [rendered]}
     stderr = []
-    term.use_corpus(hostile_corpus(files))
+    term.use_corpus(hostile_corpus(files), [question(1, "alpha", "docs/a.md", HEAD)])
     term.play([DONE, search("alpha"), read_block(rendered), report(cited)], [])
     assert cli.main(["discover", term.request()]) == 0  # to done
     assert "tool calls: 2, findings: 1" in term.text()
@@ -336,7 +359,8 @@ def test_corpus_sentinels_never_reach_the_console_or_the_errors(term):
     assert cli.main(["discover", term.request()]) == 1  # to an abort from the model call
     stderr.append(term.err())
     assert stderr[-1] == "aborted: model_call_unexpected\n"
-    term.use_corpus(hostile_corpus({"docs/a.md": f"# {HEAD}{'h' * 1000}\n\nalpha {BODY}\n"}))
+    long = {"docs/a.md": f"# ok\n\nfine\n\n## {HEAD}{'h' * 1000}\n\nalpha {BODY}\n"}
+    term.use_corpus(hostile_corpus(long), [question(1, "fine", "docs/a.md", "ok")])
     assert cli.main(["discover", term.request()]) == 1  # to an abort from the corpus itself
     stderr.append(term.err())
     assert stderr[-1] == "aborted: scout_index_invalid:locator_too_long\n"
@@ -344,3 +368,160 @@ def test_corpus_sentinels_never_reach_the_console_or_the_errors(term):
     assert not [s for s in (HEAD, BODY, CLAIM) if s in shown]
     assert_no_sentinel(BODY, folder=run.RUNS_DIR)  # not even the log holds a block body
     assert logged(HEAD) and logged(CLAIM)  # the controls: locators and claims are in the log
+
+
+# --- the retrieval experiment (T3, #134; ADR 0055) ---
+
+HEADING, QUESTION_TEXT, CHUNK, MODEL = "SENTINEL-eh", "SENTINEL-eq", "SENTINEL-ec", "SENTINEL-em"
+FIXED_LINE = re.compile(
+    r"engagement: run-eng-[0-9a-f]{26}"
+    r"|\[\d+/8\] .*"
+    r"|embedding: \d+/\d+"
+    r"|result: (done|stopped) \(\w+\), questions asked: \d+, tool calls: \d+, findings: \d+"
+    r"|experiment: (larger_top_k|reweight_fusion) [\d.]+ -> [\d.]+; "
+    r"hits \d+/\d+ -> \d+/\d+ \((improved|unchanged|worse)\)"
+)
+
+
+def sentinel_set(term):
+    files = {"docs/a.md": f"# {HEADING}\n\nalpha {CHUNK} beta\n"}
+    term.use_corpus(
+        hostile_corpus(files), [question(1, f"{QUESTION_TEXT} alpha", "docs/a.md", HEADING)]
+    )
+
+
+def test_discover_prints_only_counts_and_closed_names(term):
+    sentinel_set(term)
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+    out, err = term.text(), term.err()
+    lines = out.splitlines()
+    assert err == "" and all(FIXED_LINE.fullmatch(line) for line in lines), lines
+    assert lines[-1] == "experiment: larger_top_k 5 -> 8; hits 1/1 -> 1/1 (unchanged)"
+    # a stop: junk model output holding a sentinel never reaches the console either
+    term.play([DONE, REPORT, "junk " + MODEL, "junk " + MODEL, "junk " + MODEL], [])
+    assert cli.main(["discover", term.request()]) == 1
+    shown = term.text() + term.err()
+    assert "result: stopped (malformed_limit)" in shown
+    assert not [s for s in (QUESTION_TEXT, HEADING, CHUNK, MODEL) if s in shown]
+
+
+BAD_SETS = [
+    ([question(2, "x", "docs/options.md", "nope")], "expected_unmapped:heading_absent (demo-q02)"),
+    ([question(3, "x", "docs/zz.md", "x")], "expected_unmapped:doc_absent (demo-q03)"),
+    (
+        [{**question(4, "x", "docs/options.md", "quietHours"), "type": 9}],
+        "demo_questions_invalid:invalid_value (demo-q04)",
+    ),
+]
+
+
+@pytest.mark.parametrize(("questions", "error"), BAD_SETS)
+def test_a_bad_question_set_fails_before_any_model_call(term, questions, error):
+    term.use_questions([QUESTIONS[0], *questions])
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == f"aborted: {error}\n" and term.text() == ""
+    assert not run.RUNS_DIR.exists() and term.adapter.calls == []
+    term.use_questions(QUESTIONS)  # the control: the good set runs
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+
+
+def test_a_typo_in_a_heading_never_shows_the_question_or_the_heading(term):
+    sentinel_set(term)
+    term.use_questions([question(5, QUESTION_TEXT, "docs/a.md", HEADING + "-typo")])
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "aborted: expected_unmapped:heading_absent (demo-q05)\n"
+    assert term.text() == "" and not run.RUNS_DIR.exists()
+
+
+def test_a_missing_or_foreign_question_file_is_a_gate_error(term):
+    questions = term.demo / "questions.jsonl"
+    questions.unlink()
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "aborted: source_unreadable\n"
+    questions.write_text('{"id": "demo-q01"}\n', encoding="utf-8")
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "refused: record_not_demo\n"
+    questions.write_text("not json\n", encoding="utf-8")
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "aborted: record_malformed\n"
+
+
+def test_an_embedder_abort_prints_its_code(term, monkeypatch):
+    def unbound(record):
+        raise attempts.Aborted(
+            attempts.Reason.EMBEDDING_FILES_UNBOUND, attempts.Detail.MODEL_FILE_MISSING
+        )
+
+    monkeypatch.setattr(cli, "load_embedder", unbound)
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "aborted: embedding_files_unbound:model_file_missing\n"
+    assert term.text() == "" and not run.RUNS_DIR.exists() and not paths.ERRORS_DIR.exists()
+
+
+def test_the_shipped_embedder_reference_is_the_one_the_tests_replace():
+    assert cli.load_embedder is embedding.load_embedder  # patching `cli.load_embedder` reaches it
+
+
+def test_the_embedder_is_loaded_once_and_after_the_early_refusals(term):
+    term.fake_sys.stdin.tty = False
+    assert cli.main(["discover", term.request()]) == 1  # no terminal
+    term.fake_sys.stdin.tty = True
+    assert cli.main(["discover", term.request("   \n")]) == 1  # an empty request
+    assert term.err().splitlines() == [
+        "refused: stakeholder_not_interactive",
+        "refused: request_empty",
+    ]
+    assert term.records == []  # neither loads the embedder
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+    assert term.records == [b""]  # the control: loaded once, with the (absent) record's bytes
+
+
+def test_the_record_is_the_working_tree_manifest(term):
+    paths.MANIFESTS_DIR.mkdir(parents=True)
+    (paths.MANIFESTS_DIR / "embedding.json").write_bytes(b'{"an": "invented record"}')
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+    assert term.records == [b'{"an": "invented record"}']
+
+
+def test_the_corpus_is_loaded_once_per_run(term, monkeypatch):
+    loaded = []
+    monkeypatch.setattr(config, "frozen_corpus", lambda: loaded.append(1) or CORPUS)
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+    assert loaded == [1]
+    term.play([ASK, DONE, REPORT], [KeyboardInterrupt()])
+    assert cli.main(["discover", term.request()]) == 1
+    term.keys.append("fine")
+    assert cli.main(["discover", "--resume", ID.findall(term.text())[-1]]) == 0
+    assert loaded == [1, 1, 1]  # one per run, the resume included
+
+
+def test_a_resume_rebuilds_the_bench_and_a_changed_question_set_aborts_it(term):
+    term.play([ASK, DONE, REPORT], [KeyboardInterrupt()])
+    assert cli.main(["discover", term.request()]) == 1
+    handle = term.engagement()
+    assert len(term.records) == 1
+    term.keys.append("fine")
+    assert cli.main(["discover", "--resume", handle]) == 0
+    assert len(term.records) == 2  # the bench is rebuilt: the fingerprint check needs it
+    assert "experiment: larger_top_k" in term.text()
+    term.err()
+    term.play([ASK, DONE, REPORT], [KeyboardInterrupt()])
+    assert cli.main(["discover", term.request()]) == 1
+    handle = [m for m in ID.findall(term.text())][-1]
+    term.err()
+    term.use_questions(QUESTIONS[:2])
+    term.keys.append("fine")
+    assert cli.main(["discover", "--resume", handle]) == 1
+    assert term.err() == "aborted: engagement_fingerprint_mismatch:dev_questions\n"
+
+
+def test_the_progress_lines_are_fixed_text_and_integers(term):
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+    progress = [x for x in term.text().splitlines() if x.startswith("embedding")]
+    assert progress and all(re.fullmatch(r"embedding: \d+/\d+", x) for x in progress)

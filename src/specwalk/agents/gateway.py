@@ -17,7 +17,7 @@ from specwalk.llm.base import LlmAborted, LlmRefused
 from specwalk.llm.registry import Registry, ResolvedRole, load_registry, resolve
 from specwalk.rag.runner import call_with_retries
 
-ROLES = ("interviewer", "scout")  # T3 adds experiment
+ROLES = ("interviewer", "scout", "experiment")
 
 
 class Proposed(NamedTuple):

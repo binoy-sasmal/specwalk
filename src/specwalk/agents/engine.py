@@ -1,18 +1,19 @@
-"""The engagement loop (ADR 0050, 0052, 0054): a plain state machine over the event log.
+"""The engagement loop (ADR 0050, 0052, 0054, 0055): a plain state machine over the event log.
 
 `start` records the request; `run` is both the first run and every resume. Each pass folds the
 log, takes one step and appends what happened, so a crash at any point repeats at most the step
 it died in. The stakeholder is a callback: this module has no terminal of its own.
 
-Scouting runs after the interview. Models propose and code decides: the tools run here, the
-budget is checked here, and every locator and search ID a model names must have been returned or
-made by an earlier tool call."""
+Scouting runs after the interview, then the retrieval experiment. Models propose and code
+decides: the tools run here, the budget is checked here, every locator and search ID a model
+names must have been returned or made by an earlier tool call, and a proposed change is checked
+against the catalogue before code measures it."""
 
 import hashlib
 from collections.abc import Callable
 from typing import NamedTuple
 
-from specwalk.agents import fingerprint, interviewer, scout
+from specwalk.agents import experiment, fingerprint, interviewer, scout
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason, validated
 from specwalk.agents.gateway import (
     BUDGET_EXHAUSTED,
@@ -34,8 +35,11 @@ from specwalk.agents.state import (
     DataReport,
     EngagementStarted,
     EngagementStopped,
+    ExperimentMeasured,
+    ExperimentProposed,
     Finding,
     FindingsReported,
+    Measured,
     PhaseDone,
     ProposalRejected,
     QuestionAsked,
@@ -44,7 +48,9 @@ from specwalk.agents.state import (
     ToolCalled,
     fold,
     step_id,
+    verdict,
 )
+from specwalk.rag import config, diagnostics
 from specwalk.rag.config import Corpus
 
 type Ask = Callable[[int, int, str], str]  # (question number, of how many, the question) -> answer
@@ -57,22 +63,36 @@ class Result(NamedTuple):
     questions: int
     tool_calls: int = 0
     findings: int = 0
+    # (intervention, old value, new value, baseline hits, candidate hits, total, verdict)
+    experiment: tuple[str, int | float, int | float, int, int, int, str] | None = None
 
 
-def start(gateway: Gateway, request: str, budget: Budget | None = None, *, corpus: Corpus) -> str:
-    """A new engagement holding `request`; returns its handle. Nothing is created if the
-    request is blank or over the cap, or the corpus can't be indexed."""
+def check_request(request: str) -> None:
+    """The request gate, also run by the CLI before it loads the embedder."""
     if not request.strip():
         raise AgentRefused(Reason.REQUEST_EMPTY)
     if len(request) > REQUEST_MAX:
         raise AgentRefused(Reason.REQUEST_TOO_LARGE)
+
+
+def start(
+    gateway: Gateway,
+    request: str,
+    budget: Budget | None = None,
+    *,
+    corpus: Corpus,
+    bench: diagnostics.Bench,
+) -> str:
+    """A new engagement holding `request`; returns its handle. Nothing is created if the
+    request is blank or over the cap, or the corpus can't be indexed."""
+    check_request(request)
     tools = ScoutTools.build(corpus)
     started = EngagementStarted(  # built first: a failed start leaves its folder behind
         request=request,
         request_sha256=hashlib.sha256(request.encode("utf-8", "surrogatepass")).hexdigest(),
         budget=budget or Budget(),
         malformed_limit=MALFORMED_LIMIT,
-        fingerprint=fingerprint.current(gateway.bindings(), tools),
+        fingerprint=fingerprint.current(gateway.bindings(), tools, bench),
     )
     engagement_id = new_engagement_id()
     log = open_log(engagement_id, "rwc")
@@ -83,7 +103,9 @@ def start(gateway: Gateway, request: str, budget: Budget | None = None, *, corpu
     return engagement_id
 
 
-def run(gateway: Gateway, engagement_id: str, ask: Ask, *, corpus: Corpus) -> Result:
+def run(
+    gateway: Gateway, engagement_id: str, ask: Ask, *, corpus: Corpus, bench: diagnostics.Bench
+) -> Result:
     """Run or resume an engagement until it is done or stopped. A closed one is refused."""
     log = open_log(engagement_id, "rw")
     try:
@@ -91,13 +113,19 @@ def run(gateway: Gateway, engagement_id: str, ask: Ask, *, corpus: Corpus) -> Re
         if state.phase in CLOSED:
             raise AgentRefused(Reason.ENGAGEMENT_CLOSED)
         tools = ScoutTools.build(corpus)  # once: the tools are pure, and keep their results
-        fingerprint.check(state.started.fingerprint, fingerprint.current(gateway.bindings(), tools))
+        current = fingerprint.current(gateway.bindings(), tools, bench)
+        fingerprint.check(state.started.fingerprint, current)
         while state.phase not in CLOSED:
-            STEPS[state.phase](gateway, log, state, ask, tools)
+            STEPS[state.phase](gateway, log, state, ask, tools, bench)
             state = fold(log.events())
         found = 0 if state.findings is None else len(state.findings.findings)
         return Result(
-            state.phase, state.reason, state.questions_asked, len(state.tool_calls), found
+            state.phase,
+            state.reason,
+            state.questions_asked,
+            len(state.tool_calls),
+            found,
+            _experiment_line(state),
         )
     finally:
         log.close()
@@ -114,7 +142,14 @@ def _reject(log: Log, actor: Actor, step: str, code: str, detail: str | None, sh
     record(log, f"{step}:rejected", actor, "proposal_rejected", rejected)
 
 
-def _interview(gateway: Gateway, log: Log, state: State, ask: Ask, tools: ScoutTools) -> None:
+def _interview(
+    gateway: Gateway,
+    log: Log,
+    state: State,
+    ask: Ask,
+    tools: ScoutTools,
+    bench: diagnostics.Bench,
+) -> None:
     budget = state.started.budget
     if state.pending is not None:  # shown again from the log after a crash: no model call
         text = ask(state.questions_asked, budget.stakeholder_questions, state.pending.question)
@@ -189,7 +224,14 @@ def _replay(call: ToolCalled, tools: ScoutTools) -> scout.ToolView:
     return scout.ToolView(call.tool_id, call.tool, tools.rendered(raw), (block,))
 
 
-def _scout(gateway: Gateway, log: Log, state: State, ask: Ask, tools: ScoutTools) -> None:
+def _scout(
+    gateway: Gateway,
+    log: Log,
+    state: State,
+    ask: Ask,
+    tools: ScoutTools,
+    bench: diagnostics.Bench,
+) -> None:
     budget = state.started.budget
     if state.findings is not None:  # the report is in: a normal end
         done = PhaseDone(phase="scouting", reason="scout_reported")
@@ -300,4 +342,95 @@ def data_report(state: State, tools: ScoutTools) -> DataReport:
     return DataReport(coverage=coverage, findings=findings)
 
 
-STEPS = {"interviewing": _interview, "awaiting_answer": _interview, "scouting": _scout}
+def _measured(run_config: config.RagConfig, found: diagnostics.Measurement) -> Measured:
+    return Measured(
+        config=run_config, hits=found.hits, total=found.total, fingerprint=found.fingerprint
+    )
+
+
+def _experiment_line(state: State) -> tuple | None:
+    base, proposed, measured = state.baseline, state.proposed, state.measured
+    if base is None or proposed is None or measured is None:
+        return None
+    old = getattr(base.config, config.RUNNABLE[proposed.intervention])
+    hits = (base.hits, measured.candidate.hits, base.total)
+    return (proposed.intervention, old, proposed.value, *hits, measured.verdict)
+
+
+def _experiment(
+    gateway: Gateway,
+    log: Log,
+    state: State,
+    ask: Ask,
+    tools: ScoutTools,
+    bench: diagnostics.Bench,
+) -> None:
+    """The baseline, then one proposed change, then its measurement. Measuring makes no model
+    call, so a Ctrl-C during a long build resumes without one."""
+    budget = state.started.budget
+    base = state.baseline
+    if base is None:
+        found = diagnostics.measure(bench, bench.baseline)
+        measured = _measured(bench.baseline, found)
+        record(log, "experimenting:baseline", Actor.ENGINE, "baseline_measured", measured)
+        return
+    if state.proposed is not None:
+        proposed = state.proposed
+        change = diagnostics.typed_change(base.config, proposed.intervention, proposed.value)
+        if change.config is None:  # the log holds a change the rule refuses
+            raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+        found = diagnostics.measure(bench, change.config)
+        done = ExperimentMeasured(
+            candidate=_measured(change.config, found), verdict=verdict(base.hits, found.hits)
+        )
+        record(log, "experimenting:measured", Actor.ENGINE, "experiment_measured", done)
+        return
+    if state.rejections >= state.started.malformed_limit:
+        return _stop(log, "malformed_limit")
+    step = step_id("experiment", "experimenting", state.outcomes)
+    view = experiment.View(
+        top_k=base.config.retrieval_top_k,
+        bm25_weight=base.config.bm25_weight,
+        dense_weight=base.config.dense_weight,
+        hits=base.hits,
+        total=base.total,
+        top_k_cap=int(config.CAPS["retrieval_top_k"]),
+        bm25_cap=float(config.CAPS["bm25_weight"]),
+        rejection=state.last_rejection,
+    )
+    outcome = gateway.propose(
+        log,
+        Actor.EXPERIMENT,
+        step,
+        experiment.messages(view),
+        experiment.Proposal,
+        state,
+        budget.experiment_calls,
+    )
+    actor = Actor.EXPERIMENT
+    if outcome == BUDGET_EXHAUSTED:
+        _stop(log, "budget_exhausted", "experiment_calls")
+    elif outcome == NO_OUTPUT:
+        _stop(log, "no_output")
+    elif isinstance(outcome, Rejected):
+        _reject(log, actor, step, "proposal_malformed", outcome.detail, outcome.output_sha256)
+    elif isinstance(outcome, Proposed):
+        proposal, sha = outcome.proposal, outcome.output_sha256
+        if proposal.intervention not in config.RUNNABLE:  # a valid name that can't run in v0.1
+            return _reject(log, actor, step, "intervention_unsupported", None, sha)
+        change = diagnostics.typed_change(base.config, proposal.intervention, proposal.value)
+        if change.config is None:
+            _reject(log, actor, step, "experiment_invalid", change.detail, sha)
+        else:
+            payload = ExperimentProposed(
+                intervention=proposal.intervention, value=proposal.value, output_sha256=sha
+            )
+            record(log, f"{step}:proposal", actor, "experiment_proposed", payload)
+
+
+STEPS = {
+    "interviewing": _interview,
+    "awaiting_answer": _interview,
+    "scouting": _scout,
+    "experimenting": _experiment,
+}

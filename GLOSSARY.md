@@ -368,3 +368,15 @@ A raw locator as the scout's model sees and cites it: `&`, `"`, `<` and `>` esca
 
 **Provenance check**:
 The rule that every locator and search ID a scout proposal names was returned or made by an earlier tool call. A failure is a charged rejection (`provenance_unseen`), checked when the proposal arrives and again in the fold (ADR 0054).
+
+**Demo question set**:
+The owner's questions about the docs in `demo/questions.jsonl`, each with one to five expected `(doc, heading)` sections. It is read by `sources.read_demo_records` and nothing else, checked against the corpus before any model call, and recorded in the fingerprint by hash and count only. It is the population of the v0.1 experiment, not an evaluation set (ADR 0055).
+
+**Typed change**:
+The one change the `experiment` role proposes to the baseline retrieval config: `larger_top_k` (a rise in `retrieval_top_k`, at most 20) or `reweight_fusion` (a rise in `bm25_weight`, at most 4.0). Code checks it is a rise inside the cap with exactly one differing leaf, and records a refusal as `intervention_unsupported` or `experiment_invalid` (ADR 0055).
+
+**hit@k (demo)**:
+For one demo question, 1 if any block retrieved at the config's own `retrieval_top_k` lies in any expected section (a section includes its subsections), else 0. A measurement is the hit count and the question total, never a float rate. It is not the section 11 retrieval metric (ADR 0055).
+
+**Retrieval identity**:
+What an in-memory retrieval measurement was made with: corpus, parser, chunker, index, embedder, reranker and config. It has no generator fields; its hash is the measurement's fingerprint (ADR 0055).

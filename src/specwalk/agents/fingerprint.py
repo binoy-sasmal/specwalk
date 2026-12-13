@@ -1,22 +1,36 @@
-"""What a resumed engagement must still be: the fingerprint fields, in ADR 0050's order, that T1
-and T2 have (ADR 0052, ADR 0054). Each later ticket adds its own fields; a log recorded without
-one counts as changed, so a log from older code never resumes under newer code.
+"""What a resumed engagement must still be: the fingerprint fields, in ADR 0050's order, that T1,
+T2 and T3 have (ADR 0052, ADR 0054, ADR 0055). Each later ticket adds its own fields; a log
+recorded without one counts as changed, so a log from older code never resumes under newer code.
 
 Everything is read at call time, through the modules and the built index, so a change to any of
 it changes the fingerprint."""
 
 from typing import Any
 
-from specwalk.agents import interviewer, scout
+from specwalk.agents import experiment, interviewer, scout
 from specwalk.agents.errors import AgentAborted, Reason
 from specwalk.agents.scout_tools import ScoutTools
-from specwalk.rag import prompts
+from specwalk.rag import diagnostics, prompts
 
-FIELDS = ("corpus", "chunker", "scout_config", "render", "tools", "roles", "templates")
+FIELDS = (
+    "corpus",
+    "chunker",
+    "scout_config",
+    "render",
+    "tools",
+    "roles",
+    "templates",
+    "base_config",
+    "embedder",
+    "dev_questions",
+)
 
 
-def current(bindings: dict[str, Any], tools: ScoutTools) -> dict[str, Any]:
-    """The fingerprint of this code, these role bindings and the corpus behind `tools`."""
+def current(
+    bindings: dict[str, Any], tools: ScoutTools, bench: diagnostics.Bench
+) -> dict[str, Any]:
+    """The fingerprint of this code, these role bindings, the corpus behind `tools` and the
+    measuring bench."""
     index = tools.index
     # the notes are part of what the model sees, so they are hashed with the template
     system, user = interviewer.TEMPLATE
@@ -24,6 +38,11 @@ def current(bindings: dict[str, Any], tools: ScoutTools) -> dict[str, Any]:
     system, user = scout.TEMPLATE
     notes = "\n".join((scout.INVALID_NOTE, scout.PROVENANCE_NOTE, scout.TOOLS_NOTE))
     scouted = (system, f"{user}\n{notes}")
+    system, user = experiment.TEMPLATE
+    notes = "\n".join(
+        (experiment.INVALID_NOTE, experiment.UNSUPPORTED_NOTE, experiment.CHANGE_NOTE)
+    )
+    experimented = (system, f"{user}\n{notes}")
     return {
         "corpus": index.corpus.model_dump(mode="json"),
         "chunker": f"{index.parser}+{index.chunker}",
@@ -34,7 +53,11 @@ def current(bindings: dict[str, Any], tools: ScoutTools) -> dict[str, Any]:
         "templates": {
             "interviewer": prompts.template_sha256(asked),
             "scout": prompts.template_sha256(scouted),
+            "experiment": prompts.template_sha256(experimented),
         },
+        "base_config": diagnostics.identity(bench.baseline),
+        "embedder": bench.embedder.identity,  # the experiment's own; the scout's sits in its config
+        "dev_questions": {"sha256": bench.questions_sha256, "count": len(bench.questions)},
     }
 
 

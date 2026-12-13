@@ -1,4 +1,5 @@
-"""The engagement's payloads and its state, a pure fold of the event log (ADR 0050, 0052, 0054).
+"""The engagement's payloads and its state, a pure fold of the event log (ADR 0050, 0052, 0054,
+0055).
 
 `fold` takes events as plain objects with `actor`, `kind`, `payload` and `event_id`, so this
 module needs no log. It fails closed: a payload that breaks its model, an event the phase doesn't
@@ -11,7 +12,9 @@ from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import BaseModel, Field, NonNegativeInt, PositiveInt, field_validator, model_validator
 
-from specwalk.agents.errors import STRICT, AgentAborted, Reason, validated
+from specwalk.agents.errors import DETAILS, STRICT, AgentAborted, Reason, validated
+from specwalk.rag import config
+from specwalk.rag.config import RagConfig
 
 MALFORMED_LIMIT = 3  # model outputs in a row that fail their schema
 ANSWER_MAX = 2000
@@ -23,7 +26,7 @@ CLAIM_MAX = 300
 FINDINGS_MAX = 20
 CITES_MAX = 5
 HITS_MAX = 5  # a search returns at most scout_tools.SCOUT_CONFIG.retrieval_top_k blocks
-INTERVIEWER, SCOUT = "interviewer", "scout"
+INTERVIEWER, SCOUT, EXPERIMENT = "interviewer", "scout", "experiment"
 _ID = Annotated[str, Field(min_length=1, max_length=120)]
 _Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _Locator = Annotated[str, Field(min_length=1, max_length=LOCATOR_MAX)]
@@ -31,7 +34,7 @@ _ToolId = Annotated[str, Field(pattern=r"^t[1-9][0-9]{0,3}$")]
 
 
 class Budget(BaseModel):
-    """Counts only (ADR 0050); T3 and T4 add their counters."""
+    """Counts only (ADR 0050); T4 adds its counters."""
 
     model_config = STRICT
 
@@ -39,6 +42,7 @@ class Budget(BaseModel):
     stakeholder_questions: PositiveInt = 8
     scout_calls: PositiveInt = 24
     tool_calls: PositiveInt = 16
+    experiment_calls: PositiveInt = 3
 
 
 class EngagementStarted(BaseModel):
@@ -74,20 +78,56 @@ class QuestionAsked(BaseModel):
     output_sha256: _Hash
 
 
+# the details each rejection code takes: the closed map of ADR 0055 (a code absent here takes none)
+REJECTION_DETAILS: dict[str, frozenset[str]] = {
+    "proposal_malformed": DETAILS[Reason.PROPOSAL_MALFORMED],
+    "experiment_invalid": DETAILS[Reason.EXPERIMENT_INVALID],
+}
+# the rejection codes each phase can record: only a schema failure is a *malformed* output; the
+# others are a rule saying no to a valid proposal
+REJECTIONS = {
+    "interviewing": frozenset({"proposal_malformed"}),
+    "scouting": frozenset({"proposal_malformed", "provenance_unseen", "tool_budget_exhausted"}),
+    "experimenting": frozenset(
+        {"proposal_malformed", "intervention_unsupported", "experiment_invalid"}
+    ),
+}
+
+
 class ProposalRejected(BaseModel):
-    """The raw output is never stored, only its hash. A detail goes with `proposal_malformed`
-    and with nothing else."""
+    """The raw output is never stored, only its hash. A detail goes with the codes that have a
+    closed set, and with nothing else."""
 
     model_config = STRICT
 
-    code: Literal["proposal_malformed", "provenance_unseen", "tool_budget_exhausted"]
-    detail: Literal["not_json", "unknown_field", "missing_field", "invalid_value"] | None = None
+    code: Literal[
+        "proposal_malformed",
+        "provenance_unseen",
+        "tool_budget_exhausted",
+        "intervention_unsupported",
+        "experiment_invalid",
+    ]
+    detail: (
+        Literal[
+            "not_json",
+            "unknown_field",
+            "missing_field",
+            "invalid_value",
+            "not_a_rise",
+            "out_of_range",
+            "not_one_difference",
+        ]
+        | None
+    ) = None
     output_sha256: _Hash
 
     @model_validator(mode="after")
     def _detail(self) -> "ProposalRejected":
-        if (self.code == "proposal_malformed") != (self.detail is not None):
-            raise ValueError("a detail goes with proposal_malformed only")
+        allowed = REJECTION_DETAILS.get(self.code)
+        if (allowed is None) != (self.detail is None) or (
+            allowed is not None and self.detail not in allowed
+        ):
+            raise ValueError("a code takes one of its own details, or none")
         return self
 
 
@@ -166,10 +206,58 @@ class FindingsReported(BaseModel):
     output_sha256: _Hash
 
 
+_Verdict = Literal["improved", "unchanged", "worse"]
+
+
+def verdict(baseline: int, candidate: int) -> _Verdict:
+    return "improved" if candidate > baseline else "unchanged" if candidate == baseline else "worse"
+
+
+class Measured(BaseModel):
+    """One configuration's measurement: counts and a fingerprint, never a question, a heading or
+    a chunk. The rate is hits over total, kept as two integers."""
+
+    model_config = STRICT
+
+    config: RagConfig
+    hits: NonNegativeInt
+    total: PositiveInt
+    fingerprint: _Hash
+
+    @model_validator(mode="after")
+    def _within(self) -> "Measured":
+        if self.hits > self.total:
+            raise ValueError("more hits than questions")
+        return self
+
+
+class ExperimentProposed(BaseModel):
+    """The one change the experiment role proposed; code has checked it against the catalogue."""
+
+    model_config = STRICT
+
+    intervention: Literal["larger_top_k", "reweight_fusion"]
+    value: int | float
+    output_sha256: _Hash
+
+    @model_validator(mode="after")
+    def _shape(self) -> "ExperimentProposed":
+        if self.intervention == "larger_top_k" and type(self.value) is not int:
+            raise ValueError("a top-k is a whole number")
+        return self
+
+
+class ExperimentMeasured(BaseModel):
+    model_config = STRICT
+
+    candidate: Measured
+    verdict: _Verdict
+
+
 class PhaseDone(BaseModel):
     model_config = STRICT
 
-    phase: Literal["interviewing", "scouting"]
+    phase: Literal["interviewing", "scouting"]  # `experiment_measured` closes the last phase
     reason: Literal["questions_exhausted", "interviewer_done", "scout_reported"]
 
 
@@ -177,7 +265,7 @@ class EngagementStopped(BaseModel):
     model_config = STRICT
 
     reason: Literal["budget_exhausted", "malformed_limit", "no_output"]
-    counter: Literal["interview_calls", "scout_calls"] | None = None
+    counter: Literal["interview_calls", "scout_calls", "experiment_calls"] | None = None
 
 
 PAYLOADS: dict[str, type[BaseModel]] = {
@@ -190,6 +278,9 @@ PAYLOADS: dict[str, type[BaseModel]] = {
     "tool_called": ToolCalled,
     "findings_reported": FindingsReported,
     "phase_done": PhaseDone,
+    "baseline_measured": Measured,
+    "experiment_proposed": ExperimentProposed,
+    "experiment_measured": ExperimentMeasured,
     "engagement_stopped": EngagementStopped,
 }
 # `(actor, kind)` rows each phase allows (ADR 0050's ALLOWED); nothing follows `done` or `stopped`
@@ -217,13 +308,29 @@ ALLOWED: dict[str, frozenset[tuple[str, str]]] = {
             ("engine", "engagement_stopped"),
         }
     ),
+    "experimenting": frozenset(
+        {
+            (EXPERIMENT, "model_call_charged"),
+            (EXPERIMENT, "model_call_aborted"),
+            (EXPERIMENT, "proposal_rejected"),
+            (EXPERIMENT, "experiment_proposed"),
+            ("engine", "baseline_measured"),
+            ("engine", "experiment_measured"),
+            ("engine", "engagement_stopped"),
+        }
+    ),
     "done": frozenset(),
     "stopped": frozenset(),
 }
 CLOSED = ("done", "stopped")
-PROPOSER = {"interviewing": INTERVIEWER, "scouting": SCOUT}  # the actor that proposes in a phase
-AFTER = {"interviewing": "scouting", "scouting": "done"}  # where a finished phase leads
-COUNTER = {"interviewing": "interview_calls", "scouting": "scout_calls"}  # its call budget
+PROPOSER = {"interviewing": INTERVIEWER, "scouting": SCOUT, "experimenting": EXPERIMENT}
+# where a finished phase leads; `experiment_measured` ends the last one, so it has no row
+AFTER = {"interviewing": "scouting", "scouting": "experimenting"}
+COUNTER = {  # each phase's call budget
+    "interviewing": "interview_calls",
+    "scouting": "scout_calls",
+    "experimenting": "experiment_calls",
+}
 
 
 class Pending(NamedTuple):
@@ -247,6 +354,9 @@ class State(NamedTuple):
     tool_calls: tuple[ToolCalled, ...] = ()
     findings: FindingsReported | None = None
     last_rejection: str | None = None  # the code of the last outcome, if it was a rejection
+    baseline: Measured | None = None
+    proposed: ExperimentProposed | None = None
+    measured: ExperimentMeasured | None = None
 
 
 def step_id(actor: str, phase: str, n: int) -> str:
@@ -279,8 +389,8 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
         return State("interviewing", payload, None, (), 0, 0, 0, 0, 0, False, None)
     if (actor, kind) not in ALLOWED[state.phase]:
         raise _fail()
-    if state.findings is not None and kind != "phase_done":  # only the phase's end follows
-        raise _fail()
+    if state.phase == "scouting" and state.findings is not None and kind != "phase_done":
+        raise _fail()  # only the phase's end follows the report
     stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
     step = step_id(PROPOSER[stage], stage, state.outcomes)
     budget = state.started.budget
@@ -293,6 +403,8 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
                 and payload.k == state.aborts
                 and event_id == f"{step}:call:{payload.k}"
             )
+            if stage == "experimenting":  # the baseline comes first, and one proposal ends calls
+                ok = ok and state.baseline is not None and state.proposed is None
             return state._replace(charges=state.charges + 1, open_call=True) if ok else _bad()
         case "model_call_aborted":
             ok = (
@@ -305,7 +417,7 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
         case "proposal_rejected":
             refused = payload.code != "proposal_malformed"  # a rule said no: not a malformed one
             ok = state.open_call and event_id == f"{step}:rejected"
-            ok = ok and (stage == "scouting" or not refused)
+            ok = ok and payload.code in REJECTIONS[stage]
             if payload.code == "tool_budget_exhausted":
                 ok = ok and len(state.tool_calls) >= budget.tool_calls
             streak = 0 if refused else state.rejections + 1
@@ -354,6 +466,27 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
                 for f in payload.findings
             )
             return _next(state, findings=payload) if ok else _bad()
+        case "baseline_measured":
+            ok = state.baseline is None and not state.open_call
+            ok = ok and event_id == "experimenting:baseline"
+            ok = ok and _recorded(state.started, "dev_questions", "count") == payload.total
+            ok = ok and _recorded(state.started, "base_config", "config") == _dump(payload.config)
+            return state._replace(baseline=payload) if ok else _bad()
+        case "experiment_proposed":
+            base = state.baseline
+            ok = state.open_call and event_id == f"{step}:proposal" and base is not None
+            if ok and base is not None:  # a rise inside the cap; code has checked it, the log shows
+                field = config.RUNNABLE[payload.intervention]
+                ok = getattr(base.config, field) < payload.value <= config.CAPS[field]
+            return _next(state, proposed=payload) if ok else _bad()
+        case "experiment_measured":
+            base, proposed = state.baseline, state.proposed
+            if base is None or proposed is None:
+                return _bad()
+            ok = not state.open_call and event_id == "experimenting:measured"
+            if not (ok and _candidate_fits(base, proposed, payload)):
+                return _bad()
+            return state._replace(phase="done", measured=payload, reason="experiment_measured")
         case "phase_done":
             if payload.phase != stage:
                 return _bad()
@@ -374,6 +507,37 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
             if payload.counter != counter:
                 return _bad()
             return state._replace(phase="stopped", reason=payload.reason, open_call=False)
+
+
+def _dump(model: BaseModel) -> Any:
+    return model.model_dump(mode="json")
+
+
+def _recorded(started: EngagementStarted, *path: str) -> Any:
+    """A value of the recorded fingerprint, or a marker no payload equals when it isn't there."""
+    found: Any = started.fingerprint
+    for key in path:
+        found = found.get(key, _MISSING) if isinstance(found, dict) else _MISSING
+    return found
+
+
+_MISSING = object()
+
+
+def _candidate_fits(
+    base: Measured, proposed: ExperimentProposed, payload: ExperimentMeasured
+) -> bool:
+    """The candidate is the baseline with the one field the proposal names set to its value, over
+    the same questions, and the verdict follows from the hits."""
+    field = config.RUNNABLE[proposed.intervention]
+    one, other = _dump(base.config), _dump(payload.candidate.config)
+    changed = [key for key in one if one[key] != other[key]]
+    return (
+        changed == [field]
+        and other[field] == proposed.value
+        and payload.candidate.total == base.total
+        and payload.verdict == verdict(base.hits, payload.candidate.hits)
+    )
 
 
 def _bad() -> Any:
