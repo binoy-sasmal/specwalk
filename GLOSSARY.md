@@ -359,3 +359,12 @@ In the category listing's last 120 days before a window's end, a request that re
 **Slice**:
 A half-open UTC piece of a collection window that one discussion search covers (since ADR 0034, in the search check only): a calendar month, or a 7-day or 1-day run split from a slice that reached the 1,000-result cap. Each slice is reconciled to its own reported count (ADR 0027), which doesn't make it complete (ADR 0034). A slice that reached the cap is a split parent: its children's reported counts must add up to its own. A slice that was paged rather than split is a leaf, and only leaves keep IDs (ADR 0029).
 _Avoid_: Chunk, batch
+
+**Seen locator**:
+A raw block locator that some earlier tool call of the scout's engagement returned (a search hit, or a `read_block` it read). Findings and `read_block` may name only seen locators; the fold checks this again from the log (ADR 0054).
+
+**Rendered locator**:
+A raw locator as the scout's model sees and cites it: `&`, `"`, `<` and `>` escaped (`escape_locator`). Code stores raw locators only and looks a cited string up among the rendered ones, so a raw form that differs from its rendered form is not a citation (ADR 0050 D5, ADR 0054).
+
+**Provenance check**:
+The rule that every locator and search ID a scout proposal names was returned or made by an earlier tool call. A failure is a charged rejection (`provenance_unseen`), checked when the proposal arrives and again in the fold (ADR 0054).

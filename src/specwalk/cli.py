@@ -20,6 +20,7 @@ from specwalk.github import GhTransport, TransportError
 from specwalk.hub import HubDownloader
 from specwalk.llm.base import LlmAborted, LlmRefused
 from specwalk.platforms import setup_platforms
+from specwalk.rag import config as rag_config
 from specwalk.rag import sources
 from specwalk.rag.config import RagAborted, RagRefused
 from specwalk.rag.sources import SourceAborted, SourceRefused
@@ -104,13 +105,17 @@ def _discover(args: argparse.Namespace) -> int:
                 raise AgentAborted(AgentReason.ENGAGEMENT_ID_MALFORMED)
             engagement_id = args.resume
         request = None if args.request is None else sources.read_demo_text(args.request)
+        corpus = rag_config.frozen_corpus()  # before anything is asked or created: it may be absent
         gateway = Gateway.from_registry()
         if request is not None:
-            engagement_id = engine.start(gateway, request)
+            engagement_id = engine.start(gateway, request, corpus=corpus)
         assert engagement_id is not None  # set by the resume or the start branch above
         print(f"engagement: {engagement_id}")
-        result = engine.run(gateway, engagement_id, _answer)
-        print(f"result: {result.phase} ({result.reason}), questions asked: {result.questions}")
+        result = engine.run(gateway, engagement_id, _answer, corpus=corpus)
+        print(
+            f"result: {result.phase} ({result.reason}), questions asked: {result.questions}, "
+            f"tool calls: {result.tool_calls}, findings: {result.findings}"
+        )
         return 0 if result.phase == "done" else 1
     except _CODED as error:
         kind = "refused" if isinstance(error, _REFUSED) else "aborted"

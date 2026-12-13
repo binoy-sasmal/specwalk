@@ -1,22 +1,41 @@
 """What a resumed engagement must still be: the fingerprint fields, in ADR 0050's order, that T1
-has (ADR 0052). Each later ticket adds its own fields; a log recorded without one counts as
-changed, so a log from older code never resumes under newer code."""
+and T2 have (ADR 0052, ADR 0054). Each later ticket adds its own fields; a log recorded without
+one counts as changed, so a log from older code never resumes under newer code.
+
+Everything is read at call time, through the modules and the built index, so a change to any of
+it changes the fingerprint."""
 
 from typing import Any
 
-from specwalk.agents import interviewer
+from specwalk.agents import interviewer, scout
 from specwalk.agents.errors import AgentAborted, Reason
-from specwalk.rag.prompts import template_sha256
+from specwalk.agents.scout_tools import ScoutTools
+from specwalk.rag import prompts
 
-FIELDS = ("roles", "templates")  # T2 to T4 extend this, in ADR 0050's order
+FIELDS = ("corpus", "chunker", "scout_config", "render", "tools", "roles", "templates")
 
 
-def current(bindings: dict[str, Any]) -> dict[str, Any]:
-    """The fingerprint of this code and these role bindings."""
+def current(bindings: dict[str, Any], tools: ScoutTools) -> dict[str, Any]:
+    """The fingerprint of this code, these role bindings and the corpus behind `tools`."""
+    index = tools.index
+    # the notes are part of what the model sees, so they are hashed with the template
     system, user = interviewer.TEMPLATE
-    # the note is part of what the model sees, so it is hashed with the template
-    sent = (system, f"{user}\n{interviewer.INVALID_NOTE}")
-    return {"roles": bindings, "templates": {"interviewer": template_sha256(sent)}}
+    asked = (system, f"{user}\n{interviewer.INVALID_NOTE}")
+    system, user = scout.TEMPLATE
+    notes = "\n".join((scout.INVALID_NOTE, scout.PROVENANCE_NOTE, scout.TOOLS_NOTE))
+    scouted = (system, f"{user}\n{notes}")
+    return {
+        "corpus": index.corpus.model_dump(mode="json"),
+        "chunker": f"{index.parser}+{index.chunker}",
+        "scout_config": tools.identity(),  # the scout's embedder identity sits inside it
+        "render": prompts.RENDER_VERSION,
+        "tools": tools.version(),
+        "roles": bindings,
+        "templates": {
+            "interviewer": prompts.template_sha256(asked),
+            "scout": prompts.template_sha256(scouted),
+        },
+    }
 
 
 def check(recorded: dict[str, Any], current: dict[str, Any]) -> None:
