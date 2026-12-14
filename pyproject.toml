@@ -37,6 +37,7 @@ markers = [
 [dependency-groups]
 dev = [
     "graphql-core>=3.3.2",
+    "markdown-it-py>=3",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pytest-timeout>=2.4.0",

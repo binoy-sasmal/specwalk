@@ -81,3 +81,24 @@ def test_braces_in_the_request_are_data_not_format_fields():
         interviewer.View(request="{left} {0} {", transcript=(), left=3, rejections=0)
     )[1]["content"]
     assert "{left} {0} {" in text
+
+
+# --- audit A04, the gateway half: a repeated key is not a proposal ---
+
+REPEATED = [
+    '{"action": "bogus", "action": "done"}',  # the last key would win: a valid `done`
+    '{"action": "ask", "question": "Q?", "question": "R?"}',
+    '{"action": "done", "action": "done"}',  # even the same value twice
+]
+
+
+@pytest.mark.parametrize("text", REPEATED)
+def test_a_repeated_key_is_not_json(text):
+    result = parsed(text)
+    assert isinstance(result, Rejected) and result.detail == "not_json"
+    assert json.loads(text)  # the plant is valid JSON for the standard parser: only the hook bites
+
+
+def test_the_same_proposals_without_a_repeat_parse():  # the control
+    for text in ('{"action": "done"}', '{"action": "ask", "question": "Q?"}'):
+        assert isinstance(parsed(text), Proposed)

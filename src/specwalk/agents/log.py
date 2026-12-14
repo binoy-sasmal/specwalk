@@ -97,6 +97,9 @@ _FIELDS = _COLUMNS.split(", ")[:-1]  # the row without its hash: what the hash c
 _ACTORS = {a.value for a in Actor}
 
 
+type First = tuple[str, "Actor", str, BaseModel]  # (event_id, actor, kind, payload)
+
+
 def new_engagement_id() -> str:
     return f"run-eng-{uuid.uuid4().hex[:26]}"
 
@@ -105,6 +108,33 @@ def _row_hash(row: tuple) -> str:
     """SHA-256 of `prev_hash` followed by the canonical JSON of the row's other fields."""
     fields = dict(zip(_FIELDS, row[: len(_FIELDS)], strict=True))
     return hashlib.sha256(row[9].encode("ascii") + canonical_json(fields)).hexdigest()
+
+
+def _encode(payload: BaseModel) -> tuple[str, str]:
+    """(the canonical JSON text of a payload, its SHA-256)."""
+    text = canonical_json(payload.model_dump(mode="json")).decode("ascii")
+    return text, hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _insert(
+    connection: sqlite3.Connection,
+    clock: Clock,
+    head: tuple[int, str],
+    event: tuple[str, Actor, str, str, str, str | None],
+) -> int:
+    """Add the event after `head` (its seq and hash), inside the caller's transaction. `event` is
+    (event_id, actor, kind, payload text, payload hash, respondent_id). Returns the new seq."""
+    event_id, actor, kind, text, sha, respondent_id = event
+    seq = head[0] + 1
+    row = (
+        seq, event_id, head[0], actor.value, kind, respondent_id, text, sha,
+        iso_z(clock()), head[1],
+    )  # fmt: skip
+    connection.execute(
+        f"INSERT INTO events ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (*row, _row_hash(row)),
+    )
+    return seq
 
 
 def _is_canonical_object(text: str) -> bool:
@@ -251,8 +281,7 @@ class Log(LogReader):
         actor = Actor(actor)
         if respondent_id is not None and not isinstance(respondent_id, str):
             raise ValueError("a respondent ID is text")  # a caller bug, not a log fault
-        text = canonical_json(payload.model_dump(mode="json")).decode("ascii")
-        sha = hashlib.sha256(text.encode("ascii")).hexdigest()
+        text, sha = _encode(payload)
         seq, failure, failed = 0, None, False
         try:
             with self._transaction():
@@ -270,15 +299,8 @@ class Log(LogReader):
                 elif base_seq != head[0]:
                     failure = Reason.PROPOSAL_STALE
                 else:
-                    seq = head[0] + 1
-                    row = (
-                        seq, event_id, base_seq, actor.value, kind, respondent_id, text, sha,
-                        iso_z(self._clock()), head[1],
-                    )  # fmt: skip
-                    self._conn.execute(
-                        f"INSERT INTO events ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (*row, _row_hash(row)),
-                    )
+                    event = (event_id, actor, kind, text, sha, respondent_id)
+                    seq = _insert(self._conn, self._clock, head, event)
         except sqlite3.Error:
             failed = True
         if failed:
@@ -301,22 +323,38 @@ class Log(LogReader):
             raise
 
 
-def _create(connection: sqlite3.Connection, engagement_id: str) -> None:
+def _create(
+    connection: sqlite3.Connection, engagement_id: str, clock: Clock, first: First | None
+) -> None:
+    """The schema, `meta` and, if given, the first event, in one transaction: an interrupt leaves
+    no engagement without its first event (ADR 0058). The caller closes the connection, which
+    rolls an open transaction back."""
     connection.execute("BEGIN IMMEDIATE")
     for statement in (_META, _EVENTS, *(sql for _, sql in _TRIGGERS.values())):
         connection.execute(statement)
     connection.execute("INSERT INTO meta VALUES (?, ?)", (SCHEMA_VERSION, engagement_id))
+    if first is not None:
+        event_id, actor, kind, payload = first
+        text, sha = _encode(payload)
+        _insert(connection, clock, (0, GENESIS), (event_id, Actor(actor), kind, text, sha, None))
     connection.execute("COMMIT")
 
 
 @overload
-def open_log(engagement_id: str, mode: Literal["ro"], clock: Clock = ...) -> LogReader: ...
+def open_log(
+    engagement_id: str, mode: Literal["ro"], clock: Clock = ..., first: None = ...
+) -> LogReader: ...
 @overload
-def open_log(engagement_id: str, mode: Literal["rwc", "rw"], clock: Clock = ...) -> Log: ...
-def open_log(engagement_id: str, mode: Mode, clock: Clock = utc_now) -> LogReader | Log:
+def open_log(
+    engagement_id: str, mode: Literal["rwc", "rw"], clock: Clock = ..., first: First | None = ...
+) -> Log: ...
+def open_log(
+    engagement_id: str, mode: Mode, clock: Clock = utc_now, first: First | None = None
+) -> LogReader | Log:
     """Open and verify an engagement's log; the one place a SQLite connection is made.
 
     `rwc` starts it (a fresh folder, no `index/`), `rw` resumes it and `ro` reads a partner's.
+    With `first`, `rwc` writes that event in the same transaction as the schema.
     The handle is checked before any path is built; a handle with no log is
     `engagement_unknown`; any other failure to open or read is `event_log_unreadable`. The run
     folder's own codes (`run_exists`, `run_dir_forbidden`, `run_dir_failed`) pass through as
@@ -335,7 +373,7 @@ def open_log(engagement_id: str, mode: Mode, clock: Clock = utc_now) -> LogReade
         connection = sqlite3.connect(uri, uri=True, isolation_level=None)
         connection.execute("PRAGMA trusted_schema=OFF")
         if mode == "rwc":
-            _create(connection, engagement_id)
+            _create(connection, engagement_id, clock, first)
         detail = _verify(connection, engagement_id)
     except sqlite3.Error:
         failed = True

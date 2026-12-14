@@ -631,3 +631,48 @@ def test_no_payload_text_reaches_any_error(capsys, caplog):
         assert error.__context__ is None and error.__cause__ is None
     # control: the sentinel really is in the file, so the checks above could have failed
     assert sentinel.encode() in db(engagement_id).read_bytes()
+
+
+# --- audit A01 (startup gap): the schema and the first event are one transaction (ADR 0058) ---
+
+
+def test_the_first_event_is_written_with_the_schema():
+    engagement_id = new_engagement_id()
+    opened = open_log(
+        engagement_id,
+        "rwc",
+        lambda: FIXED,
+        ("engagement:started", Actor.ENGINE, "n", Note(text="a")),
+    )
+    assert [(e.seq, e.base_seq, e.event_id, e.kind) for e in opened.events()] == [
+        (1, 0, "engagement:started", "n")
+    ]
+    assert opened.head() == 1
+    opened.append("e2", 1, Actor.ENGINE, "note", Note(text="b"))  # the chain continues from it
+    opened.close()
+    reader = open_log(engagement_id, "ro")
+    assert [e.seq for e in reader.events()] == [1, 2]  # and it verifies on a fresh open
+    reader.close()
+
+
+def test_without_a_first_event_the_log_starts_empty():  # the sequence numbers of the rest hold
+    engagement_id, opened = start()
+    assert opened.head() == 0 and opened.events() == []
+    opened.close()
+
+
+def test_an_interrupted_first_event_leaves_no_schema(monkeypatch):
+    engagement_id = new_engagement_id()
+    real = log.iso_z
+
+    def dying(moment):
+        monkeypatch.setattr(log, "iso_z", real)  # once
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(log, "iso_z", dying)
+    first = ("engagement:started", Actor.ENGINE, "n", Note(text="a"))
+    with pytest.raises(KeyboardInterrupt):
+        open_log(engagement_id, "rwc", lambda: FIXED, first)
+    with pytest.raises(AgentAborted) as caught:  # the control's twin: no tables at all
+        open_log(engagement_id, "rw")
+    assert str(caught.value) == "event_log_corrupt:schema"

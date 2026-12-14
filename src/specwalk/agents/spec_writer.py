@@ -2,7 +2,9 @@
 
 A proposer: it builds the prompt and names the schema, and never parses, calls or records. The
 model writes a goal, requirements that cite finding IDs, and open questions, and nothing else:
-code writes every number, count, locator and fingerprint of the document (`spec_md`).
+code writes the numbers, counts, locators and fingerprints of the document's data sections
+(`spec_md`). The prompt asks for no numbers and the fold refuses most; that is a limit, not a
+proof (`p99%` passes), so `spec_md` labels the model's text (ADR 0058).
 
 The caps and the prose rule below also sit in `state.py`, which a proposer can't import: tests
 hold them equal."""

@@ -28,13 +28,13 @@ from support_agents import (
     question,
     scripted,
 )
-from test_agents_engine import STARTED, H, begun, charge, done, ev, stop
+from test_agents_engine import STARTED, H, begun, begun_small, charge, done, ev, fold, spent, stop
 from test_agents_scouting import SCOUT_DONE, found, scharge
 
 from specwalk.agents import engine, experiment, fingerprint, interviewer, state
 from specwalk.agents.errors import AgentAborted
 from specwalk.agents.log import open_log
-from specwalk.agents.state import Budget, fold
+from specwalk.agents.state import Budget
 from specwalk.rag import config, diagnostics, run
 from specwalk.rag.diagnostics import BASELINE, make_bench
 from specwalk.rag.retrieve import FakeEmbedder
@@ -392,6 +392,10 @@ def measured(cand=None, verdict="improved", actor="engine"):
 BASELINE_EVENT = ev("engine", "baseline_measured", BASE, "experimenting:baseline")
 SCOUTED = [begun(), charge(), done(), scharge(0), found(0), SCOUT_DONE]
 AT_BASELINE = [*SCOUTED, BASELINE_EVENT]
+# the small budget (one experiment call) with the call spent: the legal base of a stop
+SCOUTED_SMALL = [begun_small(), charge(), done(), scharge(0), found(0), SCOUT_DONE]
+SPENT = [*SCOUTED_SMALL, BASELINE_EVENT, *spent("experiment", xstep(0), 1)]
+EXPERIMENT_STOP = stop("budget_exhausted", "experiment_calls")
 PROPOSED = [*AT_BASELINE, xcharge(), xpropose()]
 VALID = [*PROPOSED, measured()]
 
@@ -415,13 +419,7 @@ def test_a_valid_experiment_log_folds_and_each_phase_has_its_own_counts():
     assert refused.proposed is not None and refused.charges == 2 and refused.rejections == 0
     unsupported = [xcharge(), xreject(0, "intervention_unsupported", None)]
     assert fold([*AT_BASELINE, *unsupported]).last_rejection == "intervention_unsupported"
-    stopped = ev(
-        "engine",
-        "engagement_stopped",
-        {"reason": "budget_exhausted", "counter": "experiment_calls"},
-        "engagement:stopped",
-    )
-    assert fold([*AT_BASELINE, stopped]).phase == "stopped"
+    assert fold([*SPENT, EXPERIMENT_STOP]).phase == "stopped"  # a stop the engine would make
     reweight = candidate(bm25_weight=2.5)
     ok = [*AT_BASELINE, xcharge(), xpropose(0, "reweight_fusion", 2.5), measured(reweight)]
     assert fold(ok).phase == "specifying"  # the control: the other runnable row
@@ -506,16 +504,23 @@ PLANTS = {
         ev("experiment", "experiment_proposed", xpropose().payload, "x:proposal"),
     ],
     "an experiment charge after the measurement": [*VALID, xcharge(1)],
-    "a stop under the wrong counter": [
-        *AT_BASELINE,
-        ev(
-            "engine",
-            "engagement_stopped",
-            {"reason": "budget_exhausted", "counter": "scout_calls"},
-            "engagement:stopped",
-        ),
+    "a stop under the wrong counter": [*SPENT, stop("budget_exhausted", "scout_calls")],
+    "a stop with no counter for a budget": [*SPENT, stop("budget_exhausted", None)],
+    "a budget stop before the baseline": [*SCOUTED_SMALL, EXPERIMENT_STOP],
+    "a budget stop with a charge to spare": [*AT_BASELINE, EXPERIMENT_STOP],
+    "a budget stop after the proposal": [
+        *SCOUTED_SMALL,
+        BASELINE_EVENT,
+        xcharge(),
+        xpropose(),
+        EXPERIMENT_STOP,
     ],
-    "a stop with no counter for a budget": [*AT_BASELINE, stop("budget_exhausted", None)],
+    "a budget stop with the call open": [
+        *SCOUTED_SMALL,
+        BASELINE_EVENT,
+        xcharge(),
+        EXPERIMENT_STOP,
+    ],
     "a measured candidate before a baseline": [*SCOUTED, measured()],
     "an interviewer phase_done in the experiment": [*AT_BASELINE, done()],
 }

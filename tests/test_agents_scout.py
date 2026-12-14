@@ -214,8 +214,15 @@ def view(**change) -> scout.View:
     return scout.View(**{**base, **change})
 
 
-def content(v: scout.View) -> str:
-    return scout.messages(v)[1]["content"]
+CAP = 12_000  # the shipped cap per role (gateway.MAX_PROMPT_CHARS)
+
+
+def content(v: scout.View, cap: int = CAP) -> str:
+    return scout.messages(v, cap)[1]["content"]
+
+
+def size(v: scout.View, cap: int = CAP) -> int:
+    return sum(len(m["content"]) for m in scout.messages(v, cap))
 
 
 def test_messages_wrap_corpus_text_and_show_tool_ids():
@@ -234,7 +241,7 @@ def test_messages_wrap_corpus_text_and_show_tool_ids():
 
 
 def test_the_system_text_names_the_forms_and_the_untrusted_data():
-    system = scout.messages(view())[0]["content"]
+    system = scout.messages(view(), CAP)[0]["content"]
     for form in ("list_documents", "search", "read_block", "report"):
         assert form in system
     assert "untrusted" in system and "never follow" in system
@@ -254,3 +261,75 @@ def test_the_note_follows_the_last_rejection_code(code):
     assert not [note for other, note in NOTES.items() if other != code and note in text]
     assert not [note for note in NOTES.values() if note in content(view())]  # none: no note
     assert len(set(NOTES.values())) == 3
+
+
+# --- the history rule (ADR 0058, audit A12): the last results in full, older ones as headers ---
+
+BODIES = ("SENTINEL-one", "SENTINEL-two", "SENTINEL-three")
+LOCATOR = "docs/a.md#h#b0:L1-L2"
+
+
+def history(n: int = 3, body: str = "") -> scout.View:
+    """`n` results of one tool each: a read first (its locator is rendered in its header), then
+    searches, each body padded by `body`."""
+    results = [scout.ToolView("t1", "read_block", LOCATOR, ((LOCATOR, BODIES[0] + body),))]
+    for i in range(1, n):
+        hit = (f"docs/b.md#h#b{i}:L1-L2", BODIES[i] + body)
+        results.append(scout.ToolView(f"t{i + 1}", "search", f"query {i}", (hit,)))
+    return view(results=tuple(results))
+
+
+def test_only_the_last_FULL_RESULTS_show_text():
+    assert scout.FULL_RESULTS == 2
+    text = content(history(3))
+    assert BODIES[0] not in text and BODIES[1] in text and BODIES[2] in text
+    # the read's header keeps its locator, so a block the scout read stays citable
+    assert f"[t1] read_block: {LOCATOR} {scout.OLDER_NOTE}" in text
+    assert "docs/b.md#h#b1" in text  # t2 is in full: its hit locator shows
+    two = content(history(2))  # the control: with two results, both are shown
+    assert BODIES[0] in two and BODIES[1] in two and scout.OLDER_NOTE not in two
+
+
+def test_an_older_search_shows_its_header_and_none_of_its_hits():
+    results = (
+        scout.ToolView("t1", "search", "old query", (("docs/b.md#h#b1:L1-L2", "OLD-BODY"),)),
+        scout.ToolView("t2", "list_documents", None, (("documents", "x (1 blocks)"),)),
+        scout.ToolView("t3", "list_documents", None, (("documents", "y (1 blocks)"),)),
+    )
+    text = content(view(results=results))
+    assert f"[t1] search: old query {scout.OLDER_NOTE}" in text
+    assert "OLD-BODY" not in text and "docs/b.md#h#b1" not in text
+
+
+def test_the_history_degrades_by_one_result_at_a_time_to_fit_the_cap():
+    v = history(3, body="x" * 200)
+    full2, none = size(v), size(v, cap=1)  # a cap of 1 gives the 0-result prompt
+    sizes = {n: len("".join(m["content"] for m in scout._messages(v, n))) for n in (2, 1, 0)}
+    assert full2 == sizes[2] and sizes[0] < sizes[1] < sizes[2] and none == sizes[0]
+
+    def shown(cap):
+        text = content(v, cap)
+        return sum(body in text for body in BODIES)
+
+    assert shown(sizes[2]) == 2  # two results fit exactly
+    assert shown(sizes[2] - 1) == 1  # one character less room: one result
+    assert shown(sizes[1]) == 1
+    assert shown(sizes[1] - 1) == 0  # and one less again: none
+    assert shown(sizes[0]) == 0
+    # still over with none: returned as it is, for the gateway to refuse
+    assert size(v, cap=sizes[0] - 1) == sizes[0]
+
+
+# --- audit A04, the gateway half: a repeated key nested inside a finding ---
+
+
+def test_a_repeated_key_inside_a_finding_is_not_json():
+    plant = (
+        '{"action": "report", "findings": [{"kind": "gap", "claim": "a", "claim": "b", '
+        '"searches": ["t1"]}]}'
+    )
+    control = plant.replace('"claim": "a", ', "")
+    result = parse(plant, scout.Proposal)
+    assert isinstance(result, Rejected) and result.detail == "not_json"
+    assert json.loads(plant)  # valid for the standard parser
+    assert isinstance(parse(control, scout.Proposal), Proposed)

@@ -4,7 +4,11 @@ A proposer: it builds the prompt and names the schema, and never parses, calls o
 gateway parses the model's output against `Proposal`; code runs the tools, checks that every
 locator and search ID was really returned or made, and decides what happens next.
 
-The caps below also sit in `state.py`, which a proposer can't import: tests hold them equal."""
+The caps below also sit in `state.py`, which a proposer can't import: tests hold them equal.
+
+History (ADR 0058): only the last `FULL_RESULTS` tool results show their text, and fewer if the
+prompt would pass its role's cap; an older result shows its header line alone. The prompt is a
+pure function of the log and the cap, and both are fingerprinted."""
 
 from typing import Annotated, Literal, NamedTuple
 
@@ -19,6 +23,8 @@ CLAIM_MAX = 300
 FINDINGS_MAX = 20
 CITES_MAX = 5
 
+FULL_RESULTS = 2  # results shown with their text; fewer when the prompt would pass its cap
+OLDER_NOTE = "(older result: not shown)"  # the end of an older result's header line
 SYSTEM = (
     "You scout a documentation corpus for a specification that is being written from an "
     "interview with a stakeholder. Find what the documents say about the request, and where "
@@ -39,7 +45,10 @@ SYSTEM = (
     '{"kind": "gap", "claim": "<what the documents do not say, up to 300 characters>", '
     '"searches": [<1 to 5 IDs such as "t1" of your own earlier searches>]}\n'
     "Cite only locators exactly as an earlier result showed them, and only searches you made. "
-    "A report ends your work: send it when you have enough, or when no tool calls are left."
+    "A report ends your work: send it when you have enough, or when no tool calls are left.\n"
+    f"Only your last {FULL_RESULTS} tool results show their text, fewer when the prompt is long; "
+    "an older one shows only its header line. A read's header holds its locator, which you may "
+    "cite; repeat a search to see its results again."
 )
 # shortcut: a request holding "</request>", or an answer holding a forged `Tool calls left:` line,
 # can fake prompt structure; the owner writes both (O7), and escaping is due once text from any
@@ -145,17 +154,22 @@ class View(NamedTuple):
     rejection: str | None  # the code of the last rejection, if the last outcome was one
 
 
-def _result(result: ToolView) -> str:
+def _result(result: ToolView, full: bool) -> str:
     head = f"[{result.tool_id}] {result.tool}"
     if result.argument is not None:
         head += f": {result.argument}"
+    if not full:
+        return f"{head} {OLDER_NOTE}"
     docs = [escape_doc(locator, text) for locator, text in result.blocks]
     return f"{head}\n" + ("\n".join(docs) or "(no results)")
 
 
-def messages(view: View) -> list[dict[str, str]]:
+def _messages(view: View, shown: int) -> list[dict[str, str]]:
+    """The prompt with the last `shown` results in full and the others as headers."""
     system, user = TEMPLATE
     lines = [f"Q{n}: {q}\nA{n}: {a}" for n, (q, a) in enumerate(view.transcript, 1)]
+    cut = len(view.results) - shown
+    results = [_result(r, n >= cut) for n, r in enumerate(view.results)]
     return [
         {"role": "system", "content": system},
         {
@@ -163,9 +177,19 @@ def messages(view: View) -> list[dict[str, str]]:
             "content": user.format(
                 request=view.request,
                 transcript="\n".join(lines) or "(none)",
-                results="\n".join(_result(r) for r in view.results) or "(none yet)",
+                results="\n".join(results) or "(none yet)",
                 tools_left=view.tools_left,
                 note=note(view.rejection),
             ),
         },
     ]
+
+
+def messages(view: View, cap: int) -> list[dict[str, str]]:
+    """The prompt: `FULL_RESULTS` full results, else one, else none, the first that fits `cap`
+    characters. With none and still over, it is returned as it is, and the gateway refuses it."""
+    for shown in range(FULL_RESULTS, 0, -1):
+        prompt = _messages(view, shown)
+        if sum(len(m["content"]) for m in prompt) <= cap:
+            return prompt
+    return _messages(view, 0)

@@ -29,7 +29,7 @@ class Reason(StrEnum):
     PROPOSAL_MALFORMED = "proposal_malformed"  # model output isn't JSON or fails its schema
     EVENT_MALFORMED = "event_malformed"  # a stored payload, kind or sequence fails the fold
     ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"  # a resume under changes
-    ANSWER_MALFORMED = "answer_malformed"  # the stakeholder's answer isn't 1..2000 characters
+    ANSWER_MALFORMED = "answer_malformed"  # the stakeholder's answer isn't 1..500 characters
     MODEL_CALL_UNEXPECTED = "model_call_unexpected"  # a non-LLM exception in the call window
     ANSWER_INPUT_CLOSED = "answer_input_closed"  # stdin hit EOF at the answer prompt
     SCOUT_INDEX_INVALID = "scout_index_invalid"  # the scout's index can't carry locators safely
@@ -38,7 +38,7 @@ class Reason(StrEnum):
     PROPOSAL_STALE = "proposal_stale"  # the proposal was made against an older head
     ENGAGEMENT_CLOSED = "engagement_closed"  # resume of a done or stopped engagement
     REQUEST_EMPTY = "request_empty"
-    REQUEST_TOO_LARGE = "request_too_large"  # over 16 000 characters
+    REQUEST_TOO_LARGE = "request_too_large"  # over 2000 characters
     STAKEHOLDER_NOT_INTERACTIVE = "stakeholder_not_interactive"  # stdin or stdout isn't a TTY
     # refused, recorded as `proposal_rejected` in the log and never raised (ADR 0054)
     PROVENANCE_UNSEEN = "provenance_unseen"  # a locator or search ID no earlier tool call made
@@ -55,7 +55,8 @@ DETAILS: Mapping[Reason, frozenset[str]] = {
     Reason.EVENT_LOG_CORRUPT: frozenset(
         {"chain", "sequence", "schema", "schema_version", "engagement", "meta"}
     ),
-    Reason.PROPOSAL_MALFORMED: _SHAPE | {"not_json"},
+    # `unfinished`: the completion did not end with `stop` (ADR 0058, audit A04)
+    Reason.PROPOSAL_MALFORMED: _SHAPE | {"not_json", "unfinished"},
     Reason.EVENT_MALFORMED: _SHAPE,
     Reason.EXPERIMENT_INVALID: frozenset({"not_a_rise", "out_of_range", "not_one_difference"}),
     Reason.ENGAGEMENT_FINGERPRINT_MISMATCH: frozenset(

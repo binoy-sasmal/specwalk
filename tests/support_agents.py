@@ -115,8 +115,9 @@ def finished(result):
     return result._replace(spec_sha256=None)
 
 
-def completion(item: str | BaseException) -> Completion | BaseException:
-    return Completion(item, "stop") if isinstance(item, str) else item
+def completion(item: str | BaseException, finish: str | None = "stop"):
+    """A scripted reply. `finish` is the provider's finish reason (None only to plant one)."""
+    return Completion(item, finish) if isinstance(item, str) else item  # type: ignore[arg-type]
 
 
 def scripted(*items: str | BaseException) -> FakeAdapter:

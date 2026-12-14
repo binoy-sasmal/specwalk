@@ -1,8 +1,9 @@
 """The gateway: the only place in `agents/` that calls a model (ADR 0050, ADR 0052).
 
 It resolves roles once, charges a call before making it, parses the output against a STRICT
-schema and records what went wrong. Models propose and code decides: the budget is enforced here,
-outside any prompt. Errors carry fixed codes only and are raised outside any `except`."""
+schema and records what went wrong. Models propose and code decides: the budget and the size of
+a prompt are enforced here, outside any prompt. Errors carry fixed codes only and are raised
+outside any `except`."""
 
 import hashlib
 import json
@@ -13,7 +14,7 @@ from pydantic import BaseModel
 from specwalk.agents.errors import AgentAborted, Reason, validated
 from specwalk.agents.log import Actor, Log
 from specwalk.agents.state import ModelCallAborted, ModelCallCharged, State
-from specwalk.llm.base import LlmAborted, LlmRefused, Role
+from specwalk.llm.base import PROPOSAL_FINISH, LlmAborted, LlmRefused, Role
 from specwalk.llm.registry import Registry, ResolvedRole, load_registry, resolve
 from specwalk.rag.runner import call_with_retries
 
@@ -32,15 +33,39 @@ class Rejected(NamedTuple):
 
 NO_OUTPUT = "no_output"  # every attempt hit a service error
 BUDGET_EXHAUSTED = "budget_exhausted"  # the call budget is spent, so no call was made
+PROMPT_TOO_LARGE = "prompt_too_large"  # the prompt is over its role's cap, so no call was made
 type Outcome = Proposed | Rejected | str
+
+# The most characters one request may hold, per role (ADR 0058, audit A12). It bounds a single
+# request, not throughput: pacing is the runner's `Retry-After` handling (ADR 0057). Characters
+# stand in for tokens at roughly 3 to 1, which is unverified; code-heavy or non-ASCII text costs
+# more. The cap is in `bindings()`, so changing it changes the fingerprint's `roles`.
+MAX_PROMPT_CHARS = {role: 12_000 for role in ROLES}
+
+
+def prompt_chars(messages: list[dict[str, str]]) -> int:
+    return sum(len(m["content"]) for m in messages)
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Every object of the JSON, at any depth: a repeated key is an error, not a last-wins."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key")
+    return dict(pairs)
 
 
 def parse(text: str, schema: type[BaseModel]) -> Proposed | Rejected:
-    """JSON in the text, checked against `schema`; a failure is a rejection with the hash only."""
-    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    """JSON in the text, checked against `schema`; a failure is a rejection with the hash only.
+    A repeated key anywhere in the JSON is `not_json` (audit A04)."""
+    digest = _digest(text)
     data, bad = None, False
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_unique)
     except (ValueError, RecursionError):  # RecursionError: deeply nested output
         bad = True
     if bad:
@@ -94,6 +119,7 @@ class Gateway:
                     if r.binding.training_cutoff is None
                     else r.binding.training_cutoff.isoformat()
                 ),
+                "max_prompt_chars": MAX_PROMPT_CHARS[role],
             }
             for role, r in self._roles.items()
         }
@@ -109,12 +135,16 @@ class Gateway:
         limit: int,
     ) -> Outcome:
         """Charge, call, parse. A call already charged without an outcome is a replay: it is
-        repeated without a budget check or a new charge (ADR 0050, the uncounted call)."""
+        repeated without a budget or size check or a new charge (ADR 0050, the uncounted call).
+        A prompt over its role's cap is refused before the charge: it is built from the log and
+        the cap, so a replay of a charged call already passed."""
         k = state.aborts
         call_id = f"{step}:call:{k}"
         if not state.open_call:
             if state.charges >= limit:
                 return BUDGET_EXHAUSTED
+            if prompt_chars(messages) > MAX_PROMPT_CHARS[actor.value]:
+                return PROMPT_TOO_LARGE
             record(log, call_id, actor, "model_call_charged", ModelCallCharged(step_id=step, k=k))
         completion, failure, caught = None, None, None
         try:
@@ -129,4 +159,8 @@ class Gateway:
             if caught is not None:
                 raise caught
             raise AgentAborted(Reason.MODEL_CALL_UNEXPECTED)
-        return NO_OUTPUT if completion is None else parse(completion.text, schema)
+        if completion is None:
+            return NO_OUTPUT
+        if completion.finish_reason not in PROPOSAL_FINISH:  # cut off or filtered: never parsed
+            return Rejected("unfinished", _digest(completion.text))
+        return parse(completion.text, schema)

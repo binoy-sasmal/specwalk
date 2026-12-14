@@ -7,6 +7,7 @@ import json
 import re
 
 import pytest
+from markdown_it import MarkdownIt
 from support_agents import (
     BENCH,
     CORPUS,
@@ -24,7 +25,7 @@ from support_agents import (
 )
 from test_agents_scouting import R0, R1, TOOLS, contradiction, evidence, gap
 
-from specwalk.agents import engine, interviewer, scout, spec_md
+from specwalk.agents import engine, interviewer, scout, spec_md, spec_writer
 from specwalk.agents.errors import AgentAborted
 from specwalk.agents.gateway import Rejected, parse
 from specwalk.agents.log import open_log
@@ -148,16 +149,49 @@ def test_every_number_comes_from_the_records(monkeypatch):
     assert f"- Question set: {count} questions, sha256 " in text
 
 
-def test_the_model_never_writes_a_number_so_the_file_digits_are_code_or_owner_text(monkeypatch):
-    run = Run(monkeypatch, request="plain", question="Who", answer="plain", claim="plain")
-    text = run.render()
-    allowed = r"^(- (Documents|Blocks|Tool|Change|Baseline|Candidate|Verdict|Question set|Corpus|"
-    allowed += (
-        r"Request|Spec draft|Render|Engagement|R\d+ cites|f\d+ \(|Question \d|Answer \d|R\d+:))"
+def test_digits_sit_only_in_code_written_lines_or_in_quoted_and_requirement_lines(monkeypatch):
+    # audit A10: code writes the numbers of three sections; a number in a claim is the model's
+    run = Run(
+        monkeypatch, request="plain", question="Who", answer="plain", claim="Retries run 3 times"
     )
+    text = run.render()
+    allowed = r"^(> |- (Documents|Blocks|Tool|Change|Baseline|Candidate|Verdict|Question set|"
+    allowed += r"Corpus|Request|Spec draft|Render|Engagement|R\d+ cites|f\d+ \(|Question \d|"
+    allowed += r"Answer \d|R\d+:))"
     for line in text.split("\n"):
         if re.search(r"\d", line) and line not in spec_md.TEMPLATE:
-            assert re.match(allowed, line), line  # a digit only on a code-written line
+            assert re.match(allowed, line), line  # a digit only on a code line or a quoted one
+    digit_lines = [line for line in text.split("\n") if re.search(r"\d", line)]
+    assert "> Retries run 3 times" in digit_lines  # the control: a model number does get in
+
+
+def test_a_numeric_scout_claim_is_quoted_under_the_claims_label(monkeypatch):
+    run = Run(monkeypatch, claim="Retries run 3 times")
+    findings = run.render().split("## Findings")[1].split("## Data coverage")[0]
+    assert spec_md.CLAIMS in findings and "A number in it is the model's" in spec_md.CLAIMS
+    assert findings.index(spec_md.CLAIMS) < findings.index("> Retries run 3 times")
+
+
+def test_the_limitation_says_which_numbers_code_wrote(monkeypatch):
+    text = Run(monkeypatch).render()
+    limit = "numbers in quoted or model text are not checked"
+    assert limit in text.split("## Limitations")[1] and limit in " ".join(spec_md.LIMITATIONS)
+
+
+def test_a_numeric_requirement_is_refused_and_a_spelled_one_is_labelled(monkeypatch):
+    def drafted(text: str):
+        body = {"goal": "A goal.", "requirements": [{"text": text, "findings": []}]}
+        return parse(json.dumps({**body, "open_questions": []}), spec_writer.Draft)
+
+    refused = drafted("Support Node 20")
+    assert isinstance(refused, Rejected) and refused.detail == "invalid_value"
+    assert not isinstance(drafted("Support Node twenty"), Rejected)  # the control
+    # a documented limit: a digit right after a letter passes, and is labelled, not checked
+    assert not isinstance(drafted("guarantee p99%"), Rejected)
+    run = Run(monkeypatch, text="guarantee p99%")
+    text = run.render()
+    assert text.index(spec_md.REQUIREMENTS) < text.index("- R1: guarantee p99%")
+    assert spec_md.QUESTIONS in text and text.index(spec_md.QUESTIONS) < text.index("- Which teams")
 
 
 # --- model and owner text can't forge structure ---
@@ -190,7 +224,7 @@ def test_model_and_owner_text_cannot_forge_structure(monkeypatch):
     run = hostile_run(monkeypatch)
     text = run.render()
     assert structure_problems(text) == []
-    assert "> 1\\. first" in text and ">   22\\) second" in text  # no numbered list
+    assert "> 1\\. first" in text and "> &#32;&#32;22\\) second" in text  # no numbered list
     assert "SENTINEL" in text  # the control: the hostile text is in the file, only inert
     assert "\\=\\=\\=" not in text and "> \\===" in text  # `===` is escaped at its start
     assert run.on_disk() == text.encode("utf-8")
@@ -318,3 +352,98 @@ def test_a_missing_or_malformed_record_aborts_event_malformed(monkeypatch):
     unknown = state._replace(draft=drafted.model_copy(update={"requirements": [cited]}))
     with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
         run.render(unknown)  # a citation the report lacks (the fold stops it earlier, too)
+
+
+# --- audit A09: indentation can't open a code block, a list or a quote of its own ---
+
+CODE_LIKE = [
+    "    code",
+    "\tcode",
+    "  - nested",
+    "   # h",
+    "<div>x</div>",
+    "1. x",
+    "```",
+    "---",
+    "> q",
+]
+FORBIDDEN = {"code_block", "fence", "html_block", "hr", "ordered_list_open"}
+FORBIDDEN_INLINE = {"html_inline", "image", "link_open"}
+
+
+def parse_markdown(text: str):
+    return MarkdownIt("commonmark").parse(text)
+
+
+def structure_of(text: str) -> list[str]:
+    """What a CommonMark parser makes of the document, beyond the fixed structure."""
+    tokens = parse_markdown(text)
+    problems = []
+    headings = [
+        f"{t.markup} {tokens[i + 1].content}"
+        for i, t in enumerate(tokens)
+        if t.type == "heading_open"
+    ]
+    if headings != list(spec_md.HEADINGS):
+        problems.append("headings")
+    quote_depth = list_depth = 0
+    for token in tokens:
+        problems += [token.type] * (token.type in FORBIDDEN)
+        problems += [c.type for c in token.children or [] if c.type in FORBIDDEN_INLINE]
+        if token.type == "blockquote_open":
+            quote_depth += 1
+            problems += ["nested quote"] * (quote_depth > 1 or list_depth > 0)
+        if token.type == "blockquote_close":
+            quote_depth -= 1
+        if token.type == "bullet_list_open":
+            list_depth += 1
+            problems += ["list in a list or a quote"] * (list_depth > 1 or quote_depth > 0)
+        if token.type == "bullet_list_close":
+            list_depth -= 1
+        if quote_depth and token.type not in (
+            "blockquote_open",
+            "blockquote_close",
+            "paragraph_open",
+            "paragraph_close",
+            "inline",
+        ):
+            problems.append(f"{token.type} in a quote")
+    return problems
+
+
+def code_like_state(run: Run):
+    """The records with the code-like lines in every field the owner and the model write."""
+    hostile = "\n".join(CODE_LIKE)
+    draft = run.before.draft
+    assert draft is not None
+    requirement = draft.requirements[0].model_copy(update={"text": CODE_LIKE[0]})
+    texts = [requirement.model_copy(update={"text": line}) for line in CODE_LIKE]
+    draft = draft.model_copy(
+        update={"goal": hostile, "requirements": texts, "open_questions": list(CODE_LIKE)}
+    )
+    started = run.before.started.model_copy(update={"request": hostile})
+    findings = [
+        f.model_copy(update={"finding": f.finding.model_copy(update={"claim": hostile})})
+        for f in run.report.findings
+    ]
+    state = run.before._replace(draft=draft, started=started, transcript=((hostile, hostile),))
+    return state, DataReport(coverage=run.report.coverage, findings=findings)
+
+
+def test_parsed_markdown_has_only_the_fixed_structure(monkeypatch):
+    run = Run(monkeypatch)
+    assert structure_of(run.render()) == []  # the control: an ordinary document
+    state, data = code_like_state(run)
+    text = run.render(state, data)
+    assert structure_of(text) == []
+    assert "&#32;&#32;&#32;&#32;code" in text  # the four spaces are there, as entities
+    assert "SENTINEL" not in text and "<div>" not in text  # nothing raw
+
+
+def test_the_structure_check_bites_when_the_indent_encoding_is_removed(monkeypatch):
+    run = Run(monkeypatch)
+    state, data = code_like_state(run)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(spec_md, "_INDENT", re.compile("(?!)"))  # matches nothing: spaces stay spaces
+        problems = structure_of(run.render(state, data))
+    assert "code_block" in problems

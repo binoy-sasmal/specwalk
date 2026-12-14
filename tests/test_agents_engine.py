@@ -19,6 +19,7 @@ from support_agents import (
     REPORT,
     REQUEST,
     Stakeholder,
+    completion,
     connections,  # noqa: F401  (a fixture)
     finished,
     make_gateway,
@@ -26,12 +27,13 @@ from support_agents import (
     scripted,
 )
 
-from specwalk.agents import engine, fingerprint, interviewer, state
+from specwalk.agents import engine, fingerprint, interviewer, scout, state
+from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason
 from specwalk.agents.gateway import Gateway
-from specwalk.agents.log import open_log
+from specwalk.agents.log import Actor, open_log
 from specwalk.agents.scout_tools import ScoutTools
-from specwalk.agents.state import Budget, fold
+from specwalk.agents.state import RESPONDENT, Budget
 from specwalk.llm import registry
 from specwalk.llm.base import LlmAborted, LlmRefused, ProviderUnavailable
 from specwalk.llm.base import Reason as LlmReason
@@ -40,6 +42,30 @@ from specwalk.rag.diagnostics import BASELINE
 
 pytestmark = pytest.mark.usefixtures("connections", "no_real_embedder")
 SECRET = "SENTINEL-secret-3d9a"
+
+
+def numbered(events):
+    """Hand-built events with the `seq`, `base_seq` and `respondent_id` the log would give them.
+    A real `Event`, or one that already has a `seq`, passes through unchanged."""
+    out = []
+    for i, event in enumerate(events, 1):
+        if isinstance(event, SimpleNamespace) and not hasattr(event, "seq"):
+            respondent = RESPONDENT if event.kind == "answer_recorded" else None
+            event = SimpleNamespace(**vars(event), seq=i, base_seq=i - 1, respondent_id=respondent)
+        out.append(event)
+    return out
+
+
+def fold(events):
+    return state.fold(numbered(events))
+
+
+def tweaked(events, index, **change):
+    """The numbered events with the one at `index` changed: a plant that differs from its
+    control by that field alone."""
+    full = numbered(events)
+    full[index] = SimpleNamespace(**{**vars(full[index]), **change})
+    return full
 
 
 def go(gateway, engagement_id, ask):
@@ -352,21 +378,22 @@ def test_a_blank_request_is_refused_and_nothing_is_created(monkeypatch, request_
 
 def test_request_size_boundary(monkeypatch):
     gateway = make_gateway(monkeypatch, scripted())
-    assert start(gateway, "x" * 16_000)  # the control: exactly the cap
+    assert state.REQUEST_MAX == 2_000 and state.ANSWER_MAX == 500  # ADR 0058, before: 16 000, 2000
+    assert start(gateway, "x" * 2_000)  # the control: exactly the cap
     created = sorted(p.name for p in run.RUNS_DIR.iterdir())
-    error = raised(start, gateway, "x" * 16_001)
+    error = raised(start, gateway, "x" * 2_001)
     assert isinstance(error, AgentRefused) and error.reason is Reason.REQUEST_TOO_LARGE
     assert sorted(p.name for p in run.RUNS_DIR.iterdir()) == created  # nothing new on refusal
 
 
-@pytest.mark.parametrize("answer", ["", "  \n", "x" * 2001, 7])
+@pytest.mark.parametrize("answer", ["", "  \n", "x" * 501, 7])
 def test_the_engine_rechecks_the_answer(monkeypatch, answer):
     eid, gateway, _ = begin(monkeypatch, ASK, DONE)
     error = raised(go, gateway, eid, Stakeholder(answer))
     assert isinstance(error, AgentAborted) and str(error) == "answer_malformed:invalid_value"
     assert kinds(eid)[-1] == "question_asked"  # nothing was recorded; still resumable
     eid, gateway, _ = begin(monkeypatch, ASK, DONE, REPORT)  # the control: the cap itself passes
-    assert go(gateway, eid, Stakeholder("x" * 2000)).phase == "done"
+    assert go(gateway, eid, Stakeholder("x" * 500)).phase == "done"
 
 
 # --- the fold ---
@@ -426,6 +453,56 @@ def begun():
     return ev("engine", "engagement_started", STARTED, "engagement:started")
 
 
+SMALL = {
+    "interview_calls": 2,
+    "stakeholder_questions": 1,
+    "scout_calls": 2,
+    "tool_calls": 1,
+    "experiment_calls": 1,
+    "spec_calls": 1,
+}
+STARTED_SMALL = {**STARTED, "budget": SMALL}  # boundary logs stay short
+
+
+def begun_with(**budget):
+    """`engagement_started` with the given budget over the plants' usual defaults."""
+    started = {**STARTED, "budget": {**STARTED["budget"], **budget}}  # type: ignore[dict-item]
+    return ev("engine", "engagement_started", started, "engagement:started")
+
+
+def begun_small():
+    return ev("engine", "engagement_started", STARTED_SMALL, "engagement:started")
+
+
+def charged(actor, step, k=0):
+    return ev(actor, "model_call_charged", {"step_id": step, "k": k}, f"{step}:call:{k}")
+
+
+def aborts(actor, step, k=0):
+    payload = {"step_id": step, "k": k, "code": "provider_request_rejected"}
+    return ev(actor, "model_call_aborted", payload, f"{step}:call:{k}:aborted")
+
+
+def spent(actor, step, calls):
+    """`calls` charges, each aborted: a phase whose budget is used up with no call open."""
+    return [e for k in range(calls) for e in (charged(actor, step, k), aborts(actor, step, k))]
+
+
+def ireject(n=0, code="proposal_malformed", detail="not_json"):
+    payload = {"code": code, "detail": detail, "output_sha256": H}
+    return ev("interviewer", "proposal_rejected", payload, f"interviewer:interviewing:{n}:rejected")
+
+
+QUESTIONS_DONE = ev(
+    "engine",
+    "phase_done",
+    {"phase": "interviewing", "reason": "questions_exhausted"},
+    "interviewing:done",
+)
+# a budget spent in the interviewing phase: the legal base for a `budget_exhausted` stop
+INT_SPENT = [begun_small(), *spent("interviewer", STEP, 2)]
+
+
 def valid():
     return [begun(), charge(), asked(), answer()]
 
@@ -439,7 +516,7 @@ def test_a_valid_log_folds_and_continues():  # the control for every plant below
     assert fold(finished).outcomes == 0 and fold(finished).charges == 0  # its own counts
     assert fold([*valid(), charge(1)]).open_call and fold([*valid(), charge(1)]).charges == 2
     assert fold([begun(), charge(), asked()]).phase == "awaiting_answer"
-    assert fold([*valid(), stop()]).phase == "stopped"
+    assert fold([*INT_SPENT, stop()]).phase == "stopped"  # a stop the engine would have made
 
 
 # a valid charge payload, in order, by an actor the interviewing phase doesn't allow it to
@@ -460,7 +537,7 @@ PLANTS = {
         done(event_id="interviewer:interviewing:1:proposal"),
         charge(2),
     ],  # fmt: skip
-    "an event after engagement_stopped": [*valid(), stop(), charge(1)],
+    "an event after engagement_stopped": [*INT_SPENT, stop(), charge(2)],
     "a step number that jumps": [begun(), charge(5)],
     "a charge number that jumps": [begun(), charge(0, 1)],
     "a charge with the wrong event ID": [
@@ -479,6 +556,128 @@ PLANTS = {
 def test_fold_aborts_on_a_planted_sequence(plant):
     error = raised(fold, PLANTS[plant])
     assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
+
+
+# --- audit A01: the fold enforces what the engine enforces ---
+# each pair is (plant, control): the control is legal, and the plant differs by the one defect
+
+I = "interviewer"  # noqa: E741  (the actor, as a one-letter name for the tables)
+S0 = "interviewer:interviewing:0"
+SQ2 = begun_with(stakeholder_questions=2)
+THREE_REJECTED = [begun(), charge(0), ireject(0), charge(1), ireject(1), charge(2), ireject(2)]
+A01 = {
+    "a charge past the call budget": (
+        [*INT_SPENT, charged(I, STEP, 2)],  # a third charge of two
+        INT_SPENT[:-1],  # the control: the second charge folds
+    ),
+    "a charge after three malformed outputs": (
+        [*THREE_REJECTED, charge(3)],
+        THREE_REJECTED[:-1],  # the control: the charge after two
+    ),
+    "a charge when every question is asked": (
+        [SQ2, charge(0), asked(0, 1), answer(1), charge(1), asked(1, 2), answer(2), charge(2)],
+        [SQ2, charge(0), asked(0, 1), answer(1), charge(1)],  # one question left
+    ),
+    "questions_exhausted with none asked": (
+        [begun_small(), QUESTIONS_DONE],
+        [begun_small(), charged(I, S0), asked(0, 1), answer(1), QUESTIONS_DONE],
+    ),
+    "a budget stop with a charge to spare": (
+        [begun_small(), *spent(I, S0, 1), stop()],
+        [*INT_SPENT, stop()],
+    ),
+    "a budget stop with a call open": (
+        [begun_small(), *spent(I, S0, 1), charged(I, S0, 1), stop()],
+        [*INT_SPENT, stop()],
+    ),
+    "a budget stop with every question asked": (
+        [begun_small(), *spent(I, S0, 1), charged(I, S0, 1), asked(0, 1), answer(1), stop()],
+        [*INT_SPENT, stop()],
+    ),
+    "a malformed_limit stop after two": (
+        [begun(), charge(0), ireject(0), charge(1), ireject(1), stop("malformed_limit", None)],
+        [*THREE_REJECTED, stop("malformed_limit", None)],
+    ),
+    "a no_output stop with no call open": (
+        [begun(), stop("no_output", None)],
+        [begun(), charge(0), stop("no_output", None)],
+    ),
+    "a prompt_too_large stop with a call open": (
+        [begun(), charge(0), stop("prompt_too_large", None)],
+        [begun(), stop("prompt_too_large", None)],
+    ),
+    "a prompt_too_large stop with the budget spent": (
+        [*INT_SPENT, stop("prompt_too_large", None)],
+        [begun_small(), *spent(I, S0, 1), stop("prompt_too_large", None)],
+    ),
+    "a stop naming a counter it doesn't use": (
+        [begun(), charge(0), stop("no_output", "interview_calls")],
+        [begun(), charge(0), stop("no_output", None)],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", A01)
+def test_the_fold_refuses_what_the_engine_would_not_have_done(name):
+    plant, control = A01[name]
+    assert fold(control)  # the legal boundary log folds
+    error = raised(fold, plant)
+    assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
+
+
+def test_the_boundary_controls_are_the_ones_the_engine_reaches():
+    assert fold(INT_SPENT[:-1]).charges == 2  # charge number `limit`
+    assert fold([*INT_SPENT, stop()]).reason == "budget_exhausted"
+    assert fold([*THREE_REJECTED, stop("malformed_limit", None)]).reason == "malformed_limit"
+    assert fold([begun(), stop("prompt_too_large", None)]).reason == "prompt_too_large"
+    assert fold([begun(), charge(0), stop("no_output", None)]).reason == "no_output"
+    assert fold([SQ2, charge(0), asked(0, 1), answer(1), charge(1)]).questions_asked == 1
+
+
+def test_seq_base_and_respondent_are_checked_by_the_fold_itself():
+    log = [begun(), charge(), asked(), answer()]
+    assert fold(log).seq == 4  # the control: 1..n, base one below, the terminal on the answer only
+    gap, repeat = numbered(log), numbered(log)
+    gap[2] = SimpleNamespace(**{**vars(gap[2]), "seq": 4, "base_seq": 3})  # 1, 2, 4, 4
+    repeat[2] = SimpleNamespace(**{**vars(repeat[2]), "seq": 2, "base_seq": 1})  # 1, 2, 2, 4
+    for plant in (
+        gap,
+        repeat,
+        tweaked(log, 1, base_seq=2),  # base is its own seq, not the head
+        tweaked(log, 3, respondent_id=None),  # an answer with nobody behind it
+        tweaked(log, 1, respondent_id="terminal"),  # a charge with a respondent
+        tweaked(log, 3, respondent_id="someone"),
+    ):
+        error = raised(state.fold, plant)
+        assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
+    assert state.fold(tweaked(log, 1, base_seq=1)).seq == 4  # the control: base is seq - 1
+
+
+def started_event(**change):
+    return ev("engine", "engagement_started", {**STARTED, **change}, "engagement:started")
+
+
+def test_the_started_request_is_checked_against_its_gate_and_its_hash():
+    true = hashlib.sha256(("x" * state.REQUEST_MAX).encode()).hexdigest()
+    ok = started_event(request="x" * state.REQUEST_MAX, request_sha256=true)
+    assert fold([ok]).started.request == "x" * state.REQUEST_MAX  # the control: exactly the cap
+    blank = hashlib.sha256(b"  ").hexdigest()
+    over = "x" * (state.REQUEST_MAX + 1)
+    plants = [
+        started_event(request="another text"),  # the hash of "r"
+        started_event(request="  ", request_sha256=blank),
+        started_event(request=over, request_sha256=hashlib.sha256(over.encode()).hexdigest()),
+    ]
+    for plant in plants:
+        assert str(raised(fold, [plant])) == "event_malformed:invalid_value"
+
+
+def test_a_lone_surrogate_request_hashes_the_way_the_engine_does():
+    request = "a\ud800b"
+    assert (
+        state.request_sha256(request)
+        == hashlib.sha256(request.encode("utf-8", "surrogatepass")).hexdigest()
+    )
 
 
 def test_fold_aborts_on_a_planted_payload():
@@ -621,7 +820,9 @@ def test_the_key_value_is_not_fingerprinted_and_never_reaches_the_log(monkeypatc
         "base_url",
         "api_key_env",
         "training_cutoff",
+        "max_prompt_chars",
     }
+    assert roles["max_prompt_chars"] == 12_000  # ADR 0058: the cap is fingerprinted with the role
     assert roles["training_cutoff"] == "2024-06-30"  # ISO date, from the profile's month
 
 
@@ -653,3 +854,132 @@ def test_a_rate_limit_abort_is_recorded_resumable_and_charged_once(monkeypatch):
     assert go(gateway, eid, Stakeholder()).phase == "done"  # the resume completes the step
     charges = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
     assert charges[:2] == ["interviewer:interviewing:0:call:0", "interviewer:interviewing:0:call:1"]
+
+
+# --- audit A01 (startup gap): `start` is one transaction, so no handle lacks its first event ---
+
+
+def test_an_interrupted_start_leaves_no_engagement_without_its_first_event(monkeypatch):
+    from specwalk.agents import log
+
+    handles, real = [], engine.new_engagement_id
+
+    def remembered():
+        handles.append(real())
+        return handles[-1]
+
+    monkeypatch.setattr(engine, "new_engagement_id", remembered)
+    gateway = make_gateway(monkeypatch, scripted())
+    once = log.iso_z
+
+    def dying(moment):
+        monkeypatch.setattr(log, "iso_z", once)  # once only
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(log, "iso_z", dying)
+    assert isinstance(raised(start, gateway, REQUEST), KeyboardInterrupt)
+    error = raised(open_log, handles[0], "rw")  # the spent handle holds no tables at all
+    assert isinstance(error, AgentAborted) and str(error) == "event_log_corrupt:schema"
+    eid = start(gateway, REQUEST)  # the control: an uninterrupted start has its first event
+    assert kinds(eid) == ["engagement_started"]
+    assert fold(events_of(eid)).phase == "interviewing"
+
+
+# --- audit A04, the gateway half: a completion that did not end with `stop` ---
+
+
+@pytest.mark.parametrize("finish", ["length", "content_filter", "tool_calls", None])
+def test_a_completion_that_did_not_stop_is_a_charged_rejection(monkeypatch, finish):
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    adapter.script.insert(0, completion(ASK, finish))  # a valid ASK, but cut off or filtered
+    go(gateway, eid, Stakeholder())
+    events = events_of(eid)
+    rejected = [e for e in events if e.kind == "proposal_rejected"]
+    assert [e.payload["detail"] for e in rejected] == ["unfinished"]
+    assert rejected[0].payload["code"] == "proposal_malformed"
+    assert rejected[0].payload["output_sha256"] == hashlib.sha256(ASK.encode()).hexdigest()
+    assert "question_asked" not in [e.kind for e in events]  # the text was never parsed
+    charged = [e.event_id for e in events if e.kind == "model_call_charged"]
+    assert charged[:2] == ["interviewer:interviewing:0:call:0", "interviewer:interviewing:1:call:0"]
+    assert interviewer.INVALID_NOTE in adapter.calls[1][1]["content"]  # and it is noted
+
+
+def test_the_control_a_stop_completion_gives_the_proposal(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, ASK, DONE, REPORT)
+    go(gateway, eid, Stakeholder("a"))
+    assert "proposal_rejected" not in kinds(eid) and "question_asked" in kinds(eid)
+
+
+def test_three_length_finishes_in_a_row_end_the_engagement_as_malformed_limit(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, DONE)
+    adapter.script[:0] = [completion(ASK, "length")] * 3
+    result = go(gateway, eid, Stakeholder())
+    assert result == engine.Result("stopped", "malformed_limit", 0)
+    details = [e.payload["detail"] for e in events_of(eid) if e.kind == "proposal_rejected"]
+    assert details == ["unfinished"] * 3
+
+
+# --- audit A12: the prompt cap, per role, checked before the charge (ADR 0058) ---
+
+
+def first_prompt_size(request=REQUEST):
+    view = interviewer.View(
+        request=request, transcript=(), left=Budget().stakeholder_questions, rejections=0
+    )
+    return gateway_module.prompt_chars(interviewer.messages(view))
+
+
+def test_the_prompt_cap_boundary_for_the_interviewer(monkeypatch):
+    size = first_prompt_size()
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "interviewer", size)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    assert go(gateway, eid, Stakeholder()).phase == "done"  # the control: exactly the cap
+    assert len(adapter.calls) >= 1
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "interviewer", size - 1)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    result = go(gateway, eid, Stakeholder())
+    assert result == engine.Result("stopped", "prompt_too_large", 0)
+    assert len(adapter.calls) == 0 and kinds(eid) == ["engagement_started", "engagement_stopped"]
+    assert last(eid).payload == {"reason": "prompt_too_large", "counter": None}
+    assert "model_call_charged" not in kinds(eid)  # nothing was charged and nothing sent
+    error = raised(go, gateway, eid, Stakeholder())  # a stop is final: the engagement is closed
+    assert isinstance(error, AgentRefused) and error.reason is Reason.ENGAGEMENT_CLOSED
+
+
+def test_a_replayed_open_call_skips_the_size_check(monkeypatch):
+    # the call was charged when its prompt passed; the repeat is not judged again
+    gateway = make_gateway(monkeypatch, scripted(DONE))
+    eid = start(gateway, REQUEST)
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "interviewer", 10)
+    prompt = [{"role": "user", "content": "x" * 50}]
+    log = open_log(eid, "rw")
+    try:
+        args = (log, Actor.INTERVIEWER, STEP, prompt, interviewer.Proposal)
+        fresh = gateway.propose(*args, fold([begun()]), 5)
+        assert fresh == gateway_module.PROMPT_TOO_LARGE  # not charged: nothing recorded
+        assert log.head() == 1
+        replay = gateway.propose(*args, fold([begun(), charge()]), 5)
+        assert isinstance(replay, gateway_module.Proposed)  # the open call is repeated
+    finally:
+        log.close()
+
+
+def test_the_cap_and_the_history_rule_are_fingerprinted(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, ASK, DONE, REPORT)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", 13_000)
+    assert str(raised(go, gateway, eid, Stakeholder("a"))) == (
+        "engagement_fingerprint_mismatch:roles"
+    )
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", 12_000)  # back: the control
+    monkeypatch.setattr(scout, "FULL_RESULTS", 3)
+    assert str(raised(go, gateway, eid, Stakeholder("a"))) == (
+        "engagement_fingerprint_mismatch:templates"
+    )
+    monkeypatch.setattr(scout, "FULL_RESULTS", 2)
+    monkeypatch.setattr(scout, "OLDER_NOTE", "(not shown)")
+    assert str(raised(go, gateway, eid, Stakeholder("a"))) == (
+        "engagement_fingerprint_mismatch:templates"
+    )
+    monkeypatch.setattr(scout, "OLDER_NOTE", "(older result: not shown)")
+    assert go(gateway, eid, Stakeholder("a")).phase == "done"

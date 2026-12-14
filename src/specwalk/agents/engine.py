@@ -7,17 +7,20 @@ it died in. The stakeholder is a callback: this module has no terminal of its ow
 Scouting runs after the interview, then the retrieval experiment. Models propose and code
 decides: the tools run here, the budget is checked here, every locator and search ID a model
 names must have been returned or made by an earlier tool call, and a proposed change is checked
-against the catalogue before code measures it."""
+against the catalogue before code measures it.
+
+Every resume replays the logged tool calls through the tools and checks each result against its
+recorded digest, before any step is taken (ADR 0058)."""
 
 import hashlib
 from collections.abc import Callable
 from typing import NamedTuple
 
 from specwalk.agents import experiment, fingerprint, interviewer, scout, spec_md, spec_writer
-from specwalk.agents.errors import AgentAborted, AgentRefused, Reason, validated
+from specwalk.agents.errors import AgentAborted, AgentRefused, Reason, canonical_json, validated
 from specwalk.agents.gateway import (
     BUDGET_EXHAUSTED,
-    NO_OUTPUT,
+    MAX_PROMPT_CHARS,
     Gateway,
     Proposed,
     Rejected,
@@ -29,6 +32,7 @@ from specwalk.agents.state import (
     CLOSED,
     MALFORMED_LIMIT,
     REQUEST_MAX,
+    RESPONDENT,
     AnswerRecorded,
     Budget,
     Coverage,
@@ -49,6 +53,7 @@ from specwalk.agents.state import (
     State,
     ToolCalled,
     fold,
+    request_sha256,
     step_id,
     verdict,
 )
@@ -56,7 +61,6 @@ from specwalk.rag import config, diagnostics
 from specwalk.rag.config import Corpus
 
 type Ask = Callable[[int, int, str], str]  # (question number, of how many, the question) -> answer
-RESPONDENT = "terminal"
 
 
 class Result(NamedTuple):
@@ -92,17 +96,15 @@ def start(
     tools = ScoutTools.build(corpus)
     started = EngagementStarted(  # built first: a failed start leaves its folder behind
         request=request,
-        request_sha256=hashlib.sha256(request.encode("utf-8", "surrogatepass")).hexdigest(),
+        request_sha256=request_sha256(request),
         budget=budget or Budget(),
         malformed_limit=MALFORMED_LIMIT,
         fingerprint=fingerprint.current(gateway.bindings(), tools, bench),
     )
     engagement_id = new_engagement_id()
-    log = open_log(engagement_id, "rwc")
-    try:
-        record(log, "engagement:started", Actor.ENGINE, "engagement_started", started)
-    finally:
-        log.close()
+    first = ("engagement:started", Actor.ENGINE, "engagement_started", started)
+    # one transaction with the schema: an interrupt leaves no handle without its first event
+    open_log(engagement_id, "rwc", first=first).close()
     return engagement_id
 
 
@@ -118,6 +120,8 @@ def run(
         tools = ScoutTools.build(corpus)  # once: the tools are pure, and keep their results
         current = fingerprint.current(gateway.bindings(), tools, bench)
         fingerprint.check(state.started.fingerprint, current)
+        for call in state.tool_calls:  # in any phase: nothing rests on a result that changed
+            _replay(call, tools)
         while state.phase not in CLOSED:
             STEPS[state.phase](gateway, log, state, ask, tools, bench)
             state = fold(log.events())
@@ -186,8 +190,8 @@ def _interview(
     )
     if outcome == BUDGET_EXHAUSTED:
         _stop(log, "budget_exhausted", "interview_calls")
-    elif outcome == NO_OUTPUT:
-        _stop(log, "no_output")
+    elif isinstance(outcome, str):  # no_output or prompt_too_large: the fold checks which
+        _stop(log, outcome)
     elif isinstance(outcome, Rejected):
         _reject(
             log,
@@ -211,21 +215,38 @@ def _interview(
             record(log, f"{step}:proposal", Actor.INTERVIEWER, "phase_done", done)
 
 
-def _replay(call: ToolCalled, tools: ScoutTools) -> scout.ToolView:
-    """A logged tool call run again through the tools, as the prompt shows it. A locator the
-    index lacks, or a search whose hits differ from the logged ones, is `event_malformed`: the
-    log would feed the model text the provenance check never approved."""
-    if call.tool == "list_documents":
+def _view(tool_id: str, tool: str, argument: str | None, tools: ScoutTools) -> scout.ToolView:
+    """A tool run through the tools, as the prompt shows it. `argument` is None, the query or the
+    RAW locator; a locator the index lacks is `event_malformed` (only a stored log can name one)."""
+    if tool == "list_documents":
         listing = "\n".join(f"{doc} ({n} blocks)" for doc, n in tools.documents())
-        return scout.ToolView(call.tool_id, call.tool, None, (("documents", listing),))
-    if call.tool == "search":
-        hits = tools.search(call.argument or "")
-        if [locator for locator, _ in hits] != call.returned:
-            raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
-        return scout.ToolView(call.tool_id, call.tool, call.argument, tuple(hits))
-    raw = call.argument or ""
-    block = tools.block(raw)  # aborts if the index lacks it
-    return scout.ToolView(call.tool_id, call.tool, tools.rendered(raw), (block,))
+        return scout.ToolView(tool_id, tool, None, (("documents", listing),))
+    if tool == "search":
+        return scout.ToolView(tool_id, tool, argument, tuple(tools.search(argument or "")))
+    raw = argument or ""
+    return scout.ToolView(tool_id, tool, tools.rendered(raw), (tools.block(raw),))
+
+
+def _returned(view: scout.ToolView) -> list[str]:
+    """The raw locators the call logs as returned: a listing returns none (its one block is
+    not a locator)."""
+    return [] if view.tool == "list_documents" else [locator for locator, _ in view.blocks]
+
+
+def _result_sha256(view: scout.ToolView) -> str:
+    """The SHA-256 of the canonical JSON of the raw locators and capped texts the tool gave. The
+    tool's name and argument are bound by the event, not by this digest (ADR 0058, audit A02)."""
+    return hashlib.sha256(canonical_json([[loc, text] for loc, text in view.blocks])).hexdigest()
+
+
+def _replay(call: ToolCalled, tools: ScoutTools) -> scout.ToolView:
+    """A logged tool call run again through the tools. The locators it returns and the digest of
+    its result must be the logged ones, else `event_malformed`: the index changed under the log,
+    and the model would be shown text the provenance check never approved."""
+    view = _view(call.tool_id, call.tool, call.argument, tools)
+    if _returned(view) != call.returned or _result_sha256(view) != call.result_sha256:
+        raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+    return view
 
 
 def _scout(
@@ -251,13 +272,14 @@ def _scout(
         tools_left=budget.tool_calls - len(state.tool_calls),
         rejection=state.last_rejection,
     )
+    prompt = scout.messages(view, MAX_PROMPT_CHARS[Actor.SCOUT.value])
     outcome = gateway.propose(
-        log, Actor.SCOUT, step, scout.messages(view), scout.Proposal, state, budget.scout_calls
+        log, Actor.SCOUT, step, prompt, scout.Proposal, state, budget.scout_calls
     )
     if outcome == BUDGET_EXHAUSTED:
         _stop(log, "budget_exhausted", "scout_calls")
-    elif outcome == NO_OUTPUT:
-        _stop(log, "no_output")
+    elif isinstance(outcome, str):  # no_output or prompt_too_large: the fold checks which
+        _stop(log, outcome)
     elif isinstance(outcome, Rejected):
         _reject(log, Actor.SCOUT, step, "proposal_malformed", outcome.detail, outcome.output_sha256)
     elif isinstance(outcome, Proposed):
@@ -306,19 +328,19 @@ def _findings(proposal: scout.Proposal, tools: ScoutTools) -> list[Finding]:
 
 def _tool_call(proposal: scout.Proposal, state: State, tools: ScoutTools, sha: str) -> ToolCalled:
     argument: str | None = None
-    returned: list[str] = []
     if proposal.action == "search":
         argument = proposal.query
-        returned = [locator for locator, _ in tools.search(proposal.query or "")]
     elif proposal.action == "read_block":
         argument = tools.raw(proposal.locator or "")  # the RAW form is what the log keeps
-        returned = [argument or ""]
+    tool_id = f"t{len(state.tool_calls) + 1}"
+    view = _view(tool_id, proposal.action, argument, tools)  # the one view replay rebuilds
     call = {
-        "tool_id": f"t{len(state.tool_calls) + 1}",
+        "tool_id": tool_id,
         "tool": proposal.action,
         "argument": argument,
-        "returned": returned,
+        "returned": _returned(view),
         "output_sha256": sha,
+        "result_sha256": _result_sha256(view),
     }
     # a coded abort, not a bare ValidationError, if a config change let a search outgrow the payload
     return validated(ToolCalled, call, Reason.EVENT_MALFORMED, error=AgentAborted)
@@ -414,8 +436,8 @@ def _experiment(
     actor = Actor.EXPERIMENT
     if outcome == BUDGET_EXHAUSTED:
         _stop(log, "budget_exhausted", "experiment_calls")
-    elif outcome == NO_OUTPUT:
-        _stop(log, "no_output")
+    elif isinstance(outcome, str):  # no_output or prompt_too_large: the fold checks which
+        _stop(log, outcome)
     elif isinstance(outcome, Rejected):
         _reject(log, actor, step, "proposal_malformed", outcome.detail, outcome.output_sha256)
     elif isinstance(outcome, Proposed):
@@ -471,8 +493,8 @@ def _specify(
     actor = Actor.GENERATOR
     if outcome == BUDGET_EXHAUSTED:
         _stop(log, "budget_exhausted", "spec_calls")
-    elif outcome == NO_OUTPUT:
-        _stop(log, "no_output")
+    elif isinstance(outcome, str):  # no_output or prompt_too_large: the fold checks which
+        _stop(log, outcome)
     elif isinstance(outcome, Rejected):
         _reject(log, actor, step, "proposal_malformed", outcome.detail, outcome.output_sha256)
     elif isinstance(outcome, Proposed):

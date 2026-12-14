@@ -29,13 +29,25 @@ from support_agents import (
     scripted,
     search,
 )
-from test_agents_engine import STARTED, H, begun, charge, done, ev, stop
+from test_agents_engine import (
+    STARTED,
+    H,
+    begun,
+    begun_small,
+    charge,
+    done,
+    ev,
+    fold,
+    spent,
+    stop,
+)
 
-from specwalk.agents import engine, interviewer, scout, scout_tools, state
+from specwalk.agents import engine, interviewer, scout, scout_tools, spec_writer, state
+from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted
-from specwalk.agents.log import Actor, open_log
+from specwalk.agents.log import Actor, Log, open_log
 from specwalk.agents.scout_tools import ScoutTools
-from specwalk.agents.state import Budget, ToolCalled, fold
+from specwalk.agents.state import Budget, ToolCalled
 from specwalk.llm.base import ProviderUnavailable
 from specwalk.rag import prompts, run
 from specwalk.rag.config import RagConfig
@@ -165,8 +177,10 @@ def test_the_prompt_shows_each_result_with_its_tool_id_and_untrusted_blocks(monk
     go(gateway, eid)
     last = adapter.calls[-3][1]["content"]  # the scout's last: the experiment and the spec follow
     assert "[t1] list_documents" in last and "[t2] search: quietHours" in last
-    assert f"[t3] read_block: {R0}" in last and "Tool calls left: 13" in last
-    assert f'<doc locator="{R0}">' in last and "docs/options.md (" in last
+    assert f"[t3] read_block: {R0}" in last and "Tool calls left: 5" in last
+    assert f'<doc locator="{R0}">' in last
+    assert f"[t1] list_documents {scout.OLDER_NOTE}" in last  # the oldest of three: header only
+    assert "docs/options.md (" not in last  # the listing's text is gone with it
 
 
 def test_a_long_heading_survives_the_whole_round_trip(monkeypatch):
@@ -379,13 +393,19 @@ def test_a_crash_between_findings_and_phase_done_resumes_to_done_without_a_call(
 # --- replay: the prompt is rebuilt from the log and checked against the index ---
 
 
-def tool_event(tool_id, tool, argument, returned, n=0):
+def true_digest(tool_id, tool, argument, tools=TOOLS):
+    """The result digest a fresh run of the tool gives (the engine's own function)."""
+    return engine._result_sha256(engine._view(tool_id, tool, argument, tools))
+
+
+def tool_event(tool_id, tool, argument, returned, n=0, result=None):
     payload = {
         "tool_id": tool_id,
         "tool": tool,
         "argument": argument,
         "returned": returned,
         "output_sha256": H,
+        "result_sha256": result or true_digest(tool_id, tool, argument),
     }
     return ToolCalled.model_validate(payload), f"scout:scouting:{n}:proposal"
 
@@ -400,7 +420,7 @@ def test_replay_runs_a_logged_call_again_and_checks_it_against_the_index():
 
 def test_replay_aborts_on_a_logged_locator_absent_from_the_index():
     absent, _ = tool_event(
-        "t1", "read_block", "docs/options.md#gone#b9:L1-L2", ["docs/options.md#gone#b9:L1-L2"]
+        "t1", "read_block", "docs/options.md#gone#b9:L1-L2", ["docs/options.md#gone#b9:L1-L2"], 0, H
     )
     error = raised(engine._replay, absent, TOOLS)
     assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
@@ -486,6 +506,8 @@ def test_the_scout_caps_agree_across_the_modules_that_cannot_import_each_other()
 # --- the fold's own checks (it has no corpus: it checks sequence and provenance) ---
 
 INTERVIEWED = [begun(), charge(), done()]  # the interviewer says done: scouting starts
+# the same with the small budget, and the scout's two calls spent: the legal base of a stop
+SCOUT_SPENT = [begun_small(), charge(), done(), *spent("scout", "scout:scouting:0", 2)]
 
 
 def sc(n: int = 0) -> str:
@@ -505,6 +527,7 @@ def tool(n, tool_id, name, argument, returned):
         "argument": argument,
         "returned": returned,
         "output_sha256": H,
+        "result_sha256": H,  # the fold has no corpus: any digest folds, and replay checks it
     }
     return ev("scout", "tool_called", payload, f"{sc(n)}:proposal")
 
@@ -541,7 +564,7 @@ def test_a_valid_scouting_log_folds_to_experimenting():  # the control for every
     assert folded.seen == {"L1", "L2"} and len(folded.tool_calls) == 2
     assert folded.findings is not None and len(folded.findings.findings) == 3
     assert fold(REPORTED).phase == "scouting" and fold(SEARCHED).open_call is False
-    assert fold([*INTERVIEWED, stop("budget_exhausted", "scout_calls")]).phase == "stopped"
+    assert fold([*SCOUT_SPENT, stop("budget_exhausted", "scout_calls")]).phase == "stopped"
     spent = [ONE_TOOL, *SEARCHED[1:], scharge(1), reject(1, "tool_budget_exhausted")]
     assert fold(spent).last_rejection == "tool_budget_exhausted"  # the tools really are spent
 
@@ -662,19 +685,54 @@ PLANTS = {
             "interviewing:done",
         ),
     ],
-    "an interview_calls stop during scouting": [
-        *INTERVIEWED,
-        stop("budget_exhausted", "interview_calls"),
-    ],
-    "a scout_calls stop during interviewing": [begun(), stop("budget_exhausted", "scout_calls")],
-    "a budget stop with no counter": [*INTERVIEWED, stop("budget_exhausted", None)],
-    "a malformed_limit stop with a counter": [*INTERVIEWED, stop("malformed_limit", "scout_calls")],
 }
 
 
 @pytest.mark.parametrize("plant", PLANTS)
 def test_fold_aborts_on_a_planted_scouting_log(plant):
     error = raised(fold, PLANTS[plant])
+    assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
+
+
+# each stop plant is built on a legal boundary state (audit A01, S1): the control is the same log
+# with the right stop, so the plant differs from it by the one defect
+INTERVIEW_SPENT = [begun_small(), *spent("interviewer", "interviewer:interviewing:0", 2)]
+SCOUT_ONE_SPENT = [begun_small(), charge(), done(), *spent("scout", "scout:scouting:0", 1)]
+THREE_REJECTED = [
+    *INTERVIEWED,
+    *[e for n in range(3) for e in (scharge(n), reject(n, "proposal_malformed", "not_json"))],
+]
+SCOUT_STOP = stop("budget_exhausted", "scout_calls")
+STOP_PLANTS = {
+    "an interview_calls stop during scouting": (
+        [*SCOUT_SPENT, stop("budget_exhausted", "interview_calls")],
+        [*SCOUT_SPENT, SCOUT_STOP],
+    ),
+    "a scout_calls stop during interviewing": (
+        [*INTERVIEW_SPENT, SCOUT_STOP],
+        [*INTERVIEW_SPENT, stop()],
+    ),
+    "a budget stop with no counter": (
+        [*SCOUT_SPENT, stop("budget_exhausted", None)],
+        [*SCOUT_SPENT, SCOUT_STOP],
+    ),
+    "a malformed_limit stop with a counter": (
+        [*THREE_REJECTED, stop("malformed_limit", "scout_calls")],
+        [*THREE_REJECTED, stop("malformed_limit", None)],
+    ),
+    "a scout budget stop with a charge to spare": (
+        [*SCOUT_ONE_SPENT, SCOUT_STOP],
+        [*SCOUT_SPENT, SCOUT_STOP],
+    ),
+    "a scout budget stop after the report": ([*REPORTED, SCOUT_STOP], [*SCOUT_SPENT, SCOUT_STOP]),
+}
+
+
+@pytest.mark.parametrize("plant", STOP_PLANTS)
+def test_a_stop_in_scouting_is_refused_unless_the_engine_would_have_made_it(plant):
+    bad, good = STOP_PLANTS[plant]
+    assert fold(good).phase == "stopped"
+    error = raised(fold, bad)
     assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
 
 
@@ -713,3 +771,244 @@ def test_the_interviewer_never_sees_scout_data(monkeypatch):
     assert len(interviewer_calls) == 3 and len(scout_calls) == 2
     assert not [c for c in interviewer_calls if BODY in json.dumps(c) or HEAD in json.dumps(c)]
     assert BODY in json.dumps(scout_calls[-1])  # the control: the scout does see it
+
+
+# --- audit A02: a tool call is bound to the text its tool gave, and replay checks it ---
+
+PAD = "pad " * 100  # 400 characters: past the 300 of a search preview, inside the 2000 of a read
+
+
+def twin_tools(token_at_start: bool):
+    """Two tools over corpora of one identity (same SHA, same files, same locators) that differ by
+    one token the query doesn't use: BM25's order is the same, the text is not."""
+
+    def tools(token: str) -> ScoutTools:
+        body = f"alpha {token} {PAD}end" if token_at_start else f"alpha {PAD}{token} end"
+        return ScoutTools.build(hostile_corpus({"a.md": f"# Head\n\n{body}\n"}))
+
+    return tools("bravo"), tools("delta")
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "at_start"),
+    [("search", True), ("read_block", False)],  # a preview shows the start; a read, the rest
+)
+def test_replay_aborts_on_changed_text_at_an_unchanged_locator(tool_name, at_start):
+    logged, changed = twin_tools(at_start)
+    assert logged.index.corpus == changed.index.corpus  # one identity
+    ((raw, _),) = logged.search("alpha")
+    assert [loc for loc, _ in changed.search("alpha")] == [raw]  # the same locator, same order
+    argument = "alpha" if tool_name == "search" else raw
+    call, _ = tool_event(
+        "t1", tool_name, argument, [raw], 0, true_digest("t1", tool_name, argument, logged)
+    )
+    assert engine._replay(call, logged).tool_id == "t1"  # the control: the same tools replay clean
+    error = raised(engine._replay, call, changed)
+    assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
+
+
+def test_replay_aborts_on_changed_listing_counts():
+    one = ScoutTools.build(hostile_corpus({"a.md": "# A\n\nalpha\n"}))
+    more = ScoutTools.build(hostile_corpus({"a.md": "# A\n\nalpha\n\n# B\n\nbeta\n"}))
+    assert one.documents() != more.documents()  # the same document, another block count
+    call, _ = tool_event(
+        "t1", "list_documents", None, [], 0, true_digest("t1", "list_documents", None, one)
+    )
+    assert engine._replay(call, one).blocks[0][0] == "documents"  # the control
+    error = raised(engine._replay, call, more)
+    assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
+
+
+def test_a_list_documents_call_records_no_returned_locators_and_replays_by_the_same_rule():
+    call, _ = tool_event("t1", "list_documents", None, [])
+    assert engine._returned(engine._view("t1", "list_documents", None, TOOLS)) == []
+    assert engine._replay(call, TOOLS).tool == "list_documents"
+
+
+def test_tool_called_records_a_result_digest_and_no_body(monkeypatch):
+    tools = ScoutTools.build(SENTINEL_CORPUS)
+    ((raw, _),) = tools.search("alpha")
+    script = [DONE, search("alpha"), read_block(tools.rendered(raw)), REPORT]
+    eid, gateway, _ = begin(monkeypatch, *script, corpus=SENTINEL_CORPUS)
+    go(gateway, eid, SENTINEL_CORPUS)
+    searched, read = payloads(eid, "tool_called")
+    for payload, name, argument in ((searched, "search", "alpha"), (read, "read_block", raw)):
+        digest = payload["result_sha256"]
+        assert len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+        assert digest == true_digest(payload["tool_id"], name, argument, tools)
+        assert digest != payload["output_sha256"]  # the model's output and the tool's result
+    assert BODY not in json.dumps([e.payload for e in events_of(eid)])  # a digest, never a body
+
+
+# the resume checks, modelled on the tampered-log test: the fingerprint doesn't see a changed text
+# (it holds the corpus's identity), so replay is the one check that does
+
+
+def patch_text(monkeypatch, which):
+    """The tools give the same locators and other text, as an edited corpus would."""
+    real_search, real_block = ScoutTools.search, ScoutTools.block
+
+    def search(self, query):
+        return [(loc, text + " SENTINEL-changed") for loc, text in real_search(self, query)]
+
+    def block(self, raw):
+        locator, text = real_block(self, raw)
+        return locator, text + " SENTINEL-changed"
+
+    monkeypatch.setattr(
+        ScoutTools,
+        "search" if which == "search" else "block",
+        search if which == "search" else block,
+    )
+
+
+def interrupt_after_findings(monkeypatch, eid):
+    real = engine.record
+
+    def dying(log, event_id, actor, kind, payload, respondent_id=None):
+        if event_id == "scouting:done":
+            raise KeyboardInterrupt
+        return real(log, event_id, actor, kind, payload, respondent_id)
+
+    monkeypatch.setattr(engine, "record", dying)
+    return real
+
+
+def interrupt_in_the_experiments_call(monkeypatch, eid):
+    return None  # the script's KeyboardInterrupt does it
+
+
+def interrupt_after_the_draft(monkeypatch, eid):
+    def dying(self, text):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Log, "write_spec", dying)
+
+
+def never_written(eid) -> bool:
+    return not (run.RUNS_DIR / eid / "spec.md").exists()
+
+
+RESUMES = {
+    "after findings_reported": ([], interrupt_after_findings),
+    "at the experiment's call": ([KeyboardInterrupt()], interrupt_in_the_experiments_call),
+    "after spec_drafted": ([], interrupt_after_the_draft),
+}
+
+
+@pytest.mark.parametrize("which", ["search", "block"])
+@pytest.mark.parametrize("when", RESUMES)
+def test_a_changed_result_aborts_every_resume_before_anything_is_used(monkeypatch, when, which):
+    extra, interrupt = RESUMES[when]
+    script = [DONE, SEARCH, read_block(R0), report(evidence(R0)), *extra]
+    adapter = scripted(*script, EXPERIMENT, DRAFT)
+    gateway = make_gateway(monkeypatch, adapter)
+    eid = engine.start(gateway, REQUEST, None, corpus=CORPUS, bench=BENCH)
+    with monkeypatch.context() as m:
+        interrupt(m, eid)
+        assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    before, calls = len(events_of(eid)), len(adapter.calls)
+    with monkeypatch.context() as m:
+        patch_text(m, which)  # the same locators, other text: the fingerprint can't tell
+        error = raised(go, gateway, eid)
+    assert isinstance(error, AgentAborted) and str(error) == "event_malformed:invalid_value"
+    assert_no_sentinel("SENTINEL-changed", exc=error)
+    assert len(events_of(eid)) == before and len(adapter.calls) == calls  # no event, no call
+    assert never_written(eid)  # no spec.md, whichever phase the log was in
+    assert go(gateway, eid).phase == "done"  # the control: the same resume, unpatched
+
+
+# --- audit A12: the prompt cap and the history rule, end to end ---
+
+
+def scout_first_prompt_size():
+    view = scout.View(request=REQUEST, transcript=(), results=(), tools_left=8, rejection=None)
+    return sum(len(m["content"]) for m in scout.messages(view, 10**9))
+
+
+def test_the_prompt_cap_boundary_for_the_scout(monkeypatch):
+    size = scout_first_prompt_size()
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", size)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    assert go(gateway, eid).phase == "done"  # the control: exactly the cap
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", size - 1)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    result = go(gateway, eid)
+    assert result == engine.Result("stopped", "prompt_too_large", 0)
+    assert len(adapter.calls) == 1  # the interviewer's: the scout's was never sent
+    kinds = [e.kind for e in events_of(eid)]
+    assert kinds == [
+        "engagement_started",
+        "model_call_charged",  # the interviewer's
+        "phase_done",
+        "engagement_stopped",  # no scout charge
+    ]
+    assert events_of(eid)[-1].payload == {"reason": "prompt_too_large", "counter": None}
+
+
+def test_the_history_gives_way_before_the_engagement_stops(monkeypatch):
+    script = [DONE, LIST, SEARCH, read_block(R0), REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    go(gateway, eid)
+    state_ = fold(events_of(eid))
+    results = tuple(engine._replay(c, TOOLS) for c in state_.tool_calls)
+    view = scout.View(REQUEST, (), results, 5, None)
+    sizes = {n: sum(len(m["content"]) for m in scout._messages(view, n)) for n in (2, 1, 0)}
+    assert sizes[0] < sizes[1] < sizes[2]
+    # a cap that holds one full result but not two: the report call still goes out
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", sizes[1])
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert go(gateway, eid).phase == "done"
+    prompt = adapter.calls[4][1]["content"]  # the interviewer's, then the scout's fourth
+    assert f"[t1] list_documents {scout.OLDER_NOTE}" in prompt
+    assert scout.OLDER_NOTE in prompt.split("[t3]")[0]  # t1 and t2 are headers only
+    assert f'<doc locator="{R0}">' in prompt.split("[t3]")[1]  # t3 is shown in full
+
+
+def test_a_realistic_engagement_fits_every_cap_with_two_full_results():
+    request = "r" * 252  # the size of demo/request.md
+    transcript = tuple(
+        (f"q{n} " + "q" * 146, "a" * 300) for n in range(8)
+    )  # 150 and 300 characters
+    cap = gateway_module.MAX_PROMPT_CHARS["scout"]
+    big = tuple(
+        scout.ToolView(f"t{n}", "read_block", R0, ((HITS[0], "w" * 2_200),)) for n in (1, 2)
+    )
+    view = scout.View(request, transcript, big, 6, None)
+    prompt = scout.messages(view, cap)
+    assert sum(len(m["content"]) for m in prompt) <= cap
+    assert prompt == scout._messages(view, scout.FULL_RESULTS)  # both results in full: no degrading
+    interview = interviewer.View(request, transcript, 1, 0)
+    assert gateway_module.prompt_chars(interviewer.messages(interview)) <= cap
+    findings = tuple((f"f{n}", "evidence", "c" * 200) for n in range(1, 9))
+    draft = spec_writer.View(request, transcript, findings, None)
+    assert gateway_module.prompt_chars(spec_writer.messages(draft)) <= cap
+
+
+def test_inputs_at_their_maximum_degrade_the_scout_prompt_and_do_not_stop_it():
+    request = "r" * state.REQUEST_MAX
+    transcript = tuple((f"q{n} " + "q" * 146, "a" * state.ANSWER_MAX) for n in range(8))
+    cap = gateway_module.MAX_PROMPT_CHARS["scout"]
+    big = tuple(
+        scout.ToolView(f"t{n}", "read_block", R0, ((HITS[0], "w" * 2_200),)) for n in (1, 2)
+    )
+    view = scout.View(request, transcript, big, 6, None)
+    prompt = scout.messages(view, cap)
+    assert sum(len(m["content"]) for m in prompt) <= cap  # it still fits: not a stop
+    assert prompt != scout._messages(view, scout.FULL_RESULTS)  # but with fewer full results
+
+
+def test_a_residual_stop_remains_when_every_input_is_at_its_maximum():
+    # the one way left to a prompt_too_large stop in the scout (ADR 0058): deterministic and coded.
+    # With no result text, a prompt of maximal inputs is about 11.7k: long older headers pass 12 000
+    request = "r" * state.REQUEST_MAX
+    transcript = tuple(("q" * 500, "a" * state.ANSWER_MAX) for _ in range(8))
+    cap = gateway_module.MAX_PROMPT_CHARS["scout"]
+    reads = tuple(
+        scout.ToolView(f"t{n}", "read_block", "l" * 1000, (("l" * 1000, "w" * 2_000),))
+        for n in range(1, 9)
+    )
+    fits = scout.View(request, transcript, (), 8, None)  # control: no results, it fits
+    assert sum(len(m["content"]) for m in scout.messages(fits, cap)) <= cap
+    view = scout.View(request, transcript, reads, 0, None)
+    assert sum(len(m["content"]) for m in scout.messages(view, cap)) > cap  # the headers alone
