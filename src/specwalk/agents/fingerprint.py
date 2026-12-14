@@ -55,7 +55,11 @@ def current(
             "scout": prompts.template_sha256(scouted),
             "experiment": prompts.template_sha256(experimented),
         },
-        "base_config": diagnostics.identity(bench.baseline),
+        # the bench's own corpus too: the experiment must measure the corpus the scout read
+        "base_config": {
+            **diagnostics.identity(bench.baseline),
+            "corpus": bench.corpus.identity.model_dump(mode="json"),
+        },
         "embedder": bench.embedder.identity,  # the experiment's own; the scout's sits in its config
         "dev_questions": {"sha256": bench.questions_sha256, "count": len(bench.questions)},
     }

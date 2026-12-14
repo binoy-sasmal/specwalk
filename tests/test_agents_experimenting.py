@@ -284,6 +284,14 @@ def test_each_experiment_field_aborts_the_resume(monkeypatch, field):
     assert go(gateway, eid).phase == "done"  # unchanged: the control
 
 
+def test_the_benchs_corpus_is_bound_into_base_config(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
+    other = CORPUS._replace(identity=CORPUS.identity.model_copy(update={"sha": "d" * 64}))
+    changed = make_bench(other, QUESTIONS, FakeEmbedder(), BASELINE)  # same files, another identity
+    assert str(raised(go, gateway, eid, changed)) == "engagement_fingerprint_mismatch:base_config"
+    assert go(gateway, eid, BENCH).phase == "done"  # the control: the unchanged bench resumes
+
+
 def test_the_caps_the_definitions_and_the_experiment_template_are_fingerprinted(monkeypatch):
     for patch in (
         lambda m: m.setattr(config, "CAPS", {**config.CAPS, "retrieval_top_k": 30}),

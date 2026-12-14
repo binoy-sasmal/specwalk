@@ -124,8 +124,8 @@ def _discover(args: argparse.Namespace) -> int:
         if request is not None:
             engine.check_request(request)  # before the corpus and the embedder are loaded
         corpus = rag_config.frozen_corpus()  # once, before anything is asked or created
-        # the question set is checked against the corpus here, before any model call: a typo in
-        # a heading aborts now, and the embedder is the real one (ADR 0055)
+        # the embedder loads first, then the question set is mapped against the corpus, all
+        # before any model call: a typo in a heading aborts now (ADR 0055)
         bench = diagnostics.make_bench(
             corpus,
             sources.read_demo_records(),

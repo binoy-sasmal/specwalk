@@ -479,6 +479,15 @@ def test_the_embedder_is_loaded_once_and_after_the_early_refusals(term):
     assert term.records == [b""]  # the control: loaded once, with the (absent) record's bytes
 
 
+def test_an_oversized_request_is_refused_before_the_embedder_loads(term):
+    assert cli.main(["discover", term.request("x" * 16_001)]) == 1
+    assert term.err() == "refused: request_too_large\n" and term.text() == ""
+    assert term.records == [] and not run.RUNS_DIR.exists()
+    term.play([DONE, REPORT], [])  # the control: the cap itself passes and loads the embedder
+    assert cli.main(["discover", term.request("x" * 16_000)]) == 0
+    assert term.records == [b""]
+
+
 def test_the_record_is_the_working_tree_manifest(term):
     paths.MANIFESTS_DIR.mkdir(parents=True)
     (paths.MANIFESTS_DIR / "embedding.json").write_bytes(b'{"an": "invented record"}')
