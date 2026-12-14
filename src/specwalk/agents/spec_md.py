@@ -1,0 +1,235 @@
+"""The renderer of `spec.md` (ADR 0056): a pure function of the fold and the data report.
+
+Code writes every number, count, locator, fingerprint and hash of the document, read from the
+records. Model text (the goal, the requirements, the open questions, the scout's claims) and the
+owner's words (the request, the answers, the interviewer's questions) are quoted or listed: each
+untrusted line carries a fixed prefix and is escaped, so it can't open a heading, a link, an
+image, an HTML tag, a code fence or a setext underline of its own. There is no clock, so
+rendering the same records twice gives the same bytes."""
+
+import re
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+from specwalk.agents.errors import STRICT, AgentAborted, Reason, validated
+from specwalk.agents.state import DataReport, State
+from specwalk.rag.config import RUNNABLE
+from specwalk.rag.prompts import escape_locator
+
+SPEC_RENDER_VERSION = "spec-md-v1"
+QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
+HEADINGS = (
+    "# Specification",
+    "## Request",
+    "## Interview",
+    "## Goal",
+    "## Requirements",
+    "## Findings",
+    "### Evidence",
+    "### Gaps",
+    "### Contradictions",
+    "## Data coverage",
+    "## Retrieval experiment",
+    "## Open questions",
+    "## Limitations",
+    "## Provenance",
+)
+INTRO = "v0.1 demo, not the section 11 evaluation. It makes no research claim."
+YOURS = "The owner's words, quoted."
+INTERVIEW = "The interviewer's questions are model text; the answers are the owner's."
+GOAL = "Written by the generator model. Not checked against the documents."
+NO_CITE = "no document cited (from the interview)"
+NONE = "None."
+EXPERIMENT_NOTE = (
+    "For larger_top_k the verdict can only be improved or unchanged: the larger list holds the "
+    "smaller one."
+)
+LIMITATIONS = (
+    "- The goal, the requirements and the open questions are model text. Only the finding IDs "
+    "they cite are checked to exist; their truth is not checked.",
+    "- A finding is the scout model's claim. Its locators were returned by code-run tools over "
+    "the pinned corpus; that the claim follows from them is not checked.",
+    "- The experiment measures one retrieval setting on the owner's questions: a hit is an "
+    "expected section among the top blocks. It is one change, with no significance test.",
+    "- A bare URL in model text may become a link in some markdown viewers.",
+)
+# the formats of the code-written lines; each starts with the list prefix
+F_ENGAGEMENT = "- Engagement: {id}"
+F_QUESTION = "- Question {n} (asked by the interviewer model):"
+F_ANSWER = "- Answer {n} (typed by the owner):"
+F_REQUIREMENT = "- R{n}: {text}"
+F_CITE = "- R{n} cites {id} ({kind}): {where}"
+F_FINDING = "- {id} ({kind}): {where}"
+F_LOCATORS = "locators {items}"
+F_SEARCHES = "searches {items}"
+F_ITEM = "- {text}"
+F_COVERAGE = (
+    "- Documents seen: {documents_seen} of {documents}",
+    "- Blocks seen: {blocks_seen} of {blocks}",
+    "- Blocks cited by findings: {blocks_cited}",
+    "- Tool calls: {tool_calls} (searches {searches}, empty searches {empty_searches}, "
+    "reads {reads})",
+)
+F_CHANGE = "- Change: {name}, {field} {old} -> {new}"
+F_RESULT = (
+    "- {label}: hits {hits}/{total} (retrieval_top_k {k}, bm25_weight {bm25}, dense_weight {dense})"
+)
+F_VERDICT = "- Verdict: {verdict}"
+F_FINGERPRINT = "- {label} fingerprint: {sha}"
+F_QUESTIONS = "- Question set: {count} questions, sha256 {sha}"
+F_CORPUS = "- Corpus: {sha} ({variant}, {files} files)"
+F_REQUEST_SHA = "- Request sha256: {sha}"
+F_DRAFT_SHA = "- Spec draft output sha256: {sha}"
+F_RENDER = "- Render version: {version}"
+TEMPLATE = (
+    *HEADINGS,
+    QUOTE,
+    ITEM,
+    INTRO,
+    YOURS,
+    INTERVIEW,
+    GOAL,
+    NO_CITE,
+    NONE,
+    EXPERIMENT_NOTE,
+    *LIMITATIONS,
+    F_ENGAGEMENT,
+    F_QUESTION,
+    F_ANSWER,
+    F_REQUIREMENT,
+    F_CITE,
+    F_FINDING,
+    F_LOCATORS,
+    F_SEARCHES,
+    F_ITEM,
+    *F_COVERAGE,
+    F_CHANGE,
+    F_RESULT,
+    F_VERDICT,
+    F_FINGERPRINT,
+    F_QUESTIONS,
+    F_CORPUS,
+    F_REQUEST_SHA,
+    F_DRAFT_SHA,
+    F_RENDER,
+)
+_SURROGATE = re.compile("[\ud800-\udfff]")
+_ESCAPED = re.compile(r"([\\`*_\[\]()#|!~])")
+_LEADING = re.compile(r"^( *)([-+=])")
+_ORDERED = re.compile(r"^( *[0-9]+)([.)])")  # `1.` and `2)` start a numbered list
+
+
+def md(text: str) -> str:
+    """One line of untrusted text, made inert. A lone surrogate becomes U+FFFD (the file is
+    UTF-8), a tab becomes four spaces, markdown punctuation gets a backslash, and so does a
+    leading `-`, `+` or `=`, or a number and its `.` or `)` (a list item or a setext underline).
+    Last, `& < > "` and every control character or line separator become entities, so the
+    result is one line; the backslashes come first so that an entity's `#` stays whole."""
+    text = _SURROGATE.sub("�", text).replace("\t", "    ")
+    text = _ORDERED.sub(r"\1\\\2", _LEADING.sub(r"\1\\\2", _ESCAPED.sub(r"\\\1", text)))
+    return escape_locator(text)
+
+
+def quote(text: str) -> list[str]:
+    """Text of any number of lines, one `> ` line each (CRLF and CR count as line ends)."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return [QUOTE + md(line) for line in lines]
+
+
+class _Corpus(BaseModel):
+    """The recorded corpus identity, read as JSON (its `source` stays text here)."""
+
+    model_config = STRICT
+
+    source: Literal["synthetic", "frozen_corpus"]
+    sha: Annotated[str, Field(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")]
+    variant: Literal["usage-md", "synthetic"]
+    file_count: Annotated[int, Field(ge=0)]
+
+
+class _Questions(BaseModel):
+    model_config = STRICT
+
+    count: Annotated[int, Field(gt=0)]
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+def _recorded[M: BaseModel](model: type[M], data: object) -> M:
+    return validated(model, data, Reason.EVENT_MALFORMED, error=AgentAborted)
+
+
+def _where(locators: list[str], searches: list[str]) -> str:
+    if locators:
+        return F_LOCATORS.format(items="; ".join(md(locator) for locator in locators))
+    return F_SEARCHES.format(items=", ".join(searches))  # IDs only, never the queries
+
+
+def render(engagement_id: str, state: State, report: DataReport) -> str:
+    """The text of `spec.md`. A record the document needs and the fold lacks, or holds in the
+    wrong shape, is `event_malformed:invalid_value`."""
+    base, proposed, measured, draft = state.baseline, state.proposed, state.measured, state.draft
+    if base is None or proposed is None or measured is None or draft is None:
+        raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+    fingerprint = state.started.fingerprint
+    questions = _recorded(_Questions, fingerprint.get("dev_questions"))
+    corpus = _recorded(_Corpus, fingerprint.get("corpus"))
+    candidate = measured.candidate
+    field = RUNNABLE[proposed.intervention]
+    found = {f.id: f.finding for f in report.findings}
+    out: list[str] = [HEADINGS[0], "", INTRO, F_ENGAGEMENT.format(id=engagement_id), ""]
+    out += [HEADINGS[1], "", YOURS, *quote(state.started.request), ""]
+    out += [HEADINGS[2], "", INTERVIEW]
+    for n, (asked, answer) in enumerate(state.transcript, 1):
+        out += [F_QUESTION.format(n=n), *quote(asked), F_ANSWER.format(n=n), *quote(answer)]
+    out += ["", HEADINGS[3], "", GOAL, *quote(draft.goal), "", HEADINGS[4], ""]
+    for n, requirement in enumerate(draft.requirements, 1):
+        out.append(F_REQUIREMENT.format(n=n, text=md(requirement.text)))
+        for ident in requirement.findings:
+            item = found.get(ident)
+            if item is None:  # the fold checks this: a plant, or a report from another log
+                raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+            where = _where(item.locators, item.searches)
+            out.append(F_CITE.format(n=n, id=ident, kind=item.kind, where=where))
+        if not requirement.findings:
+            out.append(ITEM + NO_CITE)
+    out += ["", HEADINGS[5], ""]
+    for heading, kind in zip(HEADINGS[6:9], ("evidence", "gap", "contradiction"), strict=True):
+        out += [heading, ""]
+        shown = [(ident, item) for ident, item in found.items() if item.kind == kind]
+        for ident, item in shown:
+            where = _where(item.locators, item.searches)
+            out += [F_FINDING.format(id=ident, kind=kind, where=where), *quote(item.claim)]
+        out += [""] if shown else [NONE, ""]
+    out += [HEADINGS[9], "", *(line.format(**report.coverage.model_dump()) for line in F_COVERAGE)]
+    out += ["", HEADINGS[10], ""]
+    old, new = getattr(base.config, field), getattr(candidate.config, field)
+    out.append(
+        F_CHANGE.format(name=proposed.intervention, field=field, old=repr(old), new=repr(new))
+    )
+    for label, run in (("Baseline", base), ("Candidate", candidate)):
+        config = run.config
+        out.append(
+            F_RESULT.format(
+                label=label,
+                hits=run.hits,
+                total=run.total,
+                k=repr(config.retrieval_top_k),
+                bm25=repr(config.bm25_weight),
+                dense=repr(config.dense_weight),
+            )
+        )
+    out.append(F_VERDICT.format(verdict=measured.verdict))
+    out.append(F_FINGERPRINT.format(label="Baseline", sha=base.fingerprint))
+    out.append(F_FINGERPRINT.format(label="Candidate", sha=candidate.fingerprint))
+    out.append(F_QUESTIONS.format(count=questions.count, sha=questions.sha256))
+    out += [EXPERIMENT_NOTE, "", HEADINGS[11], ""]
+    out += [F_ITEM.format(text=md(text)) for text in draft.open_questions] or [NONE]
+    out += ["", HEADINGS[12], "", *LIMITATIONS, "", HEADINGS[13], ""]
+    out += [
+        F_CORPUS.format(sha=corpus.sha, variant=corpus.variant, files=corpus.file_count),
+        F_REQUEST_SHA.format(sha=state.started.request_sha256),
+        F_DRAFT_SHA.format(sha=draft.output_sha256),
+        F_RENDER.format(version=SPEC_RENDER_VERSION),
+    ]
+    return "\n".join(out) + "\n"

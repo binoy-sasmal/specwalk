@@ -30,6 +30,7 @@ GENESIS = "0" * 64
 SCHEMA_VERSION = 1
 KNOWN_VERSIONS = {SCHEMA_VERSION}
 DB_NAME = "events.sqlite"
+SPEC_NAME = "spec.md"
 type Mode = Literal["rwc", "rw", "ro"]
 
 
@@ -38,6 +39,7 @@ class Actor(StrEnum):
     INTERVIEWER = "interviewer"
     SCOUT = "scout"
     EXPERIMENT = "experiment"
+    GENERATOR = "generator"
     BASELINE = "baseline"
     STAKEHOLDER = "stakeholder"
 
@@ -206,6 +208,32 @@ class LogReader:
 
 
 class Log(LogReader):
+    def write_spec(self, text: str) -> tuple[str, int]:
+        """The one place a file is written (ADR 0056): `spec.md` in the engagement's folder, as
+        UTF-8 bytes (no newline translation, so the hash is of what is on disk). It goes through a
+        temporary file and `os.replace`, so a reader never sees half a spec. Returns the SHA-256
+        and the size of the bytes. A write that fails is `spec_write_failed`, with no path.
+        shortcut: a failed write can leave `spec.md.tmp` behind (the next write replaces it), and
+        two resumes at once would share it; one owner uses one terminal, so a unique name is due
+        with MCP."""
+        data, failed = b"", False
+        try:
+            data = text.encode("utf-8")
+        except UnicodeEncodeError:
+            failed = True  # a lone surrogate: `spec_md` replaces them, so this is a bug or a plant
+        if failed:
+            raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+        folder = run_folder(self.engagement_id)
+        temporary = folder / f"{SPEC_NAME}.tmp"
+        try:
+            temporary.write_bytes(data)
+            os.replace(temporary, folder / SPEC_NAME)
+        except OSError:
+            failed = True
+        if failed:
+            raise AgentAborted(Reason.SPEC_WRITE_FAILED)
+        return hashlib.sha256(data).hexdigest(), len(data)
+
     def append(
         self,
         event_id: str,

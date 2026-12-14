@@ -12,6 +12,7 @@ from support_agents import (
     BENCH,
     CORPUS,
     DONE,
+    DRAFT,
     EXPERIMENT,
     LIST,
     MEASURED,
@@ -19,6 +20,7 @@ from support_agents import (
     REQUEST,
     Stakeholder,
     connections,  # noqa: F401  (a fixture)
+    finished,
     hostile_corpus,
     make_gateway,
     no_real_embedder,  # noqa: F401  (a fixture)
@@ -61,7 +63,7 @@ def payloads(eid: str, kind: str) -> list[dict]:
 
 
 def begin(monkeypatch, *script, budget: Budget | None = None, corpus=CORPUS, request=REQUEST):
-    adapter = scripted(*script, EXPERIMENT)  # a valid change, for a run that gets that far
+    adapter = scripted(*script, EXPERIMENT, DRAFT)  # valid ones, for a run that gets that far
     gateway = make_gateway(monkeypatch, adapter)
     started = engine.start(gateway, request, budget, corpus=corpus, bench=BENCH)
     return started, gateway, adapter
@@ -97,7 +99,7 @@ def test_interview_then_scout_runs_to_done_and_the_data_report_counts_it(monkeyp
     script = [DONE, SEARCH, read_block(R0), report(*findings)]
     eid, gateway, adapter = begin(monkeypatch, *script)
     result = go(gateway, eid)
-    assert result == engine.Result("done", "experiment_measured", 0, 2, 3, MEASURED)
+    assert finished(result) == engine.Result("done", "spec_written", 0, 2, 3, MEASURED)
     assert [e.kind for e in events_of(eid)] == [
         "engagement_started",
         "model_call_charged",
@@ -113,6 +115,9 @@ def test_interview_then_scout_runs_to_done_and_the_data_report_counts_it(monkeyp
         "model_call_charged",
         "experiment_proposed",
         "experiment_measured",
+        "model_call_charged",
+        "spec_drafted",
+        "spec_written",
     ]
     assert [e.event_id for e in events_of(eid)][2:6] == [
         "interviewer:interviewing:0:proposal",
@@ -158,7 +163,7 @@ def test_a_stopped_engagement_still_yields_coverage_and_no_findings(monkeypatch)
 def test_the_prompt_shows_each_result_with_its_tool_id_and_untrusted_blocks(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, DONE, LIST, SEARCH, read_block(R0), REPORT)
     go(gateway, eid)
-    last = adapter.calls[-2][1]["content"]  # the scout's last: the experiment follows
+    last = adapter.calls[-3][1]["content"]  # the scout's last: the experiment and the spec follow
     assert "[t1] list_documents" in last and "[t2] search: quietHours" in last
     assert f"[t3] read_block: {R0}" in last and "Tool calls left: 13" in last
     assert f'<doc locator="{R0}">' in last and "docs/options.md (" in last
@@ -186,7 +191,7 @@ def test_a_report_citing_an_unseen_locator_is_rejected_charged_then_a_good_one_p
     script = [DONE, report(evidence(UNSEEN)), SEARCH, report(evidence(R0))]
     eid, gateway, adapter = begin(monkeypatch, *script)
     result = go(gateway, eid)
-    assert result == engine.Result("done", "experiment_measured", 0, 1, 1, MEASURED)
+    assert finished(result) == engine.Result("done", "spec_written", 0, 1, 1, MEASURED)
     assert rejection(eid) == {
         "code": "provenance_unseen",
         "detail": None,
@@ -256,10 +261,10 @@ def test_tool_budget_boundary(monkeypatch):
     script = [DONE, LIST, LIST, LIST, REPORT]
     eid, gateway, _ = begin(monkeypatch, *script, budget=Budget(tool_calls=2))
     result = go(gateway, eid)
-    assert result == engine.Result("done", "experiment_measured", 0, 2, 0, MEASURED)
+    assert finished(result) == engine.Result("done", "spec_written", 0, 2, 0, MEASURED)
     assert rejection(eid)["code"] == "tool_budget_exhausted" and rejection(eid)["detail"] is None
     charged = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
-    assert len(charged) == 1 + 4 + 1  # the third tool proposal and the report are charged
+    assert len(charged) == 1 + 4 + 2  # the third tool proposal and the report are charged
 
 
 def test_the_tool_budget_is_checked_before_provenance_and_never_refuses_a_report(monkeypatch):
@@ -298,7 +303,7 @@ def test_a_malformed_scout_output_is_stored_as_hash_only(monkeypatch):
     go(gateway, eid)
     assert set(rejection(eid)) == {"code", "detail", "output_sha256"}
     assert "SENTINEL-raw" not in json.dumps([e.payload for e in events_of(eid)])
-    assert scout.INVALID_NOTE in adapter.calls[-2][1]["content"]
+    assert scout.INVALID_NOTE in adapter.calls[-3][1]["content"]
 
 
 # --- the scout's own call budget and stops ---
@@ -315,7 +320,7 @@ def test_scout_calls_stop_before_the_call(monkeypatch):
         monkeypatch, ASK, DONE, LIST, LIST, REPORT, budget=Budget(scout_calls=3)
     )
     assert go(gateway, eid, ask=Stakeholder("a")).phase == "done"
-    assert len(adapter.calls) == 2 + 3 + 1  # and the experiment's
+    assert len(adapter.calls) == 2 + 3 + 2  # and the experiment's and the spec's
 
 
 def test_scout_calls_are_counted_apart_from_interview_calls(monkeypatch):
@@ -330,6 +335,7 @@ def test_scout_calls_are_counted_apart_from_interview_calls(monkeypatch):
         "scout:scouting:0:call:0",
         "scout:scouting:1:call:0",
         "experiment:experimenting:0:call:0",
+        "generator:specifying:0:call:0",
     ]
 
 
@@ -348,7 +354,7 @@ def test_ctrl_c_inside_a_scout_call_repeats_it_uncharged_with_the_same_prompt(mo
     assert go(gateway, eid).phase == "done"  # the repeat is not charged: 2 calls were enough
     interrupted, repeated = adapter.calls[2], adapter.calls[3]
     assert interrupted == repeated and "[t1] list_documents" in repeated[1]["content"]
-    assert payloads(eid, "model_call_charged")[-2] == {"step_id": "scout:scouting:1", "k": 0}
+    assert payloads(eid, "model_call_charged")[-3] == {"step_id": "scout:scouting:1", "k": 0}
 
 
 def test_a_crash_between_findings_and_phase_done_resumes_to_done_without_a_call(monkeypatch):
@@ -365,9 +371,9 @@ def test_a_crash_between_findings_and_phase_done_resumes_to_done_without_a_call(
     assert events_of(eid)[-1].kind == "findings_reported"
     calls = len(adapter.calls)
     monkeypatch.setattr(engine, "record", real)
-    assert go(gateway, eid) == engine.Result("done", "experiment_measured", 0, 1, 1, MEASURED)
-    assert len(adapter.calls) == calls + 1  # only the experiment's
-    assert [e.event_id for e in events_of(eid)][-5] == "scouting:done"
+    assert finished(go(gateway, eid)) == engine.Result("done", "spec_written", 0, 1, 1, MEASURED)
+    assert len(adapter.calls) == calls + 2  # only the experiment's and the spec's
+    assert [e.event_id for e in events_of(eid)][-8] == "scouting:done"
 
 
 # --- replay: the prompt is rebuilt from the log and checked against the index ---
@@ -684,7 +690,7 @@ def test_the_body_reaches_the_model_and_never_the_log(monkeypatch):
     script = [DONE, search("alpha"), report(evidence(tools.rendered(raw), claim=CLAIM))]
     eid, gateway, adapter = begin(monkeypatch, *script, corpus=SENTINEL_CORPUS)
     assert go(gateway, eid, SENTINEL_CORPUS).findings == 1
-    assert BODY in adapter.calls[-2][1]["content"]  # the control: the sentinel is live
+    assert BODY in adapter.calls[-3][1]["content"]  # the control: the sentinel is live
     text = json.dumps([e.payload for e in events_of(eid)])
     assert BODY not in text  # code never writes a block body
     assert HEAD in text and CLAIM in text  # the control: locators and claims are in the log

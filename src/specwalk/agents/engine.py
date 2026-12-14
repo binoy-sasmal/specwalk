@@ -13,7 +13,7 @@ import hashlib
 from collections.abc import Callable
 from typing import NamedTuple
 
-from specwalk.agents import experiment, fingerprint, interviewer, scout
+from specwalk.agents import experiment, fingerprint, interviewer, scout, spec_md, spec_writer
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason, validated
 from specwalk.agents.gateway import (
     BUDGET_EXHAUSTED,
@@ -44,6 +44,8 @@ from specwalk.agents.state import (
     ProposalRejected,
     QuestionAsked,
     ReportFinding,
+    SpecDrafted,
+    SpecWritten,
     State,
     ToolCalled,
     fold,
@@ -65,6 +67,7 @@ class Result(NamedTuple):
     findings: int = 0
     # (intervention, old value, new value, baseline hits, candidate hits, total, verdict)
     experiment: tuple[str, int | float, int | float, int, int, int, str] | None = None
+    spec_sha256: str | None = None  # of the bytes of `runs/<id>/spec.md`
 
 
 def check_request(request: str) -> None:
@@ -126,6 +129,7 @@ def run(
             len(state.tool_calls),
             found,
             _experiment_line(state),
+            None if state.written is None else state.written.sha256,
         )
     finally:
         log.close()
@@ -428,9 +432,63 @@ def _experiment(
             record(log, f"{step}:proposal", actor, "experiment_proposed", payload)
 
 
+def _specify(
+    gateway: Gateway,
+    log: Log,
+    state: State,
+    ask: Ask,
+    tools: ScoutTools,
+    bench: diagnostics.Bench,
+) -> None:
+    """The spec's narrative from the generator, then `spec.md` from code. The write follows the
+    recorded draft and makes no model call, so a crash at any point resumes without one, and
+    writes the same bytes again. A stop here is final: v0.1 has no spec without a draft."""
+    report = data_report(state, tools)  # also checks every seen locator against the index
+    if state.draft is not None:
+        text = spec_md.render(log.engagement_id, state, report)
+        sha, size = log.write_spec(text)
+        written = SpecWritten(name="spec.md", sha256=sha, size=size)
+        record(log, "specifying:written", Actor.ENGINE, "spec_written", written)
+        return
+    if state.rejections >= state.started.malformed_limit:
+        return _stop(log, "malformed_limit")
+    step = step_id("generator", "specifying", state.outcomes)
+    view = spec_writer.View(
+        request=state.started.request,
+        transcript=state.transcript,
+        findings=tuple((f.id, f.finding.kind, f.finding.claim) for f in report.findings),
+        rejection=state.last_rejection,
+    )
+    outcome = gateway.propose(
+        log,
+        Actor.GENERATOR,
+        step,
+        spec_writer.messages(view),
+        spec_writer.Draft,
+        state,
+        state.started.budget.spec_calls,
+    )
+    actor = Actor.GENERATOR
+    if outcome == BUDGET_EXHAUSTED:
+        _stop(log, "budget_exhausted", "spec_calls")
+    elif outcome == NO_OUTPUT:
+        _stop(log, "no_output")
+    elif isinstance(outcome, Rejected):
+        _reject(log, actor, step, "proposal_malformed", outcome.detail, outcome.output_sha256)
+    elif isinstance(outcome, Proposed):
+        draft, sha = outcome.proposal, outcome.output_sha256
+        cited = {ident for requirement in draft.requirements for ident in requirement.findings}
+        if not cited <= {f.id for f in report.findings}:
+            return _reject(log, actor, step, "finding_unknown", None, sha)
+        payload = {**draft.model_dump(mode="json"), "output_sha256": sha}
+        drafted = validated(SpecDrafted, payload, Reason.EVENT_MALFORMED, error=AgentAborted)
+        record(log, f"{step}:proposal", actor, "spec_drafted", drafted)
+
+
 STEPS = {
     "interviewing": _interview,
     "awaiting_answer": _interview,
     "scouting": _scout,
     "experimenting": _experiment,
+    "specifying": _specify,
 }

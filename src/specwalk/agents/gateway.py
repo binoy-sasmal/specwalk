@@ -17,7 +17,7 @@ from specwalk.llm.base import LlmAborted, LlmRefused
 from specwalk.llm.registry import Registry, ResolvedRole, load_registry, resolve
 from specwalk.rag.runner import call_with_retries
 
-ROLES = ("interviewer", "scout", "experiment")
+ROLES = ("interviewer", "scout", "experiment", "generator")  # `generator` runs the cutoff guard
 
 
 class Proposed(NamedTuple):

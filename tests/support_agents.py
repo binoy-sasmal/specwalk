@@ -26,6 +26,20 @@ REPORT = '{"action": "report", "findings": []}'
 EXPERIMENT = '{"intervention": "larger_top_k", "value": 8}'  # a valid change
 # what that change measures on BENCH: (intervention, old, new, base hits, hits, total, verdict)
 MEASURED = ("larger_top_k", 5, 8, 3, 3, 3, "unchanged")
+
+
+def draft(*cites: str, goal: str = "Suggest sensible defaults for new teams.") -> str:
+    """A valid spec draft (no digits) whose first requirement cites the given finding IDs."""
+    return json.dumps(
+        {
+            "goal": goal,
+            "requirements": [{"text": "Offer a starter set of options.", "findings": list(cites)}],
+            "open_questions": ["Which teams come first?"],
+        }
+    )
+
+
+DRAFT = draft()  # a valid draft that cites nothing: the default for a run that gets that far
 LIST = '{"action": "list_documents"}'
 # the Lanternfile fixture docs: a small corpus under the synthetic root, read through the gate
 CORPUS = synthetic_corpus(sorted((sources.SYNTHETIC_DIR / "docs").glob("*.md")))
@@ -95,6 +109,12 @@ def connections(monkeypatch):
         connection.close()
 
 
+def finished(result):
+    """A done run's result without its spec hash, which the test has checked is there."""
+    assert (result.spec_sha256 is None) == (result.phase != "done")
+    return result._replace(spec_sha256=None)
+
+
 def completion(item: str | BaseException) -> Completion | BaseException:
     return Completion(item, "stop") if isinstance(item, str) else item
 
@@ -108,7 +128,7 @@ def fake_registry():
         registry_data(
             roles={
                 role: {"provider": "fake", "model": "fake-model"}
-                for role in ("interviewer", "scout", "experiment")
+                for role in ("interviewer", "scout", "experiment", "generator")
             }
         )
     )

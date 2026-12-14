@@ -33,6 +33,7 @@ class Reason(StrEnum):
     MODEL_CALL_UNEXPECTED = "model_call_unexpected"  # a non-LLM exception in the call window
     ANSWER_INPUT_CLOSED = "answer_input_closed"  # stdin hit EOF at the answer prompt
     SCOUT_INDEX_INVALID = "scout_index_invalid"  # the scout's index can't carry locators safely
+    SPEC_WRITE_FAILED = "spec_write_failed"  # the engagement's folder is there, spec.md can't be
     # refused: a rule judged complete data and said no
     PROPOSAL_STALE = "proposal_stale"  # the proposal was made against an older head
     ENGAGEMENT_CLOSED = "engagement_closed"  # resume of a done or stopped engagement
@@ -45,6 +46,8 @@ class Reason(StrEnum):
     # refused, recorded as `proposal_rejected` and never raised (ADR 0055)
     INTERVENTION_UNSUPPORTED = "intervention_unsupported"  # a catalogue row that can't run in v0.1
     EXPERIMENT_INVALID = "experiment_invalid"  # a runnable row, a value that breaks its rule
+    # refused, recorded as `proposal_rejected` and never raised (ADR 0056)
+    FINDING_UNKNOWN = "finding_unknown"  # a spec draft cites a finding ID the report lacks
 
 
 _SHAPE = frozenset({"unknown_field", "missing_field", "invalid_value"})
@@ -68,7 +71,7 @@ DETAILS: Mapping[Reason, frozenset[str]] = {
             "embedder",
             "dev_questions",
         }
-    ),  # T4 adds its own
+    ),
     Reason.SCOUT_INDEX_INVALID: frozenset({"locator_too_long", "locator_not_unique"}),
     Reason.ANSWER_MALFORMED: frozenset({"invalid_value"}),
 }
