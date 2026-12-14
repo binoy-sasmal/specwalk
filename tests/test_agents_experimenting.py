@@ -164,6 +164,14 @@ def test_three_malformed_outputs_in_a_row_stop_the_experiment(monkeypatch):
     assert go(gateway, eid).phase == "done"
 
 
+def test_three_refusals_in_a_row_spend_the_budget_not_the_malformed_limit(monkeypatch):
+    refusal = proposal("graph_rag", 1)
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, refusal, refusal, refusal, EXPERIMENT)
+    assert go(gateway, eid) == engine.Result("stopped", "budget_exhausted", 0)
+    assert events_of(eid)[-1].payload["counter"] == "experiment_calls"
+    assert fold(events_of(eid)).rejections == 0  # a rule said no: no malformed output was counted
+
+
 def test_every_runnable_refusal_has_its_own_closed_detail(monkeypatch):
     cases = {
         proposal("larger_top_k", 21): "out_of_range",

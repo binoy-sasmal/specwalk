@@ -90,7 +90,10 @@ class Target(NamedTuple):
 class _Memo:
     """An embedder that sends each distinct text to the real one once, in groups. Both configs
     of the experiment share a chunk size, so without it the corpus would be embedded twice.
-    Nothing is kept from a call that failed. A resume starts with an empty memo."""
+    Nothing is kept from a call that failed.
+
+    shortcut: the memo is per process, so a resume embeds the corpus again; persist it only if a
+    live resume proves too slow."""
 
     def __init__(self, embedder: Embedder, on_progress: Callable[[int, int], None] | None = None):
         self.embedder = embedder
