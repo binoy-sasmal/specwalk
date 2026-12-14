@@ -8,21 +8,56 @@ from types import MappingProxyType
 import pytest
 from support_llm import registry_data
 
+from specwalk import embedding
 from specwalk.agents.gateway import Gateway
 from specwalk.llm import registry
 from specwalk.llm.adapters.fake import FakeAdapter
 from specwalk.llm.base import Completion
 from specwalk.rag import sources
 from specwalk.rag.config import Corpus, CorpusIdentity, synthetic_corpus
+from specwalk.rag.diagnostics import BASELINE, make_bench
+from specwalk.rag.retrieve import FakeEmbedder
 
 REQUEST = "We want Lanternfile to suggest sensible defaults for new teams."
 ASK = '{"action": "ask", "question": "Which teams will use it first?"}'
 DONE = '{"action": "done"}'
 BAD = "not json at all"
 REPORT = '{"action": "report", "findings": []}'
+EXPERIMENT = '{"intervention": "larger_top_k", "value": 8}'  # a valid change
+# what that change measures on BENCH: (intervention, old, new, base hits, hits, total, verdict)
+MEASURED = ("larger_top_k", 5, 8, 3, 3, 3, "unchanged")
 LIST = '{"action": "list_documents"}'
 # the Lanternfile fixture docs: a small corpus under the synthetic root, read through the gate
 CORPUS = synthetic_corpus(sorted((sources.SYNTHETIC_DIR / "docs").glob("*.md")))
+
+
+def question(n: int, text: str, doc: str, heading: str) -> dict:
+    return {
+        "id": f"demo-q{n:02d}",
+        "demo": True,
+        "type": 1,
+        "question": text,
+        "expected": [{"doc": doc, "heading": heading}],
+    }
+
+
+# the owner's question set, invented over the Lanternfile docs
+QUESTIONS = [
+    question(1, "which range blocks a job from starting", "docs/options.md", "quietHours"),
+    question(2, "how often is a failed run retried", "docs/options.md", "maxRetries"),
+    question(3, "when do nightly jobs start", "docs/getting-started.md", "Cadence words"),
+]
+BENCH = make_bench(CORPUS, QUESTIONS, FakeEmbedder(), BASELINE)
+
+
+@pytest.fixture
+def no_real_embedder(monkeypatch):
+    """The real ONNX session is never built: a test that reached it would load model files."""
+
+    def refuse(data):
+        raise AssertionError("a test reached the real ONNX session")
+
+    monkeypatch.setattr(embedding, "_onnx_session", refuse)
 
 
 def hostile_corpus(files: dict[str, str]) -> Corpus:
@@ -73,14 +108,14 @@ def fake_registry():
         registry_data(
             roles={
                 role: {"provider": "fake", "model": "fake-model"}
-                for role in ("interviewer", "scout")
+                for role in ("interviewer", "scout", "experiment")
             }
         )
     )
 
 
 def make_gateway(monkeypatch, adapter: FakeAdapter) -> Gateway:
-    """A gateway whose interviewer and scout roles are the given adapter; nothing else answers."""
+    """A gateway whose roles are the given adapter; nothing else answers."""
     monkeypatch.setitem(registry.ADAPTERS, "fake", lambda provider: adapter)
     return Gateway(fake_registry())
 

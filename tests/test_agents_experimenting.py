@@ -1,0 +1,593 @@
+"""The experiment phase of the engagement (T3, #134; ADR 0055): the baseline, one typed change,
+its measurement, the budget, resume and the fingerprint, the fold's own checks and what the model
+and the log may hold. FakeAdapter and fake embedders only: no model, no network, no model files.
+Synthetic text only."""
+
+import json
+
+import pytest
+from conftest import assert_no_sentinel
+from support_agents import (
+    ASK,
+    BAD,
+    BENCH,
+    CORPUS,
+    DONE,
+    EXPERIMENT,
+    MEASURED,
+    QUESTIONS,
+    REPORT,
+    REQUEST,
+    Stakeholder,
+    connections,  # noqa: F401  (a fixture)
+    hostile_corpus,
+    make_gateway,
+    no_real_embedder,  # noqa: F401  (a fixture)
+    question,
+    scripted,
+)
+from test_agents_engine import STARTED, H, begun, charge, done, ev, stop
+from test_agents_scouting import SCOUT_DONE, found, scharge
+
+from specwalk.agents import engine, experiment, fingerprint, interviewer, state
+from specwalk.agents.errors import AgentAborted
+from specwalk.agents.log import open_log
+from specwalk.agents.state import Budget, fold
+from specwalk.rag import config, diagnostics, run
+from specwalk.rag.diagnostics import BASELINE, make_bench
+from specwalk.rag.retrieve import FakeEmbedder
+
+pytestmark = pytest.mark.usefixtures("connections", "no_real_embedder")
+LOW = BASELINE.model_copy(update={"retrieval_top_k": 1})  # a baseline that a larger top-k beats
+
+
+def events_of(eid: str) -> list:
+    reader = open_log(eid, "ro")
+    try:
+        return reader.events()
+    finally:
+        reader.close()
+
+
+def kinds(eid: str) -> list[str]:
+    return [e.kind for e in events_of(eid)]
+
+
+def begin(monkeypatch, *script, bench=BENCH, budget=None, corpus=CORPUS, request=REQUEST):
+    adapter = scripted(*script)
+    gateway = make_gateway(monkeypatch, adapter)
+    eid = engine.start(gateway, request, budget, corpus=corpus, bench=bench)
+    return eid, gateway, adapter
+
+
+def go(gateway, eid, bench=BENCH, corpus=CORPUS, ask=None):
+    return engine.run(gateway, eid, ask or Stakeholder(), corpus=corpus, bench=bench)
+
+
+def raised(call, *args, **kwargs) -> BaseException:
+    with pytest.raises(BaseException) as caught:
+        call(*args, **kwargs)
+    return caught.value
+
+
+def proposal(name: str, value) -> str:
+    return json.dumps({"intervention": name, "value": value})
+
+
+# --- the experiment runs ---
+
+
+def test_the_experiment_runs_after_the_scout_and_counts_what_measure_counts(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
+    result = go(gateway, eid)
+    assert result == engine.Result("done", "experiment_measured", 0, 0, 0, MEASURED)
+    events = events_of(eid)
+    assert [e.kind for e in events][-4:] == [
+        "baseline_measured",
+        "model_call_charged",
+        "experiment_proposed",
+        "experiment_measured",
+    ]
+    assert [e.event_id for e in events][-4:] == [
+        "experimenting:baseline",
+        "experiment:experimenting:0:call:0",  # the first experiment step (the counts reset)
+        "experiment:experimenting:0:proposal",
+        "experimenting:measured",
+    ]
+    base, measured = events[-4].payload, events[-1].payload
+    expected = diagnostics.measure(BENCH, BASELINE)
+    assert (base["hits"], base["total"], base["fingerprint"]) == tuple(expected)[:3]
+    candidate = diagnostics.typed_change(BASELINE, "larger_top_k", 8).config
+    assert candidate is not None
+    again = diagnostics.measure(BENCH, candidate)
+    assert measured["candidate"]["hits"] == again.hits
+    assert measured["candidate"]["fingerprint"] == again.fingerprint != base["fingerprint"]
+    assert measured["candidate"]["config"]["retrieval_top_k"] == 8
+    assert len(adapter.calls) == 3 and events[-1].actor == "engine"
+    folded = fold(events)
+    assert folded.phase == "done" and folded.reason == "experiment_measured"
+
+
+def test_a_change_that_helps_is_improved_and_a_weight_change_runs_too(monkeypatch):
+    low = make_bench(CORPUS, QUESTIONS, FakeEmbedder(), LOW)
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, bench=low)
+    result = go(gateway, eid, low)
+    assert result.experiment is not None
+    name, old, new, before, after, total, verdict = result.experiment
+    assert (name, old, new, total) == ("larger_top_k", 1, 8, 3)
+    assert after > before and verdict == "improved"  # the control: the verdict follows the hits
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, proposal("reweight_fusion", 2.5), bench=low)
+    result = go(gateway, eid, low)
+    assert result.experiment is not None and result.experiment[:3] == ("reweight_fusion", 1.0, 2.5)
+    candidate = events_of(eid)[-1].payload["candidate"]["config"]
+    assert candidate["bm25_weight"] == 2.5 and candidate["retrieval_top_k"] == 1
+
+
+def test_a_refused_change_is_charged_but_not_malformed(monkeypatch):
+    script = [DONE, REPORT, proposal("larger_top_k", 5), proposal("graph_rag", 1), EXPERIMENT]
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert go(gateway, eid).experiment is not None
+    events = events_of(eid)
+    rejected = [e for e in events if e.kind == "proposal_rejected"]
+    assert [(e.payload["code"], e.payload["detail"]) for e in rejected] == [
+        ("experiment_invalid", "not_a_rise"),
+        ("intervention_unsupported", None),
+    ]
+    assert [e.event_id for e in rejected] == [
+        "experiment:experimenting:0:rejected",
+        "experiment:experimenting:1:rejected",
+    ]
+    first = events.index(rejected[0])
+    after_first = fold(events[: first + 1])
+    assert after_first.rejections == 0 and after_first.last_rejection == "experiment_invalid"
+    assert after_first.charges == 1  # charged, though not a malformed output
+    charges = [e for e in events if e.kind == "model_call_charged"]
+    assert [e.event_id for e in charges][-3:] == [
+        "experiment:experimenting:0:call:0",
+        "experiment:experimenting:1:call:0",
+        "experiment:experimenting:2:call:0",
+    ]
+    notes = [c[1]["content"] for c in adapter.calls if c[0]["content"] == experiment.SYSTEM]
+    assert experiment.CHANGE_NOTE not in notes[0] and experiment.CHANGE_NOTE in notes[1]
+    assert experiment.UNSUPPORTED_NOTE in notes[2] and experiment.CHANGE_NOTE not in notes[2]
+    assert experiment.UNSUPPORTED_NOTE not in notes[1]
+
+
+def test_three_malformed_outputs_in_a_row_stop_the_experiment(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, BAD, BAD, BAD, EXPERIMENT)
+    result = go(gateway, eid)
+    assert result == engine.Result("stopped", "malformed_limit", 0)
+    # the control: refusals between malformed outputs reset the streak
+    refusal = proposal("graph_rag", 1)
+    script = [DONE, REPORT, BAD, BAD, refusal, BAD, BAD, EXPERIMENT]
+    eid, gateway, _ = begin(monkeypatch, *script, budget=Budget(experiment_calls=10))
+    assert go(gateway, eid).phase == "done"
+
+
+def test_three_refusals_in_a_row_spend_the_budget_not_the_malformed_limit(monkeypatch):
+    refusal = proposal("graph_rag", 1)
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, refusal, refusal, refusal, EXPERIMENT)
+    assert go(gateway, eid) == engine.Result("stopped", "budget_exhausted", 0)
+    assert events_of(eid)[-1].payload["counter"] == "experiment_calls"
+    assert fold(events_of(eid)).rejections == 0  # a rule said no: no malformed output was counted
+
+
+def test_every_runnable_refusal_has_its_own_closed_detail(monkeypatch):
+    cases = {
+        proposal("larger_top_k", 21): "out_of_range",
+        proposal("reweight_fusion", 1.0): "not_a_rise",
+        proposal("reweight_fusion", 4.5): "out_of_range",
+        proposal("larger_top_k", 4): "not_a_rise",
+    }
+    eid, gateway, _ = begin(
+        monkeypatch, DONE, REPORT, *cases, EXPERIMENT, budget=Budget(experiment_calls=6)
+    )
+    go(gateway, eid)
+    rejected = [e.payload["detail"] for e in events_of(eid) if e.kind == "proposal_rejected"]
+    assert rejected == list(cases.values())
+
+
+def test_the_experiment_budget_is_per_phase(monkeypatch):
+    # the interview spends 5 of its 5 calls, and the experiment still makes its own
+    script = [ASK, ASK, ASK, ASK, DONE, REPORT, EXPERIMENT]
+    eid, gateway, adapter = begin(monkeypatch, *script, budget=Budget(interview_calls=5))
+    assert go(gateway, eid, ask=Stakeholder("a", "b", "c", "d")).phase == "done"
+    one = Budget(experiment_calls=1)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, BAD, EXPERIMENT, budget=one)
+    assert go(gateway, eid) == engine.Result("stopped", "budget_exhausted", 0)
+    assert events_of(eid)[-1].payload == {
+        "reason": "budget_exhausted",
+        "counter": "experiment_calls",
+    }
+    assert sum(1 for c in adapter.calls if c[0]["content"] == experiment.SYSTEM) == 1
+
+
+def test_no_output_in_the_experiment_stops_no_output(monkeypatch):
+    from specwalk.llm.base import ProviderUnavailable
+
+    down = ProviderUnavailable()
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, down, down, down, down)
+    assert go(gateway, eid).reason == "no_output"
+    assert events_of(eid)[-1].payload == {"reason": "no_output", "counter": None}
+
+
+# --- crashes and resume ---
+
+
+def test_ctrl_c_during_the_measurement_resumes_without_a_model_call(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
+    real = diagnostics.measure
+    seen = []
+
+    def flaky(bench, run_config):
+        seen.append(run_config)
+        if len(seen) == 2:  # the candidate's build
+            raise KeyboardInterrupt
+        return real(bench, run_config)
+
+    monkeypatch.setattr(diagnostics, "measure", flaky)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    assert kinds(eid)[-1] == "experiment_proposed"
+    calls = len(adapter.calls)
+    monkeypatch.setattr(diagnostics, "measure", real)
+    assert go(gateway, eid).phase == "done"
+    assert len(adapter.calls) == calls  # no model call to measure
+    assert (
+        kinds(eid).count("experiment_measured") == 1 and kinds(eid).count("baseline_measured") == 1
+    )
+
+
+def test_a_crash_after_the_baseline_resumes_with_a_call_not_a_second_baseline(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
+    real = engine.record
+
+    def dying(log, event_id, actor, kind, payload, respondent_id=None):
+        if event_id == "experimenting:baseline":
+            raise KeyboardInterrupt  # before the baseline is written
+        return real(log, event_id, actor, kind, payload, respondent_id)
+
+    monkeypatch.setattr(engine, "record", dying)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    monkeypatch.setattr(engine, "record", real)
+    assert go(gateway, eid).phase == "done" and kinds(eid).count("baseline_measured") == 1
+
+
+def other_bench(**change) -> diagnostics.Bench:
+    return make_bench(
+        change.get("corpus", CORPUS),
+        change.get("questions", QUESTIONS),
+        change.get("embedder", FakeEmbedder()),
+        change.get("baseline", BASELINE),
+    )
+
+
+def edited_questions() -> list[dict]:
+    first, *rest = QUESTIONS
+    return [question(1, first["question"], "docs/options.md", "maxRetries"), *rest]
+
+
+CHANGES = {
+    "embedder": lambda m: other_bench(embedder=FakeEmbedder(128)),
+    "dev_questions": lambda m: other_bench(questions=edited_questions()),
+    "base_config": lambda m: other_bench(
+        baseline=BASELINE.model_copy(update={"retrieval_top_k": 6})
+    ),
+}
+
+
+@pytest.mark.parametrize("field", CHANGES)
+def test_each_experiment_field_aborts_the_resume(monkeypatch, field):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
+    changed = CHANGES[field](monkeypatch)
+    error = raised(go, gateway, eid, changed)
+    assert str(error) == f"engagement_fingerprint_mismatch:{field}"
+    assert go(gateway, eid).phase == "done"  # unchanged: the control
+
+
+def test_the_benchs_corpus_is_bound_into_base_config(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
+    other = CORPUS._replace(identity=CORPUS.identity.model_copy(update={"sha": "d" * 64}))
+    changed = make_bench(other, QUESTIONS, FakeEmbedder(), BASELINE)  # same files, another identity
+    assert str(raised(go, gateway, eid, changed)) == "engagement_fingerprint_mismatch:base_config"
+    assert go(gateway, eid, BENCH).phase == "done"  # the control: the unchanged bench resumes
+
+
+def test_the_caps_the_definitions_and_the_experiment_template_are_fingerprinted(monkeypatch):
+    for patch in (
+        lambda m: m.setattr(config, "CAPS", {**config.CAPS, "retrieval_top_k": 30}),
+        lambda m: m.setattr(diagnostics, "DEFINITION", "another-definition"),
+    ):
+        with pytest.MonkeyPatch.context() as m:
+            eid, gateway, _ = begin(m, DONE, REPORT, EXPERIMENT)
+            patch(m)
+            assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:base_config"
+    tools = engine.ScoutTools.build(CORPUS)
+    before = fingerprint.current({}, tools, BENCH)["base_config"]
+    with pytest.MonkeyPatch.context() as m:  # the scout's own index identity moves first
+        m.setattr(diagnostics.retrieve, "INDEX", diagnostics.retrieve.INDEX + "-x")
+        assert fingerprint.current({}, tools, BENCH)["base_config"] != before
+    for name in ("SYSTEM", "INVALID_NOTE", "UNSUPPORTED_NOTE", "CHANGE_NOTE"):
+        with pytest.MonkeyPatch.context() as m:
+            eid, gateway, _ = begin(m, DONE, REPORT, EXPERIMENT)
+            if name == "SYSTEM":
+                m.setattr(experiment, "TEMPLATE", (experiment.SYSTEM + " ", experiment.USER))
+            else:
+                m.setattr(experiment, name, getattr(experiment, name) + " Be brief.")
+            assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
+
+
+def test_a_changed_corpus_aborts_on_corpus_and_a_t2_shaped_log_aborts_too(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
+    other = hostile_corpus({"docs/options.md": "# Job options\n\n## quietHours\n\nx\n"})
+    assert str(raised(go, gateway, eid, BENCH, other)) == ("engagement_fingerprint_mismatch:corpus")
+    current = fingerprint.current(gateway.bindings(), engine.ScoutTools.build(CORPUS), BENCH)
+    t2 = {k: v for k, v in current.items() if k not in ("base_config", "embedder", "dev_questions")}
+    assert fingerprint.check(current, current) is None  # the control
+    assert str(raised(fingerprint.check, t2, current)) == (
+        "engagement_fingerprint_mismatch:base_config"
+    )  # a T2-era log lacks T3's first field
+    assert str(raised(fingerprint.check, {}, current)) == (
+        "engagement_fingerprint_mismatch:corpus"
+    )  # and a T1-era log lacks the first of all
+
+
+def test_the_fingerprint_fields_are_in_adr_0050_order():
+    assert fingerprint.FIELDS == (
+        "corpus",
+        "chunker",
+        "scout_config",
+        "render",
+        "tools",
+        "roles",
+        "templates",
+        "base_config",
+        "embedder",
+        "dev_questions",
+    )
+    current = fingerprint.current({"x": {}}, engine.ScoutTools.build(CORPUS), BENCH)
+    assert set(current) == set(fingerprint.FIELDS)
+    assert current["dev_questions"] == {"sha256": BENCH.questions_sha256, "count": 3}
+    assert current["embedder"] == BENCH.embedder.identity
+
+
+# --- the fold's own checks ---
+
+CONFIG = BASELINE.model_dump(mode="json")
+BASE = {"config": CONFIG, "hits": 2, "total": 3, "fingerprint": H}
+
+
+def xstep(n: int = 0) -> str:
+    return f"experiment:experimenting:{n}"
+
+
+def xcharge(n=0, k=0, step=None):
+    payload = {"step_id": step or xstep(n), "k": k}
+    return ev("experiment", "model_call_charged", payload, f"{xstep(n)}:call:{k}")
+
+
+def xpropose(n=0, name="larger_top_k", value: int | float = 8, actor="experiment"):
+    payload = {"intervention": name, "value": value, "output_sha256": H}
+    return ev(actor, "experiment_proposed", payload, f"{xstep(n)}:proposal")
+
+
+def xreject(n=0, code="experiment_invalid", detail: str | None = "not_a_rise", actor="experiment"):
+    payload = {"code": code, "detail": detail, "output_sha256": H}
+    return ev(actor, "proposal_rejected", payload, f"{xstep(n)}:rejected")
+
+
+def candidate(hits=3, total=3, **change):
+    return {"config": {**CONFIG, **change}, "hits": hits, "total": total, "fingerprint": "b" * 64}
+
+
+def measured(cand=None, verdict="improved", actor="engine"):
+    payload = {"candidate": cand or candidate(retrieval_top_k=8), "verdict": verdict}
+    return ev(actor, "experiment_measured", payload, "experimenting:measured")
+
+
+BASELINE_EVENT = ev("engine", "baseline_measured", BASE, "experimenting:baseline")
+SCOUTED = [begun(), charge(), done(), scharge(0), found(0), SCOUT_DONE]
+AT_BASELINE = [*SCOUTED, BASELINE_EVENT]
+PROPOSED = [*AT_BASELINE, xcharge(), xpropose()]
+VALID = [*PROPOSED, measured()]
+
+
+def test_a_valid_experiment_log_folds_and_each_phase_has_its_own_counts():
+    folded = fold(VALID)
+    assert folded.phase == "done" and folded.reason == "experiment_measured"
+    assert folded.baseline is not None and folded.baseline.hits == 2
+    assert folded.proposed is not None and folded.proposed.value == 8
+    assert folded.measured is not None and folded.measured.verdict == "improved"
+    at = fold(AT_BASELINE)
+    assert (at.phase, at.charges, at.outcomes, at.rejections, at.open_call) == (
+        "experimenting",
+        0,
+        0,
+        0,
+        False,
+    )
+    assert fold([*AT_BASELINE, xcharge()]).open_call
+    refused = fold([*AT_BASELINE, xcharge(), xreject(), xcharge(1), xpropose(1)])
+    assert refused.proposed is not None and refused.charges == 2 and refused.rejections == 0
+    unsupported = [xcharge(), xreject(0, "intervention_unsupported", None)]
+    assert fold([*AT_BASELINE, *unsupported]).last_rejection == "intervention_unsupported"
+    stopped = ev(
+        "engine",
+        "engagement_stopped",
+        {"reason": "budget_exhausted", "counter": "experiment_calls"},
+        "engagement:stopped",
+    )
+    assert fold([*AT_BASELINE, stopped]).phase == "stopped"
+    reweight = candidate(bm25_weight=2.5)
+    ok = [*AT_BASELINE, xcharge(), xpropose(0, "reweight_fusion", 2.5), measured(reweight)]
+    assert fold(ok).phase == "done"  # the control: the other runnable row
+
+
+PLANTS = {
+    "an experiment row while interviewing": [begun(), xcharge()],
+    "a charge before baseline_measured": [*SCOUTED, xcharge()],
+    "a second baseline_measured": [*AT_BASELINE, BASELINE_EVENT],
+    "a baseline_measured by the experiment actor": [
+        *SCOUTED,
+        ev("experiment", "baseline_measured", BASE, "experimenting:baseline"),
+    ],
+    "a baseline with another event ID": [
+        *SCOUTED,
+        ev("engine", "baseline_measured", BASE, "experimenting:base"),
+    ],
+    "a baseline over the wrong number of questions": [
+        *SCOUTED,
+        ev("engine", "baseline_measured", {**BASE, "total": 4}, "experimenting:baseline"),
+    ],
+    "a baseline that is not the recorded config": [
+        *SCOUTED,
+        ev(
+            "engine",
+            "baseline_measured",
+            {**BASE, "config": {**CONFIG, "retrieval_top_k": 6}},
+            "experimenting:baseline",
+        ),
+    ],
+    "more hits than questions": [
+        *SCOUTED,
+        ev("engine", "baseline_measured", {**BASE, "hits": 4}, "experimenting:baseline"),
+    ],
+    "experiment_measured without experiment_proposed": [*AT_BASELINE, measured()],
+    "experiment_measured with a call open": [*AT_BASELINE, xcharge(), measured()],
+    "experiment_measured from the experiment actor": [*PROPOSED, measured(actor="experiment")],
+    "a verdict that contradicts the hits": [*PROPOSED, measured(verdict="worse")],
+    "unchanged for more hits": [*PROPOSED, measured(verdict="unchanged")],
+    "a candidate over other questions": [
+        *PROPOSED,
+        measured(candidate(retrieval_top_k=8, total=4)),
+    ],
+    "a candidate config equal to the baseline's": [*PROPOSED, measured(candidate())],
+    "the wrong field changed": [*PROPOSED, measured(candidate(bm25_weight=2.0))],
+    "two fields changed": [*PROPOSED, measured(candidate(retrieval_top_k=8, bm25_weight=2.0))],
+    "the right field with another value": [*PROPOSED, measured(candidate(retrieval_top_k=9))],
+    "an experiment charge under an interviewer step ID": [
+        *AT_BASELINE,
+        xcharge(step="interviewer:interviewing:0"),
+    ],
+    "two charges in a row": [*AT_BASELINE, xcharge(), xcharge()],
+    "a charge after the proposal": [*PROPOSED, xcharge(1)],
+    "an unsupported intervention with a detail": [
+        *AT_BASELINE,
+        xcharge(),
+        xreject(0, "intervention_unsupported", "not_a_rise"),
+    ],
+    "an invalid change without a detail": [*AT_BASELINE, xcharge(), xreject(0, detail=None)],
+    "an invalid change with a malformed detail": [
+        *AT_BASELINE,
+        xcharge(),
+        xreject(0, detail="not_json"),
+    ],
+    "a scout rejection code in the experiment": [
+        *AT_BASELINE,
+        xcharge(),
+        xreject(0, "provenance_unseen", None),
+    ],
+    "a proposal that is not a rise": [*AT_BASELINE, xcharge(), xpropose(0, value=5)],
+    "a proposal over the cap": [*AT_BASELINE, xcharge(), xpropose(0, value=21)],
+    "a proposal of a weight not above the baseline": [
+        *AT_BASELINE,
+        xcharge(),
+        xpropose(0, "reweight_fusion", 1.0),
+    ],
+    "a top-k that is a float": [*AT_BASELINE, xcharge(), xpropose(0, value=8.0)],
+    "an unsupported name proposed": [*AT_BASELINE, xcharge(), xpropose(0, "graph_rag", 1)],
+    "a proposal with another event ID": [
+        *AT_BASELINE,
+        xcharge(),
+        ev("experiment", "experiment_proposed", xpropose().payload, "x:proposal"),
+    ],
+    "an event after done": [*VALID, xcharge(1)],
+    "a stop under the wrong counter": [
+        *AT_BASELINE,
+        ev(
+            "engine",
+            "engagement_stopped",
+            {"reason": "budget_exhausted", "counter": "scout_calls"},
+            "engagement:stopped",
+        ),
+    ],
+    "a stop with no counter for a budget": [*AT_BASELINE, stop("budget_exhausted", None)],
+    "a measured candidate before a baseline": [*SCOUTED, measured()],
+    "an interviewer phase_done in the experiment": [*AT_BASELINE, done()],
+}
+
+
+@pytest.mark.parametrize("plant", PLANTS)
+def test_fold_aborts_on_a_planted_experiment_sequence(plant):
+    error = raised(fold, PLANTS[plant])
+    assert isinstance(error, AgentAborted) and str(error).startswith("event_malformed:")
+
+
+def test_the_started_budget_and_the_fingerprint_the_fold_reads_are_in_the_plants():
+    assert STARTED["fingerprint"]["dev_questions"]["count"] == BASE["total"]  # type: ignore[index]
+    assert Budget().experiment_calls == 3 and state.COUNTER["experimenting"] == "experiment_calls"
+
+
+def test_a_started_log_without_the_fingerprint_fields_cannot_baseline():
+    bare = ev("engine", "engagement_started", {**STARTED, "fingerprint": {}}, "engagement:started")
+    assert str(raised(fold, [bare, *SCOUTED[1:], BASELINE_EVENT])).startswith("event_malformed")
+    assert fold(AT_BASELINE)  # the control
+
+
+# --- what the model sees and what the log holds ---
+
+REQ, QUESTION_TEXT, HEADING, CHUNK, ANSWER = (
+    "SENTINEL-REQ",
+    "SENTINEL-Q",
+    "SENTINEL-HEAD",
+    "SENTINEL-CHUNK",
+    "SENTINEL-ANS",
+)
+
+
+def exposed_run(monkeypatch):
+    files = {"docs/a.md": f"# {HEADING}\n\nalpha {CHUNK} beta\n"}
+    corpus = hostile_corpus(files)
+    questions = [question(1, f"{QUESTION_TEXT} find alpha", "docs/a.md", HEADING)]
+    bench = make_bench(corpus, questions, FakeEmbedder(), BASELINE)
+    eid, gateway, adapter = begin(
+        monkeypatch, ASK, DONE, REPORT, EXPERIMENT, bench=bench, corpus=corpus, request=f"{REQ} r"
+    )
+    result = go(gateway, eid, bench, corpus, Stakeholder(ANSWER))
+    return eid, adapter, result
+
+
+def test_exposure_of_the_experiment_request(monkeypatch):
+    eid, adapter, result = exposed_run(monkeypatch)
+    assert result.phase == "done" and result.experiment is not None
+    experiment_calls = [c for c in adapter.calls if c[0]["content"] == experiment.SYSTEM]
+    assert len(experiment_calls) == 1
+    text = json.dumps(experiment_calls)
+    for sentinel in (REQ, QUESTION_TEXT, HEADING, CHUNK, ANSWER):
+        assert sentinel not in text
+    assert "retrieval_top_k = 5" in text and "1 of 1 test questions" in text
+    asked = json.dumps([c for c in adapter.calls if c[0]["content"] == interviewer.SYSTEM])
+    assert REQ in asked  # the control: the capture does see the interviewer's request
+
+
+def test_the_log_holds_no_question_chunk_or_heading_text(monkeypatch):
+    eid, _, _ = exposed_run(monkeypatch)
+    text = json.dumps([e.payload for e in events_of(eid)])
+    assert REQ in text and ANSWER in text  # the controls: the owner's own words are in the log
+    for sentinel in (QUESTION_TEXT, HEADING, CHUNK):
+        assert sentinel not in text
+    assert_no_sentinel(CHUNK, folder=run.RUNS_DIR)  # nor does any file under the run folder
+
+
+def test_the_experiment_never_sees_a_tool_result_or_the_transcript(monkeypatch):
+    # the scout reads a block that holds the sentinel: the experiment still never sees it
+    files = {"docs/a.md": f"# {HEADING}\n\nalpha {CHUNK} beta\n"}
+    corpus = hostile_corpus(files)
+    questions = [question(1, "find alpha", "docs/a.md", HEADING)]
+    bench = make_bench(corpus, questions, FakeEmbedder(), BASELINE)
+    script = [ASK, DONE, json.dumps({"action": "search", "query": "alpha"}), REPORT, EXPERIMENT]
+    eid, gateway, adapter = begin(monkeypatch, *script, bench=bench, corpus=corpus)
+    go(gateway, eid, bench, corpus, Stakeholder(ANSWER))
+    scouted = [c for c in adapter.calls if c[0]["content"] != experiment.SYSTEM]
+    assert CHUNK in json.dumps(scouted)  # the control: the scout saw the block
+    seen = json.dumps([c for c in adapter.calls if c[0]["content"] == experiment.SYSTEM])
+    assert CHUNK not in seen and ANSWER not in seen

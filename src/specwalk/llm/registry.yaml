@@ -26,3 +26,8 @@ roles:
     model: openai/gpt-oss-120b
     parameters:
       reasoning_effort: low
+  experiment:  # O3 of ADR 0050, as the interviewer
+    provider: groq
+    model: openai/gpt-oss-120b
+    parameters:
+      reasoning_effort: low

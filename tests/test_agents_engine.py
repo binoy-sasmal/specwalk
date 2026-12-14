@@ -10,13 +10,17 @@ from conftest import assert_no_sentinel
 from support_agents import (
     ASK,
     BAD,
+    BENCH,
     CORPUS,
     DONE,
+    EXPERIMENT,
+    MEASURED,
     REPORT,
     REQUEST,
     Stakeholder,
     connections,  # noqa: F401  (a fixture)
     make_gateway,
+    no_real_embedder,  # noqa: F401  (a fixture)
     scripted,
 )
 
@@ -30,18 +34,19 @@ from specwalk.llm import registry
 from specwalk.llm.base import LlmAborted, LlmRefused, ProviderUnavailable
 from specwalk.llm.base import Reason as LlmReason
 from specwalk.rag import run
+from specwalk.rag.diagnostics import BASELINE
 
-pytestmark = pytest.mark.usefixtures("connections")
+pytestmark = pytest.mark.usefixtures("connections", "no_real_embedder")
 SECRET = "SENTINEL-secret-3d9a"
 
 
 def go(gateway, engagement_id, ask):
-    """`engine.run` over the Lanternfile fixture corpus."""
-    return engine.run(gateway, engagement_id, ask, corpus=CORPUS)
+    """`engine.run` over the Lanternfile fixture corpus and its question set."""
+    return engine.run(gateway, engagement_id, ask, corpus=CORPUS, bench=BENCH)
 
 
 def start(gateway, request, budget=None):
-    return engine.start(gateway, request, budget, corpus=CORPUS)
+    return engine.start(gateway, request, budget, corpus=CORPUS, bench=BENCH)
 
 
 def events_of(engagement_id: str) -> list:
@@ -57,7 +62,7 @@ def kinds(engagement_id: str) -> list[str]:
 
 
 def begin(monkeypatch, *script, budget: Budget | None = None, request: str = REQUEST):
-    adapter = scripted(*script)
+    adapter = scripted(*script, EXPERIMENT)  # a valid change, for a run that gets that far
     gateway = make_gateway(monkeypatch, adapter)
     engagement_id = start(gateway, request, budget or Budget())
     return engagement_id, gateway, adapter
@@ -93,9 +98,13 @@ def test_interview_runs_to_done(monkeypatch):
         "model_call_charged",
         "findings_reported",
         "phase_done",  # the engine's: the scout has reported
+        "baseline_measured",
+        "model_call_charged",  # the experiment's one call
+        "experiment_proposed",
+        "experiment_measured",  # the last event: it closes the engagement
     ]
-    assert result == engine.Result("done", "scout_reported", 2, 0, 0)
-    assert len(adapter.calls) == 4 and [s[:2] for s in asker.shown] == [(1, 8), (2, 8)]
+    assert result == engine.Result("done", "experiment_measured", 2, 0, 0, MEASURED)
+    assert len(adapter.calls) == 5 and [s[:2] for s in asker.shown] == [(1, 8), (2, 8)]
     answers = [e for e in events_of(eid) if e.kind == "answer_recorded"]
     assert [a.payload["text"] for a in answers] == ["one", "unknown"]  # no special status
     assert {a.respondent_id for a in answers} == {"terminal"}
@@ -106,11 +115,11 @@ def test_question_budget_ends_the_phase_normally(monkeypatch, limit, questions):
     script = [*[ASK] * questions, REPORT]  # the scout's call follows the last question
     eid, gateway, adapter = begin(monkeypatch, *script, budget=Budget(stakeholder_questions=limit))
     result = go(gateway, eid, Stakeholder("a", "b", "c"))
-    assert result == engine.Result("done", "scout_reported", questions)
-    assert len(adapter.calls) == questions + 1  # no interview call once the questions are used
+    assert result == engine.Result("done", "experiment_measured", questions, 0, 0, MEASURED)
+    assert len(adapter.calls) == questions + 2  # no interview call once the questions are used
     phases = [e.payload["reason"] for e in events_of(eid) if e.kind == "phase_done"]
     assert phases == ["questions_exhausted", "scout_reported"]
-    assert last(eid).kind == "phase_done" and "engagement_stopped" not in kinds(eid)
+    assert last(eid).kind == "experiment_measured" and "engagement_stopped" not in kinds(eid)
 
 
 def test_call_budget_stops_before_the_call(monkeypatch):
@@ -124,7 +133,7 @@ def test_call_budget_stops_before_the_call(monkeypatch):
         monkeypatch, ASK, ASK, DONE, REPORT, budget=Budget(interview_calls=3)
     )
     assert go(gateway, eid, Stakeholder("a", "b")).phase == "done"
-    assert len(adapter.calls) == 4  # three interview calls, then the scout's own budget
+    assert len(adapter.calls) == 5  # three interview calls, the scout's and the experiment's
 
 
 def test_three_malformed_in_a_row_stop_and_each_is_charged(monkeypatch):
@@ -146,7 +155,7 @@ def test_three_malformed_in_a_row_stop_and_each_is_charged(monkeypatch):
 def test_a_good_proposal_resets_the_malformed_count(monkeypatch):
     eid, gateway, _ = begin(monkeypatch, BAD, BAD, ASK, BAD, BAD, DONE, REPORT)  # the control
     result = go(gateway, eid, Stakeholder("a"))
-    assert result == engine.Result("done", "scout_reported", 1)
+    assert result == engine.Result("done", "experiment_measured", 1, 0, 0, MEASURED)
 
 
 def test_the_note_after_a_rejection_reaches_the_next_call(monkeypatch):
@@ -178,7 +187,7 @@ def test_ctrl_c_at_the_prompt_resumes_without_a_model_call(monkeypatch):
     again = Stakeholder("a")
     assert go(gateway, eid, again).phase == "done"
     assert [s[2] for s in again.shown] == ["Which teams will use it first?"]  # shown again
-    assert kinds(eid).count("question_asked") == 1 and len(adapter.calls) == 3
+    assert kinds(eid).count("question_asked") == 1 and len(adapter.calls) == 4
 
 
 def test_ctrl_c_inside_the_model_call_repeats_it_uncharged(monkeypatch):
@@ -190,8 +199,14 @@ def test_ctrl_c_inside_the_model_call_repeats_it_uncharged(monkeypatch):
     assert kinds(eid) == ["engagement_started", "model_call_charged"]
     assert go(gateway, eid, Stakeholder()).phase == "done"
     charged = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
-    assert charged == ["interviewer:interviewing:0:call:0", "scout:scouting:0:call:0"]
-    assert len(adapter.calls) == 3  # the interrupted call, its repeat and the scout's
+    assert charged == [
+        "interviewer:interviewing:0:call:0",
+        "scout:scouting:0:call:0",
+        "experiment:experimenting:0:call:0",
+    ]
+    assert (
+        len(adapter.calls) == 4
+    )  # the interrupted call, its repeat, the scout's and the experiment's
 
 
 @pytest.mark.parametrize(
@@ -210,6 +225,7 @@ def test_an_llm_abort_is_recorded_and_the_resume_is_charged(monkeypatch, failure
         "interviewer:interviewing:0:call:0",
         "interviewer:interviewing:0:call:1",
         "scout:scouting:0:call:0",
+        "experiment:experimenting:0:call:0",
     ]
 
 
@@ -252,7 +268,7 @@ def test_a_changed_binding_aborts_the_resume_on_roles(monkeypatch):
     raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
     changed = {"provider": "fake", "model": "another-model"}
     other = registry.parse_registry(
-        {**_data(), "roles": {"interviewer": changed, "scout": changed}}
+        {**_data(), "roles": {r: changed for r in ("interviewer", "scout", "experiment")}}
     )
     error = raised(go, Gateway(other), eid, Stakeholder("a"))
     assert isinstance(error, AgentAborted) and str(error) == "engagement_fingerprint_mismatch:roles"
@@ -283,7 +299,7 @@ def test_the_note_the_model_sees_is_part_of_the_templates_fingerprint(monkeypatc
 
 
 def test_a_log_without_a_recorded_field_counts_as_changed():
-    current = fingerprint.current({"interviewer": {"model": "m"}}, ScoutTools.build(CORPUS))
+    current = fingerprint.current({"interviewer": {"model": "m"}}, ScoutTools.build(CORPUS), BENCH)
     assert fingerprint.check(current, current) is None
     for recorded in ({}, {"roles": current["roles"]}, {"templates": current["templates"]}):
         assert str(raised(fingerprint.check, recorded, current)).startswith(
@@ -295,7 +311,7 @@ def test_a_log_without_a_recorded_field_counts_as_changed():
     )  # the first field a T1-era log lacks
 
 
-@pytest.mark.parametrize("role", ["interviewer", "scout"])
+@pytest.mark.parametrize("role", ["interviewer", "scout", "experiment"])
 def test_the_shipped_registry_binds_the_role(monkeypatch, role):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)  # resolving needs no key
     binding = Gateway.from_registry().bindings()[role]
@@ -343,7 +359,13 @@ STARTED = {
     "request_sha256": hashlib.sha256(b"r").hexdigest(),
     "budget": {"interview_calls": 20, "stakeholder_questions": 8},
     "malformed_limit": 3,
-    "fingerprint": {"roles": {}, "templates": {}},
+    # the parts of the recorded fingerprint the fold reads: the baseline and the question count
+    "fingerprint": {
+        "roles": {},
+        "templates": {},
+        "base_config": {"config": BASELINE.model_dump(mode="json")},
+        "dev_questions": {"sha256": "b" * 64, "count": 3},
+    },
 }
 STEP = "interviewer:interviewing:0"
 
@@ -463,6 +485,9 @@ def test_the_event_kinds_are_exactly_the_payload_models():
         "tool_called",
         "findings_reported",
         "phase_done",
+        "baseline_measured",
+        "experiment_proposed",
+        "experiment_measured",
         "engagement_stopped",
     }
 

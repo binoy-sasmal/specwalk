@@ -78,7 +78,7 @@ GRAPH: dict[str, dict] = {
         "scout",
         "experiment",
         "baseline",
-        rag=("config", "sources"),
+        rag=("config", "sources", "diagnostics"),  # diagnostics: the experiment's measuring side
     ),  # fmt: skip
     "mcp.py": _own("errors", "engine", "gateway"),
     **{name: _own("errors") | {"specwalk.rag.prompts": {"escape_doc"}} for name in PROPOSERS},
@@ -277,6 +277,7 @@ CLEAN = {
     "engine.py": (
         "from specwalk.agents.gateway import Gateway\nfrom specwalk.agents.log import Log\n"
         "from specwalk.rag.config import frozen_corpus\nfrom specwalk.agents import checks\n"
+        "from specwalk.rag import diagnostics\n"
     ),
     "mcp.py": (
         "import json\nimport sys\nfrom specwalk.agents.engine import start\n"
@@ -362,6 +363,22 @@ PLANTS = {
         "engine.py",
         "\nfrom specwalk.rag.runner import call_with_retries\n",
         "import-table",
+    ),
+    "engine imports rag.retrieve": (
+        "engine.py",
+        "\nfrom specwalk.rag import retrieve\n",
+        "import-table",
+    ),
+    "engine imports rag.run": ("engine.py", "\nfrom specwalk.rag import run\n", "import-table"),
+    "experiment imports rag.config": (
+        "experiment.py",
+        "\nfrom specwalk.rag.config import CAPS\n",
+        "proposer-import",
+    ),
+    "experiment imports rag.diagnostics": (
+        "experiment.py",
+        "\nfrom specwalk.rag import diagnostics\n",
+        "proposer-import",
     ),
     "mcp imports llm.registry": ("mcp.py", "\nfrom specwalk.llm import registry\n", "import-table"),
     "mcp imports log": ("mcp.py", "\nfrom specwalk.agents.log import open_log\n", "import-table"),

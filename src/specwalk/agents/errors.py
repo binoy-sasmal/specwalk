@@ -42,6 +42,9 @@ class Reason(StrEnum):
     # refused, recorded as `proposal_rejected` in the log and never raised (ADR 0054)
     PROVENANCE_UNSEEN = "provenance_unseen"  # a locator or search ID no earlier tool call made
     TOOL_BUDGET_EXHAUSTED = "tool_budget_exhausted"  # a tool proposal after tool_calls is spent
+    # refused, recorded as `proposal_rejected` and never raised (ADR 0055)
+    INTERVENTION_UNSUPPORTED = "intervention_unsupported"  # a catalogue row that can't run in v0.1
+    EXPERIMENT_INVALID = "experiment_invalid"  # a runnable row, a value that breaks its rule
 
 
 _SHAPE = frozenset({"unknown_field", "missing_field", "invalid_value"})
@@ -51,9 +54,21 @@ DETAILS: Mapping[Reason, frozenset[str]] = {
     ),
     Reason.PROPOSAL_MALFORMED: _SHAPE | {"not_json"},
     Reason.EVENT_MALFORMED: _SHAPE,
+    Reason.EXPERIMENT_INVALID: frozenset({"not_a_rise", "out_of_range", "not_one_difference"}),
     Reason.ENGAGEMENT_FINGERPRINT_MISMATCH: frozenset(
-        {"corpus", "chunker", "scout_config", "render", "tools", "roles", "templates"}
-    ),  # T3 and T4 add theirs
+        {
+            "corpus",
+            "chunker",
+            "scout_config",
+            "render",
+            "tools",
+            "roles",
+            "templates",
+            "base_config",
+            "embedder",
+            "dev_questions",
+        }
+    ),  # T4 adds its own
     Reason.SCOUT_INDEX_INVALID: frozenset({"locator_too_long", "locator_not_unique"}),
     Reason.ANSWER_MALFORMED: frozenset({"invalid_value"}),
 }

@@ -41,21 +41,47 @@ class Reason(StrEnum):
     RUN_DIR_FORBIDDEN = "run_dir_forbidden"  # runs/ lies in data/, sealed/ or holdout/
     RUN_DIR_FAILED = "run_dir_failed"  # the run folder couldn't be created
     INDEX_WRITE_FAILED = "index_write_failed"  # the folder exists, index.json couldn't be written
+    # aborted, not refused: no rule judged complete data; the owner's file is incomplete or wrong
+    DEMO_QUESTIONS_INVALID = "demo_questions_invalid"  # the question set breaks its schema
+    EXPECTED_UNMAPPED = "expected_unmapped"  # an expected (doc, heading) isn't exactly one section
 
 
 class Detail(StrEnum):
     UNKNOWN_FIELD = "unknown_field"
     MISSING_FIELD = "missing_field"
     INVALID_VALUE = "invalid_value"
+    DOC_ABSENT = "doc_absent"
+    HEADING_ABSENT = "heading_absent"
+    HEADING_AMBIGUOUS = "heading_ambiguous"
+
+
+# The closed details of the two question-set reasons (ADR 0055). Other reasons keep taking any
+# detail, as before.
+DETAILS: Mapping[Reason, frozenset[Detail]] = {
+    Reason.DEMO_QUESTIONS_INVALID: frozenset(
+        {Detail.UNKNOWN_FIELD, Detail.MISSING_FIELD, Detail.INVALID_VALUE}
+    ),
+    Reason.EXPECTED_UNMAPPED: frozenset(
+        {Detail.DOC_ABSENT, Detail.HEADING_ABSENT, Detail.HEADING_AMBIGUOUS}
+    ),
+}
+WHERE = re.compile(r"demo-q[0-9]{2}")  # the only thing an error may name: a validated question ID
 
 
 class _RagError(Exception):
-    """The message is the fixed code, plus `:detail` where one applies; never a path or value."""
+    """The message is the fixed code, plus `:detail` where one applies; never a path or value.
+    `where` is a validated `demo-qNN` ID, shown beside the code and never in the message."""
 
-    def __init__(self, reason: Reason, detail: Detail | None = None):
+    def __init__(self, reason: Reason, detail: Detail | None = None, where: str | None = None):
+        allowed = DETAILS.get(reason)
+        if allowed is not None and detail not in allowed:
+            raise ValueError("a reason code and its detail disagree")  # a bug, never data
+        if where is not None and not WHERE.fullmatch(where):
+            raise ValueError("where is not a question ID")
         super().__init__(reason.value if detail is None else f"{reason.value}:{detail.value}")
         self.reason = reason
         self.detail = detail
+        self.where = where
 
 
 class RagRefused(_RagError):
@@ -120,6 +146,12 @@ class RagConfig(BaseModel):
         if self.bm25_weight == 0 and self.dense_weight == 0:
             raise ValueError("both weights are zero")
         return self
+
+
+# The catalogue rows that can run in v0.1 (ADR 0050, ADR 0055): intervention -> the one config
+# field it raises, and that field's cap. A cap keeps a top-k as large as the corpus from "winning".
+RUNNABLE = {"larger_top_k": "retrieval_top_k", "reweight_fusion": "bm25_weight"}
+CAPS: dict[str, int | float] = {"retrieval_top_k": 20, "bm25_weight": 4.0}
 
 
 def parse_config(data: object) -> RagConfig:

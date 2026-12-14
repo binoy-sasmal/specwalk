@@ -12,7 +12,7 @@ from specwalk.agents.errors import Reason as AgentReason
 from specwalk.agents.gateway import Gateway
 from specwalk.agents.log import ENGAGEMENT_ID
 from specwalk.agents.state import ANSWER_MAX
-from specwalk.attempts import Refused, reason_for
+from specwalk.attempts import Aborted, Refused, reason_for
 from specwalk.collect import collect_metadata
 from specwalk.duplicates import shown
 from specwalk.embedding import check_embedding, load_embedder, setup_embedding
@@ -21,7 +21,7 @@ from specwalk.hub import HubDownloader
 from specwalk.llm.base import LlmAborted, LlmRefused
 from specwalk.platforms import setup_platforms
 from specwalk.rag import config as rag_config
-from specwalk.rag import sources
+from specwalk.rag import diagnostics, sources
 from specwalk.rag.config import RagAborted, RagRefused
 from specwalk.rag.sources import SourceAborted, SourceRefused
 from specwalk.stage_a import setup
@@ -68,13 +68,15 @@ def _record_error(error: BaseException) -> str:
 
 
 _REFUSED = (AgentRefused, RagRefused, SourceRefused, LlmRefused)
-_CODED = (*_REFUSED, AgentAborted, RagAborted, SourceAborted, LlmAborted)
+_CODED = (*_REFUSED, AgentAborted, RagAborted, SourceAborted, LlmAborted, Aborted)
 
 
 def _code(error: BaseException) -> str:
     """The fixed `code[:detail]` of a coded error: its reason and detail, never its message."""
     reason, detail = getattr(error, "reason"), getattr(error, "detail", None)  # noqa: B009
-    return reason.value if detail is None else f"{reason.value}:{detail}"
+    code = reason.value if detail is None else f"{reason.value}:{detail}"
+    where = getattr(error, "where", None)  # a validated demo-qNN ID, never question text
+    return code if where is None else f"{code} ({where})"
 
 
 def _answer(n: int, total: int, question: str) -> str:
@@ -93,6 +95,20 @@ def _answer(n: int, total: int, question: str) -> str:
         print(f"answer must be 1 to {ANSWER_MAX} characters")
 
 
+def _embedding_record() -> bytes:
+    """The working-tree embedding record, as `embedding-check` reads it. `load_embedder` then
+    checks the local model files against it: that proves they match the file on disk, not that
+    the record is frozen (ADR 0055). A missing record is empty bytes, which it aborts on."""
+    try:
+        return (paths.MANIFESTS_DIR / "embedding.json").read_bytes()
+    except OSError:
+        return b""
+
+
+def _embedding_progress(done: int, total: int) -> None:
+    print(f"embedding: {done}/{total}")
+
+
 def _discover(args: argparse.Namespace) -> int:
     """`specwalk discover <request.md>` or `--resume <id>`: the owner is the stakeholder, typing
     in this terminal (ADR 0052). The family clauses print fixed codes only (decision rule 4)."""
@@ -105,17 +121,34 @@ def _discover(args: argparse.Namespace) -> int:
                 raise AgentAborted(AgentReason.ENGAGEMENT_ID_MALFORMED)
             engagement_id = args.resume
         request = None if args.request is None else sources.read_demo_text(args.request)
-        corpus = rag_config.frozen_corpus()  # before anything is asked or created: it may be absent
+        if request is not None:
+            engine.check_request(request)  # before the corpus and the embedder are loaded
+        corpus = rag_config.frozen_corpus()  # once, before anything is asked or created
+        # the embedder loads first, then the question set is mapped against the corpus, all
+        # before any model call: a typo in a heading aborts now (ADR 0055)
+        bench = diagnostics.make_bench(
+            corpus,
+            sources.read_demo_records(),
+            load_embedder(_embedding_record()),
+            diagnostics.BASELINE,
+            _embedding_progress,
+        )
         gateway = Gateway.from_registry()
         if request is not None:
-            engagement_id = engine.start(gateway, request, corpus=corpus)
+            engagement_id = engine.start(gateway, request, corpus=corpus, bench=bench)
         assert engagement_id is not None  # set by the resume or the start branch above
         print(f"engagement: {engagement_id}")
-        result = engine.run(gateway, engagement_id, _answer, corpus=corpus)
+        result = engine.run(gateway, engagement_id, _answer, corpus=corpus, bench=bench)
         print(
             f"result: {result.phase} ({result.reason}), questions asked: {result.questions}, "
             f"tool calls: {result.tool_calls}, findings: {result.findings}"
         )
+        if result.experiment is not None:
+            name, old, new, before, after, total, verdict = result.experiment
+            print(
+                f"experiment: {name} {old} -> {new}; "
+                f"hits {before}/{total} -> {after}/{total} ({verdict})"
+            )
         return 0 if result.phase == "done" else 1
     except _CODED as error:
         kind = "refused" if isinstance(error, _REFUSED) else "aborted"

@@ -1,7 +1,8 @@
 """The source gate (ADR 0041): before the seal, agent and RAG runs read synthetic fixtures, the
-frozen corpus and, through `read_demo_text` alone, the owner's `demo/` folder (ADR 0052). Every
-agent and RAG loader reads through this module; anything else is refused before a file is
-opened."""
+frozen corpus and the owner's `demo/` folder, which two readers share: `read_demo_text` (a `.md`
+request) and `read_demo_records` (exactly `questions.jsonl`), both called only from `cli.py`
+(ADR 0052, ADR 0055). Every agent and RAG loader reads through this module; anything else is
+refused before a file is opened."""
 
 import hashlib
 import json
@@ -27,7 +28,9 @@ CORPUS_SHA = PINNED_SHA
 # docs of pre-registration section 4 are #96, due before the P0.5 gate.
 CORPUS_PREFIX = "docs/usage/"
 CORPUS_VARIANT = "usage-md"
+DEMO_QUESTIONS = "questions.jsonl"  # the one file `read_demo_records` can read
 _SYNTHETIC_ID = re.compile(r"syn-[a-z0-9-]+")
+_DEMO_ID = re.compile(r"demo-q[0-9]{2}")
 
 
 class Source(StrEnum):
@@ -44,6 +47,7 @@ class Reason(StrEnum):
     HARD_LINKED = "source_hard_linked"  # a file with a second name, maybe one under data/
     CORPUS_VIA_GIT_ONLY = "corpus_read_via_git_only"  # corpus text comes from read_corpus alone
     NOT_SYNTHETIC = "record_not_synthetic"  # a record without the marker or a syn- ID
+    NOT_DEMO = "record_not_demo"  # a demo record without the marker or a demo-qNN ID
     MALFORMED_RECORD = "record_malformed"
     NOT_UTF8 = "source_not_utf8"  # a synthetic file; a corpus blob is CORPUS_NOT_UTF8
     NOT_A_COMMIT_ID = "corpus_not_a_commit_id"
@@ -153,28 +157,54 @@ def read_demo_text(path: str | os.PathLike) -> str:
     return _text(real)
 
 
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key")  # never shown: the caller maps it to a fixed code
+    return dict(pairs)
+
+
+def _jsonl(text: str, marker: str, id_pattern: re.Pattern[str], refusal: Reason) -> list[dict]:
+    """One JSON object per non-blank line, split on LF only (a JSON string may hold U+2028). Each
+    must be a dict with `marker: true` and an `id` that fully matches `id_pattern`. A line that
+    doesn't parse, nests too deeply or repeats a key is `record_malformed`; the code is raised
+    outside any `except`, so the exception has no context that could quote the line."""
+    records: list[dict] = []
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        record, bad = None, False
+        try:
+            record = json.loads(line, object_pairs_hook=_unique_keys)
+        except (ValueError, RecursionError):  # JSONDecodeError quotes the text
+            bad = True
+        if bad:
+            raise SourceAborted(Reason.MALFORMED_RECORD)
+        if not (
+            isinstance(record, dict)
+            and record.get(marker) is True
+            and isinstance(record.get("id"), str)
+            and id_pattern.fullmatch(record["id"])
+        ):
+            raise SourceRefused(refusal)
+        records.append(record)
+    return records
+
+
 def read_records(path: str | os.PathLike) -> list[dict]:
     """Synthetic JSONL records; each must carry `"synthetic": true` and a `syn-` ID."""
     source, real = _admit(path)
     if source is not Source.SYNTHETIC:
         raise SourceRefused(Reason.CORPUS_VIA_GIT_ONLY)
-    records = []
-    for line in read_text(real).splitlines():
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            raise SourceAborted(Reason.MALFORMED_RECORD) from None  # the error quotes the text
-        if not (
-            isinstance(record, dict)
-            and record.get("synthetic") is True
-            and isinstance(record.get("id"), str)
-            and _SYNTHETIC_ID.fullmatch(record["id"])
-        ):
-            raise SourceRefused(Reason.NOT_SYNTHETIC)
-        records.append(record)
-    return records
+    return _jsonl(read_text(real), "synthetic", _SYNTHETIC_ID, Reason.NOT_SYNTHETIC)
+
+
+def read_demo_records() -> list[dict]:
+    """The owner's question set: `demo/questions.jsonl`, each record marked `"demo": true` with a
+    `demo-qNN` ID. No path argument, so no other demo file can be read this way; it goes through
+    the same forbidden-folder, key-file, hard-link and UTF-8 checks as `read_demo_text`."""
+    _, real = _admit(DEMO_DIR / DEMO_QUESTIONS, ((None, DEMO_DIR),))
+    return _jsonl(_text(real), "demo", _DEMO_ID, Reason.NOT_DEMO)
 
 
 def git_env() -> dict[str, str]:

@@ -20,6 +20,7 @@ from specwalk.rag.sources import (
     SourceAborted,
     SourceRefused,
     admit,
+    read_demo_records,
     read_demo_text,
     read_records,
     read_text,
@@ -247,6 +248,7 @@ _GATE_API = {
     "read_records",
     "read_corpus",
     "read_demo_text",
+    "read_demo_records",
 }  # allowed only as `sources.<name>(...)`
 
 
@@ -315,16 +317,17 @@ def test_the_architecture_check_catches_listings_and_library_loaders(tmp_path):
 def test_gate_functions_are_allowed_only_on_sources(tmp_path):
     (tmp_path / "m.py").write_text(
         "sources.read_text(p)\nsources.read_records(p)\nsources.read_corpus()\n"
-        "sources.read_demo_text(p)\njson.loads('{}')\n",
+        "sources.read_demo_text(p)\nsources.read_demo_records()\njson.loads('{}')\n",
         encoding="utf-8",
     )
     assert gate_violations(tmp_path) == []  # negative control
     (tmp_path / "m.py").write_text(
         "Path(p).read_text()\nx.read_text()\nother.read_corpus()\nread_records(p)\n"
-        "other.read_demo_text(p)\nread_demo_text(p)\n",
+        "other.read_demo_text(p)\nread_demo_text(p)\nread_demo_records()\n"
+        "other.read_demo_records()\n",
         encoding="utf-8",
     )
-    assert len(gate_violations(tmp_path)) == 6
+    assert len(gate_violations(tmp_path)) == 8
 
 
 def test_a_forbidden_path_is_refused_before_it_is_resolved(roots, monkeypatch):
@@ -443,3 +446,149 @@ def test_read_demo_text_is_called_only_from_the_cli():
         if "read_demo_text(" in path.read_text(encoding="utf-8") and path.name != "sources.py"
     }
     assert callers == {"specwalk/cli.py"}
+
+
+# --- the demo question set: `read_demo_records` reads `demo/questions.jsonl` and nothing else ---
+
+DEMO = {"id": "demo-q01", "demo": True, "question": "An invented question?"}
+SENTINEL = "SENTINEL-3c7e"
+
+
+def demo_questions(roots, *records: dict) -> Path:
+    return write_jsonl(roots / "demo" / "questions.jsonl", *records)
+
+
+def test_read_demo_records_reads_the_fixed_file(roots):
+    demo_questions(roots, DEMO, {**DEMO, "id": "demo-q02"})  # the control for the tests below
+    assert [r["id"] for r in read_demo_records()] == ["demo-q01", "demo-q02"]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {**DEMO, "demo": False},
+        {"id": "demo-q02", "question": "no marker"},
+        {**DEMO, "demo": "true"},
+        {**DEMO, "id": "demo-q1"},
+        {**DEMO, "id": "demo-q001"},
+        {**DEMO, "id": "demo-q01\n"},
+        {**DEMO, "id": "syn-x"},
+        {**DEMO, "id": 7},
+        ["not", "an", "object"],
+    ],
+)
+def test_a_demo_record_without_the_marker_or_id_is_refused(roots, record):
+    demo_questions(roots, DEMO, {**DEMO, "id": "demo-q02"})
+    assert len(read_demo_records()) == 2  # the control: the same shape with marker and ID passes
+    demo_questions(roots, DEMO, record)
+    with pytest.raises(SourceRefused) as caught:
+        read_demo_records()
+    assert caught.value.reason is Reason.NOT_DEMO
+
+
+def _aborts(roots, text: str) -> SourceAborted:
+    (roots / "demo" / "questions.jsonl").write_text(text, encoding="utf-8")
+    with pytest.raises(SourceAborted) as caught:
+        read_demo_records()
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        SENTINEL + "{\n",
+        '{"id": "demo-q02", "demo": true, "e": [], "e": [], "' + SENTINEL + '": 1}\n',
+        "[" * 100_000 + SENTINEL + "\n",  # the parser's RecursionError
+    ],
+)
+def test_a_malformed_demo_line_aborts_without_showing_it(roots, bad):
+    good = json.dumps(DEMO) + "\n"
+    demo_questions(roots, DEMO)
+    assert read_demo_records() == [DEMO]  # the control
+    error = _aborts(roots, good + bad)
+    assert error.reason is Reason.MALFORMED_RECORD
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel(SENTINEL, exc=error)
+
+
+def test_a_duplicate_key_is_malformed_and_the_same_line_without_it_reads(roots):
+    one = '{"id": "demo-q01", "demo": true, "expected": [1]}\n'
+    (roots / "demo" / "questions.jsonl").write_text(one, encoding="utf-8")
+    assert read_demo_records()[0]["expected"] == [1]  # the control
+    twice = '{"id": "demo-q01", "demo": true, "expected": [1], "expected": [2]}\n'
+    assert _aborts(roots, twice).reason is Reason.MALFORMED_RECORD
+
+
+def test_only_a_newline_splits_a_demo_line(roots):
+    text = json.dumps({**DEMO, "question": "a b"}, ensure_ascii=False) + "\n"
+    assert " " in text
+    (roots / "demo" / "questions.jsonl").write_text(text, encoding="utf-8")
+    assert read_demo_records()[0]["question"] == "a b"
+
+
+def test_demo_records_missing_hard_linked_symlinked_and_not_utf8(roots):
+    path = roots / "demo" / "questions.jsonl"
+    with pytest.raises(SourceAborted) as missing:
+        read_demo_records()
+    assert missing.value.reason is Reason.SOURCE_UNREADABLE
+    target = roots / "data" / "q.jsonl"
+    target.write_text(json.dumps(DEMO) + "\n", encoding="utf-8")
+    os.link(target, path)
+    with pytest.raises(SourceRefused) as linked:
+        read_demo_records()
+    assert linked.value.reason is Reason.HARD_LINKED
+    target.unlink()  # one name left: the control reads
+    assert read_demo_records() == [DEMO]
+    path.unlink()
+    path.write_bytes(b"\xff\xfe")
+    with pytest.raises(SourceAborted) as bad:
+        read_demo_records()
+    assert bad.value.reason is Reason.NOT_UTF8
+
+
+def test_a_demo_folder_that_links_into_data_is_refused(roots, monkeypatch):
+    (roots / "data" / "raw").mkdir()
+    (roots / "data" / "raw" / "questions.jsonl").write_text(
+        json.dumps(DEMO) + "\n", encoding="utf-8"
+    )
+    demo_questions(roots, DEMO)
+    assert read_demo_records() == [DEMO]  # the control: a plain demo folder reads
+    _link(roots / "linked", roots / "data" / "raw")
+    monkeypatch.setattr(sources, "DEMO_DIR", roots / "linked")
+    with pytest.raises(SourceRefused) as caught:
+        read_demo_records()
+    assert caught.value.reason is Reason.FORBIDDEN
+
+
+def test_the_demo_readers_do_not_cross(roots):
+    questions = demo_questions(roots, DEMO)
+    request = demo_file(roots, "request.md")
+    assert read_demo_records() == [DEMO] and read_demo_text(request)  # each through its own
+    assert refused(read_demo_text, questions) is Reason.UNKNOWN
+    assert refused(read_records, questions) is Reason.UNKNOWN
+    assert refused(admit, questions) is Reason.UNKNOWN
+    # no path argument: request.md can't be read through the records reader
+    assert read_demo_records.__code__.co_argcount == 0
+
+
+def test_read_demo_records_is_called_only_from_the_cli():
+    src = REPO_ROOT / "src"
+    callers = {
+        path.relative_to(src).as_posix()
+        for path in src.rglob("*.py")
+        if "read_demo_records(" in path.read_text(encoding="utf-8") and path.name != "sources.py"
+    }
+    assert callers == {"specwalk/cli.py"}
+
+
+def test_read_records_keeps_its_refusals_and_aborts(roots):
+    ok = write_jsonl(roots / "synthetic" / "q.jsonl", RECORD)
+    assert read_records(ok) == [RECORD]
+    bad = write_jsonl(roots / "synthetic" / "r.jsonl", {**RECORD, "synthetic": False})
+    assert refused(read_records, bad) is Reason.NOT_SYNTHETIC
+    deep = roots / "synthetic" / "s.jsonl"
+    deep.write_text("[" * 100_000 + "\n", encoding="utf-8")
+    with pytest.raises(SourceAborted) as caught:  # a RecursionError is malformed, not a crash
+        read_records(deep)
+    assert caught.value.reason is Reason.MALFORMED_RECORD
+    assert caught.value.__context__ is None
