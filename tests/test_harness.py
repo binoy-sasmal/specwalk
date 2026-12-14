@@ -314,6 +314,15 @@ def test_the_protected_path_check_folds_case_on_every_platform(monkeypatch, rela
     )  # the control: folding is not a prefix
 
 
+def test_the_checkouts_include_the_root_even_without_a_git_entry(tmp_path):
+    bare = tmp_path / "a" / "b"
+    bare.mkdir(parents=True)
+    assert bare in conftest._checkouts(bare)  # the control would drop it if `.git` were required
+    (tmp_path / "a" / ".git").mkdir()
+    assert conftest._checkouts(bare)[:2] == (bare, tmp_path / "a")  # a parent with `.git` counts
+    assert all(c == bare or (c / ".git").exists() for c in conftest._checkouts(bare))
+
+
 def test_the_guard_always_covers_this_checkout():
     assert REPO_ROOT in conftest._CHECKOUTS  # even if its `.git` is somehow not found
     assert any(

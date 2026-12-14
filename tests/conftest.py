@@ -73,11 +73,15 @@ NETWORK: list[str] = []  # network events a test caused, even if the code swallo
 READS: list[str] = []  # protected paths a test opened or listed, likewise
 _NETWORK_EVENTS = frozenset({"socket.getaddrinfo", "socket.connect", "socket.gethostbyname"})
 _PROTECTED_DIRS = ("data", "models", "sealed", "holdout")
-# every checkout above this file with a `.git`: a worktree and the main checkout both count
-# this checkout always counts, even if its `.git` were not found: the guard must not fail open
-_CHECKOUTS = tuple(
-    c for c in (REPO_ROOT, *REPO_ROOT.parents) if c == REPO_ROOT or (c / ".git").exists()
-)
+
+
+def _checkouts(root: Path) -> tuple[Path, ...]:
+    """`root` and every folder above it with a `.git`: a worktree and the main checkout both
+    count. `root` always counts, even if its `.git` were not found: the guard must not fail open."""
+    return tuple(c for c in (root, *root.parents) if c == root or (c / ".git").exists())
+
+
+_CHECKOUTS = _checkouts(REPO_ROOT)
 # lowercased by hand: POSIX `normcase` is the identity, and a key or env file may be named `X.KEY`
 _PROTECTED_PREFIXES = tuple(
     os.path.normcase(str(root / name)).lower() + os.sep

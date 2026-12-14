@@ -113,6 +113,8 @@ class Terminal:
         path.write_text(text, encoding="utf-8", newline="\n")
         if committed:
             self._waiting.append(path)
+        else:  # an edit left uncommitted on purpose must not ride along with a later commit
+            self._waiting = [p for p in self._waiting if p != path]
         if not self._booting:  # the first write after the setup commits the questions with it
             self.flush()
         return path

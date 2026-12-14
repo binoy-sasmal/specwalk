@@ -867,6 +867,39 @@ def test_a_folder_that_is_not_a_repository_aborts_demo_git_failed(demo):
     assert caught.value.reason is Reason.DEMO_GIT_FAILED
 
 
+def test_an_attribute_answer_of_the_wrong_shape_aborts_demo_git_failed(demo, monkeypatch):
+    demo.write()
+    rel = f"demo/{demo.path.name}".encode()
+    real = sources.git_offline
+    served = []
+
+    def answer(git_dir, *args, **kwargs):
+        if "check-attr" in args:  # exits 0, whatever it prints
+            return served[0]
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", answer)
+    for good in (rel + b"\0filter\0unspecified\0", rel + b"\0filter\0unset\0"):
+        served[:] = [good]
+        assert demo.read() == demo.expected()  # the controls: the strict shape reads
+    for wrong in (
+        b"",  # nothing at all
+        rel + b"\0filter\0unspecified",  # no final terminator
+        rel + b"\0filter\0unspecified\0" + rel + b"\0filter\0unspecified\0",  # an extra record
+        rel + b"\0filter\0unspecified\0\0",  # an extra empty field
+        rel + b"\0text\0unspecified\0",  # another attribute
+        b"demo/other.md\0filter\0unspecified\0",  # another path
+        rel + b"\0filter\0set\0",  # `set` is not a filter name, and not unset
+        rel + b"\0filter\0x\0",  # a named filter
+        b"filter\0unspecified\0",  # a field short
+    ):
+        served[:] = [wrong]
+        with pytest.raises(SourceAborted) as caught:
+            demo.read()
+        assert caught.value.reason is Reason.DEMO_GIT_FAILED
+        assert caught.value.__context__ is None
+
+
 def test_a_listing_of_the_wrong_shape_aborts_demo_git_failed(demo, monkeypatch):
     demo.write()
     real = sources.git_offline
