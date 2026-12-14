@@ -31,6 +31,7 @@ from support_agents import (
     scripted,
     search,
 )
+from support_git import commit
 
 from specwalk import attempts, cli, embedding, paths
 from specwalk.agents import engine
@@ -74,7 +75,7 @@ class Terminal:
     """A terminal for one test: scripted keystrokes, the model's script and the demo folder."""
 
     def __init__(self, capsys, monkeypatch, tmp_path):
-        self.capsys, self.demo = capsys, tmp_path / "demo"
+        self.capsys, self.demo, self.repo = capsys, tmp_path / "demo", tmp_path
         self.demo.mkdir()
         self.fake_sys = FakeSys()
         self._out = ""
@@ -82,12 +83,16 @@ class Terminal:
         self.keys: list = []
         self.adapter = scripted()
         monkeypatch.setattr(sources, "DEMO_DIR", self.demo)
+        monkeypatch.setattr(sources, "DEMO_REPO", tmp_path)  # a demo file reads only as committed
         monkeypatch.setattr(sources, "DATA_DIR", tmp_path / "data")
         self.monkeypatch = monkeypatch
         self.embedder = FakeEmbedder()
         self.records: list[bytes] = []  # what the fake loader was given
         monkeypatch.setattr(cli, "load_embedder", self.load)  # the real one reads model files
+        self._waiting: list[Path] = []  # files to commit with the next commit: one commit, not two
+        self._booting = True
         self.use_corpus(CORPUS)  # the real corpus is fetched, never read by a test
+        self._booting = False
         monkeypatch.setattr(cli, "sys", self.fake_sys)
         monkeypatch.setattr("builtins.input", self.read)
         monkeypatch.setitem(registry.ADAPTERS, "openai_compat", lambda provider: self.adapter)
@@ -101,9 +106,29 @@ class Terminal:
         self.monkeypatch.setattr(config, "frozen_corpus", lambda: corpus)
         self.use_questions(QUESTIONS if questions is None else questions)
 
-    def use_questions(self, records):
+    def write(self, name: str, text: str, *, committed: bool = True) -> Path:
+        """A demo file, with LF line ends, committed unless the test says otherwise (ADR 0057).
+        The repository is made on the first commit."""
+        path = self.demo / name
+        path.write_text(text, encoding="utf-8", newline="\n")
+        if committed:
+            self._waiting.append(path)
+        else:  # an edit left uncommitted on purpose must not ride along with a later commit
+            self._waiting = [p for p in self._waiting if p != path]
+        if not self._booting:  # the first write after the setup commits the questions with it
+            self.flush()
+        return path
+
+    def flush(self) -> None:
+        """Commit what is waiting, in one commit."""
+        waiting = [p for p in dict.fromkeys(self._waiting) if p.exists()]
+        self._waiting.clear()
+        if waiting:
+            commit(self.repo, *waiting)
+
+    def use_questions(self, records, *, committed: bool = True):
         text = "".join(json.dumps(r) + "\n" for r in records)
-        (self.demo / "questions.jsonl").write_text(text, encoding="utf-8")
+        self.write("questions.jsonl", text, committed=committed)
 
     def read(self, prompt=""):
         item = self.keys.pop(0)
@@ -123,9 +148,8 @@ class Terminal:
         shown, self._err = self._err, ""
         return shown
 
-    def request(self, text: str = REQUEST, name: str = "request.md") -> str:
-        (self.demo / name).write_text(text, encoding="utf-8")
-        return str(self.demo / name)
+    def request(self, text: str = REQUEST, name: str = "request.md", *, committed=True) -> str:
+        return str(self.write(name, text, committed=committed))
 
     def play(self, model: list, keys: list) -> None:
         """Script the model, then one valid experiment, for a run that gets that far."""
@@ -261,6 +285,7 @@ def test_request_and_resume_are_exclusive(term):
     [("run-eng-" + "0" * 26, "engagement_unknown"), ("nonsense", "engagement_id_malformed")],
 )
 def test_resume_of_an_unknown_or_malformed_handle(term, handle, code):
+    term.flush()  # a resume names no request file: the question set still has to be committed
     assert cli.main(["discover", "--resume", handle]) == 1
     assert term.err() == f"aborted: {code}\n"
     # a handle is printed only once it is well formed: raw argv never reaches stdout
@@ -449,10 +474,13 @@ def test_a_missing_or_foreign_question_file_is_a_gate_error(term):
     questions.unlink()
     assert cli.main(["discover", term.request()]) == 1
     assert term.err() == "aborted: source_unreadable\n"
-    questions.write_text('{"id": "demo-q01"}\n', encoding="utf-8")
+    term.write("questions.jsonl", '{"id": "demo-q01"}\n')  # no marker: incomplete, so an abort
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "aborted: record_malformed\n"
+    term.write("questions.jsonl", '{"id": "demo-q01", "demo": false}\n')  # judged: a refusal
     assert cli.main(["discover", term.request()]) == 1
     assert term.err() == "refused: record_not_demo\n"
-    questions.write_text("not json\n", encoding="utf-8")
+    term.write("questions.jsonl", "not json\n")
     assert cli.main(["discover", term.request()]) == 1
     assert term.err() == "aborted: record_malformed\n"
 
@@ -602,3 +630,66 @@ def test_a_failed_spec_write_prints_its_code_and_the_resume_completes(term, monk
     monkeypatch.setattr(Path, "write_bytes", real)
     assert cli.main(["discover", "--resume", term.engagement()]) == 0
     assert SPEC_LINE.search(term.text())
+
+
+# --- audit A05: the owner's files are read only as committed (ADR 0057) ---
+
+
+def test_an_uncommitted_request_is_refused_before_anything_loads(term):
+    path = term.request(committed=False)
+    assert cli.main(["discover", path]) == 1
+    assert term.err() == "refused: demo_not_committed\n"
+    assert term.text() == "" and not run.RUNS_DIR.exists()
+    assert term.records == [] and term.adapter.calls == []  # no embedder, no model, no folder
+    commit(term.repo, path)  # the control: the same file, committed
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", path]) == 0
+
+
+def test_an_edited_request_is_refused_until_it_is_committed(term):
+    path = term.request()
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", path]) == 0  # the control
+    term.err()
+    term.text()
+    term.request(REQUEST + " An edit.", committed=False)
+    assert cli.main(["discover", path]) == 1
+    assert term.err() == "refused: demo_not_committed\n"
+
+
+def test_an_edited_question_set_is_refused_before_the_embedder_loads(term):
+    path = term.request()
+    term.use_questions(QUESTIONS[:2], committed=False)  # the owner edited it, and did not commit
+    assert cli.main(["discover", path]) == 1
+    assert term.err() == "refused: demo_not_committed\n"
+    assert term.records == [] and not run.RUNS_DIR.exists() and term.adapter.calls == []
+    commit(term.repo, term.demo / "questions.jsonl")
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", path]) == 0  # the control
+
+
+def test_a_missing_request_is_still_an_abort_not_a_refusal(term):
+    assert cli.main(["discover", str(term.demo / "missing.md")]) == 1
+    assert term.err() == "aborted: source_unreadable\n"
+
+
+# --- the rate limit: an abort that names how to resume (ADR 0057) ---
+
+
+def test_a_rate_limit_abort_prints_its_code_and_how_to_resume(term):
+    from specwalk.llm.base import ProviderUnavailable
+
+    term.play([ProviderUnavailable(86400), DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 1
+    handle = term.engagement()
+    assert term.err() == (
+        f"aborted: provider_rate_limited; resume with: specwalk discover --resume {handle}\n"
+    )
+    assert cli.main(["discover", "--resume", handle]) == 0  # the resume completes the engagement
+    assert term.err() == ""
+
+
+def test_other_aborts_print_no_resume_hint(term):
+    term.play([LlmAborted(LlmReason.PROVIDER_REQUEST_REJECTED), DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "aborted: provider_request_rejected\n"

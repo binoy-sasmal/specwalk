@@ -14,6 +14,7 @@ from conftest import assert_no_sentinel
 from specwalk.llm.adapters import openai_compat
 from specwalk.llm.adapters.openai_compat import MAX_RESPONSE_BYTES, TIMEOUT_SECONDS, OpenAICompat
 from specwalk.llm.base import (
+    PROPOSAL_FINISH,
     GenerationParameters,
     LlmAborted,
     LlmRefused,
@@ -26,6 +27,20 @@ def handlers_of(opener):
     return opener.handlers  # type: ignore[attr-defined]  # not in the typeshed stubs
 
 
+CHOICE = {"message": {"role": "assistant", "content": "the answer"}, "finish_reason": "stop"}
+# a repeated key: in a choice, in its message, and in an object off the path the parser reads
+_CHOICE_JSON = '{"message": %s, "finish_reason": %s}'
+DUPLICATE_FINISH = (
+    '{"choices": [' + _CHOICE_JSON % ('{"content": "x"}', '"stop", "finish_reason": "stop"') + "]}"
+).encode()
+DUPLICATE_CONTENT = (
+    '{"choices": ['
+    + _CHOICE_JSON % ('{"content": "x", "content": "SENTINEL-body"}', '"stop"')
+    + "]}"
+).encode()
+DUPLICATE_ELSEWHERE = (
+    '{"choices": [' + _CHOICE_JSON % ('{"content": "x"}', '"stop"') + '], "m": {"a": 1, "a": 2}}'
+).encode()
 REAL_POST = openai_compat._post  # captured before the conftest's autouse block replaces it
 URL = "https://example.invalid/v1"
 KEY_ENV = "INVENTED_API_KEY"
@@ -49,11 +64,11 @@ def adapter() -> OpenAICompat:
     return OpenAICompat(URL, KEY_ENV)
 
 
-def stub(monkeypatch, status=200, data=None, calls=None):
+def stub(monkeypatch, status=200, data=None, calls=None, retry_after=None):
     def post(url, headers, body):
         if calls is not None:
             calls.append((url, headers, body))
-        return status, reply() if data is None else data
+        return status, reply() if data is None else data, retry_after
 
     monkeypatch.setattr(openai_compat, "_post", post)
 
@@ -84,8 +99,30 @@ def test_a_recorded_response_parses(monkeypatch):
     assert complete().text == ""
     extra = json.loads(reply())
     extra["choices"][0]["message"]["reasoning"] = "SENTINEL-reasoning"
+    extra["id"], extra["usage"] = "chatcmpl-x", {"total_tokens": 1}
+    extra["x_groq"] = {"id": "req_x"}
+    extra["choices"][0]["index"], extra["choices"][0]["logprobs"] = 0, None
     stub(monkeypatch, data=json.dumps(extra).encode())
-    assert "SENTINEL-reasoning" not in repr(complete())  # never kept
+    assert "SENTINEL-reasoning" not in repr(complete())  # documented metadata stays allowed
+    assert complete().text == "the answer"
+
+
+@pytest.mark.parametrize("finish", sorted(openai_compat.FINISH_REASONS))
+def test_every_documented_finish_reason_parses(monkeypatch, finish):
+    stub(monkeypatch, data=reply("x", finish))
+    assert complete().finish_reason == finish
+
+
+def test_the_finish_reasons_and_the_one_that_supplies_a_proposal():
+    assert openai_compat.FINISH_REASONS == {
+        "stop",
+        "length",
+        "tool_calls",
+        "content_filter",
+        "function_call",
+    }
+    assert PROPOSAL_FINISH == frozenset({"stop"})  # provider-neutral, in base (ADR 0057)
+    assert PROPOSAL_FINISH <= openai_compat.FINISH_REASONS
 
 
 @pytest.mark.parametrize("status", [408, 429, 500, 503, 599])
@@ -189,7 +226,7 @@ def real_post(monkeypatch, opener, url=f"{URL}/chat/completions"):
 def test_the_timeout_is_named_and_passed(monkeypatch):
     response = FakeResponse(body=reply())
     opener = FakeOpener(response)
-    assert real_post(monkeypatch, opener) == (200, reply())
+    assert real_post(monkeypatch, opener) == (200, reply(), None)
     assert opener.opened == [(f"{URL}/chat/completions", TIMEOUT_SECONDS)]
     assert response.read_sizes == [MAX_RESPONSE_BYTES + 1]
     assert TIMEOUT_SECONDS == 120
@@ -214,14 +251,31 @@ def test_an_oversized_response_aborts(monkeypatch):
         json.dumps({"choices": [{"message": {"content": 5}, "finish_reason": "stop"}]}).encode(),
         json.dumps({"choices": [{"message": {"content": "SENTINEL-body"}}]}).encode(),
         b"[]",
+        # audit A04: an ambiguous reply is not resolved by taking the first choice or the last key
+        json.dumps({"choices": [CHOICE, CHOICE]}).encode(),
+        json.dumps({"choices": [CHOICE, {"SENTINEL-body": 1}]}).encode(),
+        json.dumps({"choices": CHOICE}).encode(),
+        json.dumps({"choices": [CHOICE["finish_reason"]]}).encode(),
+        b'{"choices": [], "choices": [' + json.dumps(CHOICE).encode() + b"]}",
+        DUPLICATE_FINISH,
+        DUPLICATE_CONTENT,
+        DUPLICATE_ELSEWHERE,
+        json.dumps({"choices": [{**CHOICE, "finish_reason": "SENTINEL-weird"}]}).encode(),
+        json.dumps({"choices": [{**CHOICE, "finish_reason": "STOP"}]}).encode(),
+        json.dumps({"choices": [{**CHOICE, "finish_reason": None}]}).encode(),
+        json.dumps({"choices": [{"message": "SENTINEL-body", "finish_reason": "stop"}]}).encode(),
+        json.dumps({"choices": [{"message": ["SENTINEL-body"], "finish_reason": "stop"}]}).encode(),
     ],
 )
 def test_malformed_responses_abort_without_quoting(monkeypatch, data):
+    stub(monkeypatch, data=reply())
+    assert complete().text == "the answer"  # the control: the same shape, unambiguous
     stub(monkeypatch, data=data)
     with pytest.raises(LlmAborted) as caught:
         complete()
     assert caught.value.reason is Reason.PROVIDER_RESPONSE_MALFORMED
     assert_no_sentinel("SENTINEL-body", exc=caught.value)
+    assert_no_sentinel("SENTINEL-weird", exc=caught.value)
 
 
 @pytest.mark.parametrize(
@@ -296,6 +350,7 @@ def test_a_truncated_body_is_a_service_error(monkeypatch):
     assert real_post(monkeypatch, FakeOpener(FakeResponse(body=reply()))) == (
         200,
         reply(),
+        None,
     )  # control
 
 
@@ -303,7 +358,7 @@ def test_an_http_error_is_closed_and_only_its_status_returned(monkeypatch):
     for status, expected in ((503, ProviderUnavailable), (302, LlmAborted)):
         body = io.BytesIO(b"SENTINEL-errbody")
         error = urllib.error.HTTPError(URL, status, "x", {}, body)  # type: ignore[arg-type]
-        assert real_post(monkeypatch, FakeOpener(error=error)) == (status, b"")
+        assert real_post(monkeypatch, FakeOpener(error=error)) == (status, b"", None)
         assert body.closed
         error = urllib.error.HTTPError(URL, status, "x", {}, io.BytesIO(b"SENTINEL-errbody"))  # type: ignore[arg-type]
         monkeypatch.setattr(openai_compat, "_OPENER", FakeOpener(error=error))
@@ -368,3 +423,72 @@ def test_an_https_url_reaches_the_opener(monkeypatch):
     opener = FakeOpener(FakeResponse(body=reply()))
     real_post(monkeypatch, opener, "https://example.invalid/v1/chat/completions")
     assert len(opener.opened) == 1
+
+
+# --- the Retry-After header of a 429 (audit: rate limits; ADR 0057) ---
+
+
+def http_error(status, *headers: tuple[str, str]):
+    message = http.client.HTTPMessage()
+    for name, value in headers:
+        message[name] = value  # `message[...] =` appends, so a repeated name is a repeated header
+    return urllib.error.HTTPError(URL, status, "x", message, io.BytesIO(b"SENTINEL-errbody"))
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ([("Retry-After", "30")], 30),
+        ([("Retry-After", " 7 ")], 7),
+        ([("retry-after", "0")], 0),
+        ([("Retry-After", "86400")], 86400),  # a daily limit is a big number, not a bad one
+        ([("Retry-After", "999999999")], 999_999_999),
+        ([], None),
+        ([("Retry-After", "")], None),
+        ([("Retry-After", "abc")], None),
+        ([("Retry-After", "-5")], None),
+        ([("Retry-After", "+5")], None),
+        ([("Retry-After", "1.5")], None),
+        ([("Retry-After", "1e3")], None),
+        ([("Retry-After", "1000000000")], None),  # ten digits: not a delta this code takes
+        ([("Retry-After", "\u0663\u0660")], None),  # Arabic-Indic digits are not [0-9]
+        ([("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT")], None),
+        ([("Retry-After", "30"), ("Retry-After", "40")], None),  # a repeated header is ambiguous
+    ],
+)
+def test_the_retry_after_of_a_429_is_a_delta_in_seconds_or_none(monkeypatch, headers, expected):
+    error = http_error(429, *headers)
+    assert real_post(monkeypatch, FakeOpener(error=error)) == (429, b"", expected)
+
+
+def test_a_headers_object_without_get_all_gives_none(monkeypatch):
+    error = urllib.error.HTTPError(URL, 429, "x", {"Retry-After": "30"}, io.BytesIO(b""))  # type: ignore[arg-type]
+    assert real_post(monkeypatch, FakeOpener(error=error)) == (429, b"", None)
+
+
+@pytest.mark.parametrize("status", [408, 500, 503, 302, 401])
+def test_retry_after_is_read_for_a_429_only(monkeypatch, status):
+    error = http_error(status, ("Retry-After", "30"))
+    assert real_post(monkeypatch, FakeOpener(error=error)) == (status, b"", None)
+    assert real_post(monkeypatch, FakeOpener(error=http_error(429, ("Retry-After", "30"))))[2] == 30
+
+
+def test_the_hint_reaches_the_exception_and_its_text_stays_fixed(monkeypatch):
+    stub(monkeypatch, status=429, retry_after=45)
+    with pytest.raises(ProviderUnavailable) as caught:
+        complete()
+    assert caught.value.retry_after == 45
+    assert str(caught.value) == "provider_unavailable" and caught.value.args == (
+        "provider_unavailable",
+    )
+    stub(monkeypatch, status=503, retry_after=45)  # the adapter hands over whatever `_post` found
+    with pytest.raises(ProviderUnavailable) as caught:
+        complete()
+    assert caught.value.retry_after == 45
+    assert ProviderUnavailable().retry_after is None  # a transport failure carries none
+
+
+def test_a_transport_failure_carries_no_hint(monkeypatch):
+    with pytest.raises(ProviderUnavailable) as caught:
+        real_post(monkeypatch, FakeOpener(error=urllib.error.URLError("SENTINEL")))
+    assert caught.value.retry_after is None

@@ -55,6 +55,7 @@ def build_corpus(remote: str | None = None) -> Path:
     work = sources.CORPUS_DIR / f".{sha}.partial"
     _remove(work)  # our own leftover from an interrupted build
     work.mkdir(parents=True)
+    failed = False
     try:
         _git(work, "init", "-q")
         _git(work, "remote", "add", "origin", remote)
@@ -65,11 +66,13 @@ def build_corpus(remote: str | None = None) -> Path:
         _git(work, "-c", "core.autocrlf=false", "checkout", "-q", "--detach", "FETCH_HEAD")
         _git(work, "remote", "remove", "origin")  # no promisor: a missing blob can't be fetched
         work.rename(dest)
-    except subprocess.CalledProcessError:
-        raise SourceAborted(Reason.CORPUS_BUILD_GIT_FAILED) from None  # stderr may hold the URL
+    except subprocess.CalledProcessError:  # its stderr may hold the URL
+        failed = True
     finally:
         # on success `work` was renamed away; on failure the reason in flight wins, and the
         # next build removes the leftover first
         with contextlib.suppress(SourceAborted):
             _remove(work)
+    if failed:  # raised outside the handler, so `__context__` can't hold the stderr
+        raise SourceAborted(Reason.CORPUS_BUILD_GIT_FAILED)
     return dest

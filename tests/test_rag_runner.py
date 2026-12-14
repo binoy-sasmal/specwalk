@@ -306,7 +306,9 @@ def test_questions_outside_the_gate_are_refused_before_any_call(tmp_path, monkey
     forbidden = write_questions(
         data / "q.jsonl", {"id": "syn-q900", "synthetic": True, "question": "?"}
     )
-    unmarked = write_questions(syn / "q.jsonl", {"id": "syn-q900", "question": "?"})
+    unmarked = write_questions(
+        syn / "q.jsonl", {"id": "syn-q900", "synthetic": False, "question": "?"}
+    )  # judged complete, and not synthetic
     for path, reason in (
         (forbidden, sources.Reason.FORBIDDEN),
         (unmarked, sources.Reason.NOT_SYNTHETIC),
@@ -405,3 +407,87 @@ def test_a_too_long_run_id_is_refused_before_any_folder():
     assert fake.calls == [] and no_run_folder()
     assert go(run_id="run-" + "a" * 40).fingerprints  # negative control
     assert registry  # the module under test is importable
+
+
+# --- a 429's Retry-After: a bounded wait, or a clean abort (ADR 0057) ---
+
+MESSAGES = [{"role": "user", "content": "q"}]
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    waited: list[float] = []
+    monkeypatch.setattr(runner, "_sleep", waited.append)  # nothing ever sleeps for real
+    return waited
+
+
+def call(*script):
+    fake = FakeAdapter(list(script))
+    return runner.call_with_retries(fake_generator(fake), MESSAGES), fake
+
+
+def test_retry_after_is_honoured_up_to_the_cap(sleeps, capsys):
+    ((completion, attempts), fake) = call(ProviderUnavailable(30), Completion("ok", "stop"))
+    assert (completion, attempts) == (Completion("ok", "stop"), 2) and len(fake.calls) == 2
+    assert sleeps == [30]
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == "rate limited; waiting 30 s\n"
+    call(ProviderUnavailable(runner.MAX_WAIT), Completion("ok", "stop"))
+    assert sleeps == [30, runner.MAX_WAIT]  # the cap itself is waited out
+    assert capsys.readouterr().err == f"rate limited; waiting {runner.MAX_WAIT} s\n"
+
+
+def test_a_hint_below_the_backoff_keeps_the_backoff(sleeps, capsys):
+    call(
+        ProviderUnavailable(1),
+        ProviderUnavailable(0),
+        ProviderUnavailable(3),
+        Completion("x", "stop"),
+    )
+    assert sleeps == [2, 4, 8]  # max(hint, backoff) each time
+    assert capsys.readouterr().err.splitlines() == [
+        f"rate limited; waiting {d} s" for d in (2, 4, 8)
+    ]
+
+
+def test_no_hint_is_the_unchanged_backoff_and_prints_nothing(sleeps, capsys):
+    ((completion, attempts), _) = call(*[ProviderUnavailable()] * 4)
+    assert (completion, attempts) == (None, 4)
+    assert sleeps == [2, 4, 8]
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("hint", [91, 3600, 86400, 999_999_999])
+def test_a_hint_above_the_cap_aborts_provider_rate_limited_without_waiting(sleeps, hint):
+    fake = FakeAdapter([ProviderUnavailable(hint), Completion("x", "stop")])
+    with pytest.raises(LlmAborted) as caught:
+        runner.call_with_retries(fake_generator(fake), MESSAGES)
+    assert caught.value.reason is Reason.PROVIDER_RATE_LIMITED
+    assert str(caught.value) == "provider_rate_limited" and caught.value.__context__ is None
+    assert sleeps == [] and len(fake.calls) == 1  # no wait, and no second call
+
+
+def test_a_hint_above_the_cap_on_the_last_attempt_still_aborts_not_no_output(sleeps):
+    fake = FakeAdapter([ProviderUnavailable()] * 3 + [ProviderUnavailable(86400)])
+    with pytest.raises(LlmAborted) as caught:
+        runner.call_with_retries(fake_generator(fake), MESSAGES)
+    assert caught.value.reason is Reason.PROVIDER_RATE_LIMITED
+    assert sleeps == [2, 4, 8] and len(fake.calls) == 4
+    fake = FakeAdapter([ProviderUnavailable()] * 3 + [ProviderUnavailable(runner.MAX_WAIT)])
+    assert runner.call_with_retries(fake_generator(fake), MESSAGES) == (None, 4)  # the control
+
+
+def test_a_hint_from_an_earlier_attempt_does_not_leak_into_the_next(sleeps, capsys):
+    call(ProviderUnavailable(30), ProviderUnavailable(), Completion("x", "stop"))
+    assert sleeps == [30, 4]  # the second error carried none: the plain backoff
+    assert capsys.readouterr().err == "rate limited; waiting 30 s\n"
+
+
+def test_the_attempt_count_and_the_backoff_are_unchanged():
+    assert runner.MAX_ATTEMPTS == 4 and runner.BACKOFF == (2, 4, 8) and runner.MAX_WAIT == 90
+
+
+def test_a_rate_limit_abort_stops_the_run_with_its_code(sleeps):
+    fake = FakeAdapter([ProviderUnavailable(3600)])
+    assert aborted(generator=fake_generator(fake)) is Reason.PROVIDER_RATE_LIMITED
+    assert sleeps == []

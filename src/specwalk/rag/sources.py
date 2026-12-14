@@ -22,6 +22,7 @@ FORBIDDEN_DIRS = (REPO_ROOT / "sealed", REPO_ROOT / "holdout")
 FORBIDDEN_SUFFIXES = frozenset({".age", ".key"})
 SYNTHETIC_DIR = REPO_ROOT / "tests" / "fixtures" / "synthetic"
 DEMO_DIR = REPO_ROOT / "demo"  # the owner's request, written from the docs; `read_demo_text` only
+DEMO_REPO = REPO_ROOT  # the repository whose HEAD must hold every demo file (ADR 0057)
 CORPUS_DIR = REPO_ROOT / "corpus"  # gitignored: the docs are fetched, never vendored (ADR 0006)
 CORPUS_SHA = PINNED_SHA
 # shortcut: the lean variant holds the hand-written usage docs only; the generated reference
@@ -46,9 +47,13 @@ class Reason(StrEnum):
     )
     HARD_LINKED = "source_hard_linked"  # a file with a second name, maybe one under data/
     CORPUS_VIA_GIT_ONLY = "corpus_read_via_git_only"  # corpus text comes from read_corpus alone
-    NOT_SYNTHETIC = "record_not_synthetic"  # a record without the marker or a syn- ID
-    NOT_DEMO = "record_not_demo"  # a demo record without the marker or a demo-qNN ID
-    MALFORMED_RECORD = "record_malformed"
+    NOT_SYNTHETIC = "record_not_synthetic"  # a marker that is false, or an ID not of syn- form
+    NOT_DEMO = "record_not_demo"  # a marker that is false, or an ID not of demo-qNN form
+    MALFORMED_RECORD = (
+        "record_malformed"  # not JSON, not a dict, or a marker or ID missing/mistyped
+    )
+    DEMO_NOT_COMMITTED = "demo_not_committed"  # an existing demo file that is not HEAD's, as is
+    DEMO_GIT_FAILED = "demo_git_failed"  # a git step of the demo check failed or answered oddly
     NOT_UTF8 = "source_not_utf8"  # a synthetic file; a corpus blob is CORPUS_NOT_UTF8
     NOT_A_COMMIT_ID = "corpus_not_a_commit_id"
     CORPUS_EXISTS = "corpus_exists"
@@ -111,12 +116,15 @@ def _admit(
         (Source.FROZEN_CORPUS, CORPUS_DIR / CORPUS_SHA),
     ):
         if _inside(lexical, (root,)) and _inside(real, (_real(root),)):
+            info, unreadable = None, False
             try:
                 info = os.stat(real)
             except FileNotFoundError:
-                info = None  # nothing to link; a read fails on its own
+                pass  # nothing to link; a read fails on its own
             except OSError:
-                raise SourceAborted(Reason.SOURCE_UNREADABLE) from None
+                unreadable = True
+            if unreadable:  # raised outside the handler: the OSError would sit in `__context__`
+                raise SourceAborted(Reason.SOURCE_UNREADABLE)
             # realpath doesn't resolve hard links; a second name may sit under data/
             if info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                 raise SourceRefused(Reason.HARD_LINKED)
@@ -132,12 +140,98 @@ def admit(path: str | os.PathLike) -> Source:
 
 
 def _text(real: Path) -> str:
+    text, failed = "", None
     try:
-        return real.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        raise SourceAborted(Reason.NOT_UTF8) from None
+        text = real.read_text(encoding="utf-8")
+    except UnicodeDecodeError:  # `.object` holds the whole file
+        failed = Reason.NOT_UTF8
     except OSError:  # missing, a folder, no permission: the message would name the path
-        raise SourceAborted(Reason.SOURCE_UNREADABLE) from None
+        failed = Reason.SOURCE_UNREADABLE
+    if failed is not None:  # raised outside the handler, so no `__context__` keeps the original
+        raise SourceAborted(failed)
+    return text
+
+
+def _run_git(git_dir: Path, *args: str, stdin: bytes | None = None) -> tuple[bytes, int]:
+    """`(stdout, return code)` of `git_offline`; a git that can't run is code -1. Nothing raised
+    here, so the caller raises its own code outside any handler."""
+    out, code = b"", 0
+    try:
+        out = git_offline(git_dir, *args, stdin=stdin)
+    except subprocess.CalledProcessError as error:
+        code = error.returncode or -1
+    except OSError:
+        code = -1
+    return out, code
+
+
+def _committed_text(real: Path) -> str:
+    """The text of an existing demo file as HEAD holds it (ADR 0057): a regular file tracked at
+    this exact path, equal to HEAD by git's own comparison. The bytes returned are HEAD's blob,
+    checked against its ID, never the working tree's. A path that is missing or not a file stays
+    `source_unreadable`; an existing file HEAD doesn't hold as it is is `demo_not_committed`."""
+    info = None
+    try:
+        info = os.stat(real)
+    except OSError:
+        pass
+    if info is None or not stat.S_ISREG(info.st_mode):
+        raise SourceAborted(Reason.SOURCE_UNREADABLE)
+    repo = _real(DEMO_REPO)
+    if not real.is_relative_to(repo):
+        raise SourceRefused(Reason.DEMO_NOT_COMMITTED)
+    rel, git_dir = real.relative_to(repo).as_posix(), repo / ".git"
+    # `--literal-pathspecs`: a `*` or `[` in the owner's file name is a name, not a pattern
+    listing, code = _run_git(
+        git_dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD", "--", rel
+    )
+    entries = [entry for entry in listing.split(b"\0") if entry]
+    if code or len(entries) > 1:
+        raise SourceAborted(Reason.DEMO_GIT_FAILED)
+    if not entries:
+        raise SourceRefused(Reason.DEMO_NOT_COMMITTED)
+    parsed = None
+    try:
+        meta, tracked = entries[0].decode("utf-8").split("\t", 1)
+        parsed = (*meta.split(), tracked)
+    except ValueError:  # includes UnicodeDecodeError, whose message may quote the path
+        pass
+    if parsed is None or len(parsed) != 4 or not re.fullmatch(r"[0-9a-f]{40}", parsed[2]):
+        raise SourceAborted(Reason.DEMO_GIT_FAILED)
+    mode, kind, oid, tracked = parsed
+    if mode not in ("100644", "100755") or kind != "blob" or tracked != rel:
+        raise SourceRefused(Reason.DEMO_NOT_COMMITTED)  # a symlink, a folder or another path
+    # `hash-object` runs a clean or process filter the repository configures for this path, which
+    # is a command: refuse to hash a file that has one, and never pass `--no-filters` (it would
+    # also skip the line-ending rules the CRLF case needs)
+    attr, code = _run_git(git_dir, "-C", str(repo), "check-attr", "-z", "filter", "--", rel)
+    fields = attr.split(
+        b"\0"
+    )  # exactly `<path> NUL filter NUL <value> NUL`: four fields, the last empty
+    if code or len(fields) != 4 or fields[3] != b"" or fields[:2] != [rel.encode(), b"filter"]:
+        raise SourceAborted(Reason.DEMO_GIT_FAILED)
+    if fields[2] not in (b"unspecified", b"unset"):
+        raise SourceAborted(Reason.DEMO_GIT_FAILED)
+    # The working tree's file, hashed as `git add` would (its filters and line-ending rules), is
+    # HEAD's blob or it is an edit. Plumbing, because `git diff` refreshes and writes the owner's
+    # index even with `--no-optional-locks`.
+    # `-C`: run in the work tree, so git reads this repository's own config for the conversion
+    hashed, code = _run_git(git_dir, "-C", str(repo), "hash-object", "--", rel)
+    if code:
+        raise SourceAborted(Reason.DEMO_GIT_FAILED)
+    if hashed.strip() != oid.encode():
+        raise SourceRefused(Reason.DEMO_NOT_COMMITTED)
+    blob, code = _run_git(git_dir, "cat-file", "blob", oid)
+    if code or hashlib.sha1(b"blob %d\0" % len(blob) + blob).hexdigest() != oid:  # noqa: S324
+        raise SourceAborted(Reason.DEMO_GIT_FAILED)  # the ID binds the bytes
+    text = None
+    try:
+        text = blob.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    if text is None:
+        raise SourceAborted(Reason.NOT_UTF8)
+    return text
 
 
 def read_text(path: str | os.PathLike) -> str:
@@ -150,11 +244,12 @@ def read_text(path: str | os.PathLike) -> str:
 
 def read_demo_text(path: str | os.PathLike) -> str:
     """The owner's request: a markdown file under `demo/`, through the same forbidden-folder,
-    key-file and hard-link checks. Any other path is `source_unknown`; `demo/` is not a `Source`."""
+    key-file and hard-link checks, and only as HEAD holds it (ADR 0057). Any other path is
+    `source_unknown`; `demo/` is not a `Source`."""
     _, real = _admit(path, ((None, DEMO_DIR),))
     if real.suffix.lower() != ".md":
         raise SourceRefused(Reason.UNKNOWN)
-    return _text(real)
+    return _committed_text(real)
 
 
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -167,8 +262,10 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _jsonl(text: str, marker: str, id_pattern: re.Pattern[str], refusal: Reason) -> list[dict]:
     """One JSON object per non-blank line, split on LF only (a JSON string may hold U+2028). Each
     must be a dict with `marker: true` and an `id` that fully matches `id_pattern`. A line that
-    doesn't parse, nests too deeply or repeats a key is `record_malformed`; the code is raised
-    outside any `except`, so the exception has no context that could quote the line."""
+    doesn't parse, nests too deeply or repeats a key, and a record that isn't a dict or whose
+    marker isn't a bool or whose `id` isn't a string, is `record_malformed` (the data is
+    incomplete: abort). Only a well-typed `false` marker or a wrong-pattern ID is `refusal`. The
+    code is raised outside any `except`, so no context could quote the line."""
     records: list[dict] = []
     for line in text.split("\n"):
         if not line.strip():
@@ -182,10 +279,11 @@ def _jsonl(text: str, marker: str, id_pattern: re.Pattern[str], refusal: Reason)
             raise SourceAborted(Reason.MALFORMED_RECORD)
         if not (
             isinstance(record, dict)
-            and record.get(marker) is True
+            and isinstance(record.get(marker), bool)
             and isinstance(record.get("id"), str)
-            and id_pattern.fullmatch(record["id"])
         ):
+            raise SourceAborted(Reason.MALFORMED_RECORD)  # types first: `false` with `id: 7` aborts
+        if record[marker] is not True or not id_pattern.fullmatch(record["id"]):
             raise SourceRefused(refusal)
         records.append(record)
     return records
@@ -202,9 +300,10 @@ def read_records(path: str | os.PathLike) -> list[dict]:
 def read_demo_records() -> list[dict]:
     """The owner's question set: `demo/questions.jsonl`, each record marked `"demo": true` with a
     `demo-qNN` ID. No path argument, so no other demo file can be read this way; it goes through
-    the same forbidden-folder, key-file, hard-link and UTF-8 checks as `read_demo_text`."""
+    the same forbidden-folder, key-file, hard-link, committed-at-HEAD and UTF-8 checks as
+    `read_demo_text`."""
     _, real = _admit(DEMO_DIR / DEMO_QUESTIONS, ((None, DEMO_DIR),))
-    return _jsonl(_text(real), "demo", _DEMO_ID, Reason.NOT_DEMO)
+    return _jsonl(_committed_text(real), "demo", _DEMO_ID, Reason.NOT_DEMO)
 
 
 def git_env() -> dict[str, str]:
@@ -243,21 +342,19 @@ def read_corpus() -> dict[str, str]:
         raise SourceAborted(Reason.CORPUS_MISSING)
 
     def git(*args: str, stdin: bytes | None = None) -> bytes:
-        try:
-            return git_offline(git_dir, *args, stdin=stdin)
-        except (subprocess.CalledProcessError, OSError):
-            raise SourceAborted(Reason.CORPUS_GIT_FAILED) from None
+        out, code = _run_git(git_dir, *args, stdin=stdin)
+        if code:
+            raise SourceAborted(Reason.CORPUS_GIT_FAILED)
+        return out
 
     if git("remote").strip():  # first: a lookup of a missing object could lazy-fetch
         raise SourceRefused(Reason.CORPUS_HAS_REMOTE)
-    try:
-        git_offline(git_dir, "cat-file", "-e", f"{CORPUS_SHA}^{{commit}}")
-    except subprocess.CalledProcessError:
-        raise SourceAborted(Reason.CORPUS_COMMIT_ABSENT) from None
-    except OSError:
-        raise SourceAborted(Reason.CORPUS_GIT_FAILED) from None
+    _, code = _run_git(git_dir, "cat-file", "-e", f"{CORPUS_SHA}^{{commit}}")
+    if code:  # -1: git could not run; otherwise it answered that the commit is absent
+        raise SourceAborted(Reason.CORPUS_GIT_FAILED if code < 0 else Reason.CORPUS_COMMIT_ABSENT)
     listing = git("ls-tree", "-r", "-z", "--full-tree", CORPUS_SHA)
     wanted = []  # (path, blob id)
+    malformed = False
     try:
         for entry in listing.split(b"\0"):
             if not entry:
@@ -269,11 +366,14 @@ def read_corpus() -> dict[str, str]:
                     raise SourceAborted(Reason.CORPUS_UNSUPPORTED_ENTRY)
                 wanted.append((path, oid))
     except ValueError:  # includes UnicodeDecodeError; the message may quote a path
-        raise SourceAborted(Reason.CORPUS_MALFORMED) from None
+        malformed = True
+    if malformed:  # raised outside the handler, so `__context__` can't hold the bytes
+        raise SourceAborted(Reason.CORPUS_MALFORMED)
     if not wanted:
         raise SourceAborted(Reason.CORPUS_EMPTY)  # no independent expected count exists (ADR 0044)
     batch = git("cat-file", "--batch", stdin=b"".join(f"{oid}\n".encode() for _, oid in wanted))
     files, at = {}, 0
+    malformed = False
     try:
         for path, oid in wanted:
             end = batch.index(b"\n", at)
@@ -289,13 +389,18 @@ def read_corpus() -> dict[str, str]:
             digest = hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()  # noqa: S324
             if header[0] != oid.encode() or digest != oid:
                 raise SourceAborted(Reason.CORPUS_OBJECT_MISMATCH)  # the ID binds the bytes
+            text = None
             try:
-                files[path] = content.decode("utf-8")
+                text = content.decode("utf-8")
             except UnicodeDecodeError:
-                raise SourceAborted(Reason.CORPUS_NOT_UTF8) from None
+                pass
+            if text is None:
+                raise SourceAborted(Reason.CORPUS_NOT_UTF8)
+            files[path] = text
             at = end + 1 + size + 1
     except (ValueError, IndexError):
-        raise SourceAborted(Reason.CORPUS_MALFORMED) from None
-    if at != len(batch):
+        malformed = True
+    # a path listed twice overwrites `files[path]`, so the counts differ (audit A07)
+    if malformed or at != len(batch) or len(files) != len(wanted):
         raise SourceAborted(Reason.CORPUS_MALFORMED)
     return files

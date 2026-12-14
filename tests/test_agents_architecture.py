@@ -89,7 +89,7 @@ GRAPH: dict[str, dict] = {
     **{name: _own("errors") | {"specwalk.rag.prompts": {"escape_doc"}} for name in PROPOSERS},
 }
 SYS_ATTRIBUTES = {"stdin", "stdout", "stderr"}  # mcp.py only; stderr carries fixed codes (2.12)
-BANNED_MODULES = {"importlib", "builtins", "subprocess", "socket", "urllib", "http"}
+BANNED_MODULES = {"importlib", "builtins", "subprocess", "socket", "urllib", "http", "shutil"}
 PROPOSER_MODULES = {"__future__", "typing", "enum", "re", "pydantic", AG + "errors"}
 PROPOSER_CALLS = {"eval", "exec", "getattr", "globals", "vars", "__import__"}
 GATEWAY_CALLS = {"run_arms", "save_index", "create_run_dir"}
@@ -98,14 +98,23 @@ READ_SITES = {
     ("log.py", "open_log", "sqlite3.connect"),
     ("gateway.py", "from_registry", "load_registry"),
 }
-# The only function that writes: `Log.write_spec` (ADR 0056). A call whose name is one of these, or
-# `os.replace`, is flagged anywhere else.
-# shortcut: `from os import replace`, `Path.replace` and `shutil.move` are not matched; the module
-# import rule keeps `shutil` out of agents/ for now, so close the rest when a second writer is due
+# The only function that writes: `Log.write_spec` (ADR 0056). A call that writes, by any of the
+# spellings below, is flagged anywhere else (ADR 0057, audit A11): a method named like a writer, a
+# resolved `os` function (through `import os as o` and `from os import replace`), `Path.replace`
+# (a leaf `replace` with one positional argument; `str.replace` takes two), and `open` with a
+# mode that writes or can't be read. `shutil` is a banned module, so `shutil.move` can't appear.
+# shortcut: an assignment alias (`r = os.replace`) and a star import (`from os import *`) are not
+# resolved (an `os.open` call is always flagged, whatever its flags, which is the safe side);
+# close them when a second writer is due
 WRITE_SITES = {("log.py", "write_spec")}
 WRITE_CALLS = {"write_text", "write_bytes", "touch", "mkdir", "makedirs"} | {
     "unlink", "rmdir", "rmtree", "rename",
 }  # fmt: skip
+WRITE_NAMES = {
+    "os.replace", "os.rename", "os.renames", "os.remove", "os.unlink", "os.rmdir",
+    "os.removedirs", "os.truncate", "os.mkdir", "os.makedirs",
+}  # fmt: skip
+WRITE_MODE_CHARS = set("wax+")
 
 
 def _target_allowed(table: dict, module: str, name: str | None) -> bool:
@@ -199,17 +208,63 @@ def _proposer_import(name: str, module: str, imported: str | None) -> list[str]:
     return []
 
 
+def _aliases(tree: ast.Module) -> dict[str, str]:
+    """The module's local names for imported things: `import os as o` gives {"o": "os"} and
+    `from os import replace as r` gives {"r": "os.replace"}."""
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                found[alias.asname or top] = alias.name if alias.asname else top
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                found[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return found
+
+
+def _resolve(func: ast.expr, aliases: dict[str, str]) -> str:
+    """The dotted name a call goes to, through the module's imports; "" if it is not a name."""
+    if isinstance(func, ast.Name):
+        return aliases.get(func.id, func.id)
+    if isinstance(func, ast.Attribute):
+        base = _resolve(func.value, aliases)
+        return f"{base}.{func.attr}" if base else ""
+    return ""
+
+
+def _writes(call: ast.Call, leaf: str, resolved: str) -> bool:
+    """Whether the call writes, renames, deletes or creates, by name or by an `open` mode."""
+    if leaf in WRITE_CALLS or resolved in WRITE_NAMES:
+        return True
+    if leaf == "replace":  # `Path.replace(target)`: one positional; `str.replace(a, b)` has two
+        return len(call.args) == 1 and not call.keywords
+    if "open" not in (leaf, resolved.rsplit(".", 1)[-1]):  # `from io import open as o` too
+        return False
+    builtin = resolved in ("open", "io.open")  # the file name comes first, then the mode
+    positional = call.args[1:] if builtin else call.args  # `Path.open(mode)`: the mode first
+    keyword = [k.value for k in call.keywords if k.arg == "mode"]
+    for given in [*positional, *keyword]:
+        if not (isinstance(given, ast.Constant) and isinstance(given.value, str)):
+            return True  # a mode that can't be read here is not known to be read-only
+        if WRITE_MODE_CHARS & set(given.value):
+            return True
+    return False
+
+
 def _constructs(name: str, tree: ast.Module, sites: dict) -> list[str]:
     problems = []
     walk = _Walk()
     walk.visit(tree)
+    aliases = _aliases(tree)
     for function, call in walk.calls:
         called = ast.unparse(call.func)
         leaf = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
+        resolved = _resolve(call.func, aliases)
         stdin_read = name == "mcp.py" and called == "sys.stdin.readline"  # counted as a stdin site
         if _reads(call.func) and (name, function, called) not in READ_SITES and not stdin_read:
             problems.append(f"{name}: read-call")
-        if (leaf in WRITE_CALLS or called == "os.replace") and (name, function) not in WRITE_SITES:
+        if _writes(call, leaf, resolved) and (name, function) not in WRITE_SITES:
             problems.append(f"{name}: write-call")
         if leaf == "connect":
             sites["connect"].append((name, function))
@@ -360,6 +415,37 @@ PLANTS = {
         "write-call",
     ),
     "os.replace in state": ("state.py", "\nimport os\nos.replace('a', 'b')\n", "write-call"),
+    # audit A11: the spellings the first check missed
+    "from os import replace": (
+        "state.py",
+        "\nfrom os import replace\nreplace('a', 'b')\n",
+        "write-call",
+    ),
+    "from os import replace as": (
+        "state.py",
+        "\nfrom os import replace as r\nr('a', 'b')\n",
+        "write-call",
+    ),
+    "import os as o": ("state.py", "\nimport os as o\no.replace('a', 'b')\n", "write-call"),
+    "os.remove": ("state.py", "\nimport os\nos.remove('a')\n", "write-call"),
+    "os.makedirs": ("engine.py", "\nimport os\nos.makedirs('a')\n", "write-call"),
+    "Path.replace": ("state.py", "\ndef extra(p, q):\n    p.replace(q)\n", "write-call"),
+    "open for writing": ("state.py", "\nopen('x', 'w')\n", "write-call"),
+    "open for appending": ("state.py", "\nopen('x', mode='a')\n", "write-call"),
+    "open exclusive": ("state.py", "\nopen('x', 'xb')\n", "write-call"),
+    "open read and write": ("state.py", "\nopen('x', 'r+')\n", "write-call"),
+    "open with a mode in a variable": ("state.py", "\nopen('x', mode)\n", "write-call"),
+    "io.open for writing": ("state.py", "\nimport io\nio.open('x', 'w')\n", "write-call"),
+    "open as another name": (
+        "state.py",
+        "\nfrom io import open as o\no('x', 'w')\n",
+        "write-call",
+    ),
+    "Path.open for writing": ("state.py", "\ndef extra(p):\n    p.open('w')\n", "write-call"),
+    "Path.open mode=": ("state.py", "\ndef extra(p):\n    p.open(mode='a')\n", "write-call"),
+    "shutil": ("state.py", "\nimport shutil\n", "banned-module"),
+    "from shutil import move": ("state.py", "\nfrom shutil import move\n", "banned-module"),
+    "shutil in the log": ("log.py", "\nimport shutil\n", "banned-module"),
     "mkdir in the gateway": ("gateway.py", "\ndef extra(p):\n    p.mkdir()\n", "write-call"),
     # the table
     "spec_md imports rag.retrieve": (
@@ -598,6 +684,46 @@ def test_every_rule_the_check_can_emit_has_a_plant():
     emitted = emitted_rules()
     assert len(emitted) >= 17  # the scan itself finds the rules, or this proves nothing
     assert {rule for _, _, rule in PLANTS.values()} == emitted
+
+
+def _first_call(source: str) -> tuple[ast.Call, str, str]:
+    tree = ast.parse(source)
+    call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call))
+    leaf = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
+    return call, leaf, _resolve(call.func, _aliases(tree))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "s.replace('a', 'b')",
+        "s.replace('a', 'b', 1)",
+        "d.replace(tzinfo=None)",
+        "d.replace(year=2026, month=1)",
+        "p.open()",
+        "p.open('r')",
+        "p.open('rb')",
+        "open('data.txt')",  # the file name holds an `a`; only the mode is judged
+        "open(f, 'rb')",
+        "open(f, mode='r')",
+        "io.open(f)",
+        "os.path.join('a', 'b')",
+        "os.getcwd()",
+    ],
+)
+def test_ordinary_calls_are_not_write_calls(source):  # the controls for the plants above
+    assert not _writes(*_first_call(source))
+
+
+def test_os_open_is_always_flagged_whatever_its_flags():
+    for source in ("os.open(p, os.O_RDONLY)", "os.open('x', 0)", "os.open(p, flags)"):
+        assert _writes(*_first_call(source)), source
+
+
+def test_the_alias_map_resolves_imported_names():
+    tree = ast.parse("import os as o\nimport os.path\nfrom os import replace as r, remove\n")
+    assert _aliases(tree) == {"o": "os", "os": "os", "r": "os.replace", "remove": "os.remove"}
+    assert _resolve(ast.parse("o.path.join()").body[0].value.func, _aliases(tree)) == "os.path.join"  # type: ignore[attr-defined]
 
 
 def test_a_package_with_mcp_but_no_stdin_read_fails_the_stdin_rule(tmp_path):

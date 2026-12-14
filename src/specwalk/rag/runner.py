@@ -6,6 +6,7 @@ an answer, or `no_output` after 4 attempts at service errors. Results stay in me
 the encrypted store); only the saved indexes reach disk."""
 
 import os
+import sys
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -23,6 +24,7 @@ from specwalk.rag.run import RUN_ID, closed_book_identity, fingerprint, save_ind
 
 MAX_ATTEMPTS = 4  # pre-registration section 11: up to 3 retries
 BACKOFF = (2, 4, 8)  # seconds before attempts 2, 3 and 4
+MAX_WAIT = 90  # seconds: the longest `Retry-After` waited out; a longer one aborts (ADR 0057)
 _sleep = time.sleep  # a module attribute so tests don't wait
 
 
@@ -93,14 +95,22 @@ def _questions(path: str | os.PathLike) -> list[tuple[str, str]]:
 def call_with_retries(
     generator: ResolvedRole, messages: list[dict[str, str]]
 ) -> tuple[Completion | None, int]:
-    """Up to MAX_ATTEMPTS calls, retrying service errors only; anything else propagates."""
+    """Up to MAX_ATTEMPTS calls, retrying service errors only; anything else propagates. A 429
+    that asks for a wait waits `max(hint, backoff)`; one that asks for more than MAX_WAIT aborts
+    `provider_rate_limited` at once, on any attempt, so the engagement can be resumed later."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        hint = None  # per attempt: an earlier hint must not delay a later plain error
         try:
             return generator.complete(messages), attempt
-        except ProviderUnavailable:
-            pass
+        except ProviderUnavailable as error:
+            hint = error.retry_after
+        if hint is not None and hint > MAX_WAIT:
+            raise LlmAborted(Reason.PROVIDER_RATE_LIMITED)
         if attempt < MAX_ATTEMPTS:
-            _sleep(BACKOFF[attempt - 1])
+            delay = BACKOFF[attempt - 1] if hint is None else max(hint, BACKOFF[attempt - 1])
+            if hint is not None:  # stderr: stdout stays clean for a later MCP host
+                print(f"rate limited; waiting {delay} s", file=sys.stderr)
+            _sleep(delay)
     return None, MAX_ATTEMPTS
 
 

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import assert_no_sentinel
 from support_llm import fake_generator
 
 from specwalk.rag import __main__ as entry
@@ -450,3 +451,128 @@ def test_read_corpus_takes_a_commit_id_only(remote, corpus_dir, monkeypatch):
     with pytest.raises(SourceRefused) as caught:
         read_corpus()
     assert caught.value.reason is Reason.NOT_A_COMMIT_ID
+
+
+# --- audit A06: each code is raised after its handler, so no `__context__` holds the original ---
+
+SENTINEL = "SENTINEL-a06"
+
+
+def _plant_status(monkeypatch, command: str):
+    real = sources.git_offline
+
+    def failing(git_dir, *args, **kwargs):
+        if command in args:
+            raise subprocess.CalledProcessError(128, ["git"], stderr=SENTINEL.encode())
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", failing)
+
+
+def _plant_missing_git(monkeypatch, command: str):
+    real = sources.git_offline
+
+    def failing(git_dir, *args, **kwargs):
+        if command in args:
+            raise FileNotFoundError(SENTINEL)
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", failing)
+
+
+def _plant_bad_path(monkeypatch):
+    real = sources.git_offline
+    bad = b"100644 blob " + b"a" * 40 + b"\tdocs/usage/\xff" + SENTINEL.encode() + b".md\0"
+
+    def broken(git_dir, *args, **kwargs):
+        return bad if args[0] == "ls-tree" else real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", broken)
+
+
+_BAD_BLOB = b"\xff" + SENTINEL.encode()
+PLANTS = {
+    "git remote fails": (lambda m: _plant_status(m, "remote"), Reason.CORPUS_GIT_FAILED),
+    "git remote cannot run": (lambda m: _plant_missing_git(m, "remote"), Reason.CORPUS_GIT_FAILED),
+    "commit absent": (lambda m: _plant_status(m, "-e"), Reason.CORPUS_COMMIT_ABSENT),
+    "commit lookup cannot run": (lambda m: _plant_missing_git(m, "-e"), Reason.CORPUS_GIT_FAILED),
+    "path not utf-8": (_plant_bad_path, Reason.CORPUS_MALFORMED),
+    "blob not utf-8": (
+        lambda m: fake_tree(m, [(PATH, "100644", _BAD_BLOB, _BAD_BLOB)]),
+        Reason.CORPUS_NOT_UTF8,
+    ),
+    "batch misframed": (
+        lambda m: fake_tree(m, [(PATH, "100644", GOOD, GOOD)], trailing=b"x"),
+        Reason.CORPUS_MALFORMED,
+    ),
+}
+
+
+@pytest.mark.parametrize("plant", PLANTS)
+def test_a_corpus_abort_leaves_no_context_holding_the_original(
+    remote, corpus_dir, monkeypatch, plant
+):
+    build_corpus(remote[0].as_uri())
+    assert read_corpus()  # the control: the same corpus reads when nothing is planted
+    install, reason = PLANTS[plant]
+    install(monkeypatch)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    error = caught.value
+    assert error.reason is reason
+    assert error.__context__ is None and error.__cause__ is None
+    assert error.args == (reason.value,)
+    assert_no_sentinel(SENTINEL, exc=error)
+
+
+def test_a_batch_that_cannot_be_framed_leaves_no_context(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    real = sources.git_offline
+
+    def empty(git_dir, *args, **kwargs):
+        return b"" if "--batch" in args else real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", empty)  # `batch.index` raises ValueError
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MALFORMED
+    assert caught.value.__context__ is None and caught.value.__cause__ is None
+
+
+def test_a_failed_build_leaves_no_context_holding_the_stderr(remote, corpus_dir, monkeypatch):
+    real = corpus_build._git
+
+    def failing(work, *args):
+        raise subprocess.CalledProcessError(128, ["git"], stderr=SENTINEL.encode())
+
+    monkeypatch.setattr(corpus_build, "_git", failing)
+    with pytest.raises(SourceAborted) as caught:
+        build_corpus(remote[0].as_uri())
+    error = caught.value
+    assert error.reason is Reason.CORPUS_BUILD_GIT_FAILED
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel(SENTINEL, exc=error)
+    assert not list(corpus_dir.glob(".*"))  # the cleanup still ran
+    monkeypatch.setattr(corpus_build, "_git", real)
+    assert build_corpus(remote[0].as_uri()).is_dir()  # the control: unplanted, it builds
+
+
+# --- audit A07: a path listed twice is not one file ---
+
+
+def test_a_duplicate_listing_path_aborts(remote, corpus_dir, monkeypatch):
+    build_corpus(remote[0].as_uri())
+    real = sources.git_offline
+    assert sorted(read_corpus()) == ["docs/usage/a.md", "docs/usage/sub/b.md"]  # the control
+
+    def twice(git_dir, *args, **kwargs):
+        out = real(git_dir, *args, **kwargs)
+        if args[0] == "ls-tree":
+            row = next(r for r in out.split(b"\0") if r.endswith(b"docs/usage/a.md"))
+            return out + row + b"\0"  # that row again: two rows, one path
+        return out
+
+    monkeypatch.setattr(sources, "git_offline", twice)
+    with pytest.raises(SourceAborted) as caught:
+        read_corpus()
+    assert caught.value.reason is Reason.CORPUS_MALFORMED

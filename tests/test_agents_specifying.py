@@ -379,7 +379,7 @@ def gcharge(n=0, k=0, actor="generator", step=None):
 
 
 def gabort(n=0, k=0):
-    payload = {"step_id": gstep(n), "k": k, "code": "provider_unavailable"}
+    payload = {"step_id": gstep(n), "k": k, "code": "provider_request_rejected"}
     return ev("generator", "model_call_aborted", payload, f"{gstep(n)}:call:{k}:aborted")
 
 

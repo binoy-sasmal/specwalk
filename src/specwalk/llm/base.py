@@ -36,6 +36,7 @@ class Reason(StrEnum):
     PROVIDER_URL_REFUSED = "provider_url_refused"  # the URL isn't https://; nothing was opened
     PROVIDER_TRANSPORT_FAILED = "provider_transport_failed"  # TLS certificate verification failed
     PROVIDER_REQUEST_REJECTED = "provider_request_rejected"  # a status outside 200 and the retries
+    PROVIDER_RATE_LIMITED = "provider_rate_limited"  # a 429 asked for a longer wait than we make
     PROVIDER_RESPONSE_TOO_LARGE = "provider_response_too_large"
     PROVIDER_RESPONSE_MALFORMED = "provider_response_malformed"  # a 200 of the wrong shape
     ARMS_NOT_ONE_DIFFERENCE = "arms_not_one_difference"  # the RAG configs differ in 0 or 2+ leaves
@@ -61,16 +62,24 @@ class LlmAborted(_LlmError):
 
 
 class ProviderUnavailable(Exception):
-    """A retryable service error (408, 429, 5xx, a timeout or a connection fault). Fixed text."""
+    """A retryable service error (408, 429, 5xx, a timeout or a connection fault). Fixed text.
+    `retry_after` is the delta in seconds a 429 asked for, or None: an integer, never text."""
 
-    def __init__(self) -> None:
+    def __init__(self, retry_after: int | None = None) -> None:
         super().__init__("provider_unavailable")
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
 class Completion:
     text: str
     finish_reason: str
+
+
+# The finish reasons whose text may become an agent's proposal (ADR 0057). A cut-off or filtered
+# reply is a different outcome, not a shorter proposal. Provider-neutral: the gateway reads it
+# from here, never from an adapter.
+PROPOSAL_FINISH = frozenset({"stop"})
 
 
 class GenerationParameters(BaseModel):
