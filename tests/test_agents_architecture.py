@@ -104,7 +104,8 @@ READ_SITES = {
 # (a leaf `replace` with one positional argument; `str.replace` takes two), and `open` with a
 # mode that writes or can't be read. `shutil` is a banned module, so `shutil.move` can't appear.
 # shortcut: an assignment alias (`r = os.replace`) and a star import (`from os import *`) are not
-# resolved, and `os.open` is not judged by its flags; close them when a second writer is due
+# resolved (an `os.open` call is always flagged, whatever its flags, which is the safe side);
+# close them when a second writer is due
 WRITE_SITES = {("log.py", "write_spec")}
 WRITE_CALLS = {"write_text", "write_bytes", "touch", "mkdir", "makedirs"} | {
     "unlink", "rmdir", "rmtree", "rename",
@@ -712,6 +713,11 @@ def _first_call(source: str) -> tuple[ast.Call, str, str]:
 )
 def test_ordinary_calls_are_not_write_calls(source):  # the controls for the plants above
     assert not _writes(*_first_call(source))
+
+
+def test_os_open_is_always_flagged_whatever_its_flags():
+    for source in ("os.open(p, os.O_RDONLY)", "os.open('x', 0)", "os.open(p, flags)"):
+        assert _writes(*_first_call(source)), source
 
 
 def test_the_alias_map_resolves_imported_names():

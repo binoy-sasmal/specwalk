@@ -89,7 +89,10 @@ class Terminal:
         self.embedder = FakeEmbedder()
         self.records: list[bytes] = []  # what the fake loader was given
         monkeypatch.setattr(cli, "load_embedder", self.load)  # the real one reads model files
+        self._waiting: list[Path] = []  # files to commit with the next commit: one commit, not two
+        self._booting = True
         self.use_corpus(CORPUS)  # the real corpus is fetched, never read by a test
+        self._booting = False
         monkeypatch.setattr(cli, "sys", self.fake_sys)
         monkeypatch.setattr("builtins.input", self.read)
         monkeypatch.setitem(registry.ADAPTERS, "openai_compat", lambda provider: self.adapter)
@@ -109,8 +112,17 @@ class Terminal:
         path = self.demo / name
         path.write_text(text, encoding="utf-8", newline="\n")
         if committed:
-            commit(self.repo, path)
+            self._waiting.append(path)
+        if not self._booting:  # the first write after the setup commits the questions with it
+            self.flush()
         return path
+
+    def flush(self) -> None:
+        """Commit what is waiting, in one commit."""
+        waiting = [p for p in dict.fromkeys(self._waiting) if p.exists()]
+        self._waiting.clear()
+        if waiting:
+            commit(self.repo, *waiting)
 
     def use_questions(self, records, *, committed: bool = True):
         text = "".join(json.dumps(r) + "\n" for r in records)
@@ -271,6 +283,7 @@ def test_request_and_resume_are_exclusive(term):
     [("run-eng-" + "0" * 26, "engagement_unknown"), ("nonsense", "engagement_id_malformed")],
 )
 def test_resume_of_an_unknown_or_malformed_handle(term, handle, code):
+    term.flush()  # a resume names no request file: the question set still has to be committed
     assert cli.main(["discover", "--resume", handle]) == 1
     assert term.err() == f"aborted: {code}\n"
     # a handle is printed only once it is well formed: raw argv never reaches stdout

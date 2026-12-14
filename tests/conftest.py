@@ -74,9 +74,15 @@ READS: list[str] = []  # protected paths a test opened or listed, likewise
 _NETWORK_EVENTS = frozenset({"socket.getaddrinfo", "socket.connect", "socket.gethostbyname"})
 _PROTECTED_DIRS = ("data", "models", "sealed", "holdout")
 # every checkout above this file with a `.git`: a worktree and the main checkout both count
-_CHECKOUTS = tuple(c for c in (REPO_ROOT, *REPO_ROOT.parents) if (c / ".git").exists())
+# this checkout always counts, even if its `.git` were not found: the guard must not fail open
+_CHECKOUTS = tuple(
+    c for c in (REPO_ROOT, *REPO_ROOT.parents) if c == REPO_ROOT or (c / ".git").exists()
+)
+# lowercased by hand: POSIX `normcase` is the identity, and a key or env file may be named `X.KEY`
 _PROTECTED_PREFIXES = tuple(
-    os.path.normcase(str(root / name)) + os.sep for root in _CHECKOUTS for name in _PROTECTED_DIRS
+    os.path.normcase(str(root / name)).lower() + os.sep
+    for root in _CHECKOUTS
+    for name in _PROTECTED_DIRS
 )
 
 
@@ -90,7 +96,7 @@ def _protected(path: object) -> bool:
     """
     if not isinstance(path, (str, bytes, os.PathLike)):  # an int file descriptor, or None
         return False
-    full = os.path.normcase(os.path.abspath(os.fsdecode(path)))
+    full = os.path.normcase(os.path.abspath(os.fsdecode(path))).lower()  # folded on every platform
     name = os.path.basename(full)
     if name.endswith((".key", ".age")) or name == ".env" or name.startswith(".env."):
         return True

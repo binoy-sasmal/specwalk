@@ -201,6 +201,13 @@ def _committed_text(real: Path) -> str:
     mode, kind, oid, tracked = parsed
     if mode not in ("100644", "100755") or kind != "blob" or tracked != rel:
         raise SourceRefused(Reason.DEMO_NOT_COMMITTED)  # a symlink, a folder or another path
+    # `hash-object` runs a clean or process filter the repository configures for this path, which
+    # is a command: refuse to hash a file that has one, and never pass `--no-filters` (it would
+    # also skip the line-ending rules the CRLF case needs)
+    attr, code = _run_git(git_dir, "-C", str(repo), "check-attr", "-z", "filter", "--", rel)
+    value = attr.split(b"\0")[2:3]  # `<path> NUL filter NUL <value> NUL`
+    if code or value not in ([b"unspecified"], [b"unset"]):
+        raise SourceAborted(Reason.DEMO_GIT_FAILED)
     # The working tree's file, hashed as `git add` would (its filters and line-ending rules), is
     # HEAD's blob or it is an edit. Plumbing, because `git diff` refreshes and writes the owner's
     # index even with `--no-optional-locks`.

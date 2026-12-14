@@ -25,8 +25,7 @@ def commit(root: Path, *paths: Path | str) -> None:
     """Commit the given files (as they are on disk now) in the repository at `root`, creating
     it first. Only the named files are added, so a link a test made is never followed."""
     if not (root / ".git").exists():
-        git(root, "init", "-q")
+        git(root, "init", "-q", "--template=")  # no sample hooks to copy: faster
         git(root, "config", "core.autocrlf", "false")
     git(root, "add", "-f", "--", *(str(p) for p in paths))
-    if run(root, "diff", "--cached", "--quiet").returncode:  # unchanged files leave nothing
-        git(root, "commit", "-q", "-m", "x")
+    git(root, "commit", "-q", "--allow-empty", "-m", "x")  # even if nothing changed: no probe

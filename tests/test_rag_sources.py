@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from conftest import assert_no_sentinel
-from support_git import commit, git
+from support_git import commit, git, run
 
 from specwalk.paths import REPO_ROOT
 from specwalk.rag import sources
@@ -780,6 +780,28 @@ def test_a_tree_entry_that_is_not_a_regular_file_is_refused(roots):
     assert refused(read_demo_text, roots / "demo" / "link.md") is Reason.DEMO_NOT_COMMITTED
 
 
+def test_a_repository_filter_on_the_demo_file_aborts_before_it_can_run(demo, roots):
+    demo.write()
+    marker = roots / "marker.txt"
+    git(
+        roots, "config", "filter.x.clean", "echo hit > marker.txt"
+    )  # a clean command with an effect
+    attributes = roots / ".gitattributes"
+    attributes.write_bytes(b"* filter=x\n")  # not committed: git reads the working tree's file
+    assert run(roots, "hash-object", "--", f"demo/{demo.path.name}").returncode == 0
+    assert marker.exists()  # the control: the plant is live, hashing the file would run it
+    marker.unlink()
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    assert caught.value.reason is Reason.DEMO_GIT_FAILED
+    assert caught.value.__context__ is None
+    assert not marker.exists()  # nothing ran
+    attributes.write_bytes(b"* -filter\n")  # `unset` is not a filter: the file reads
+    assert demo.read() == demo.expected() and not marker.exists()
+    attributes.unlink()  # unspecified: the same
+    assert demo.read() == demo.expected() and not marker.exists()
+
+
 def test_a_linked_worktree_reads_through_its_git_file(demo, roots, monkeypatch, tmp_path):
     demo.write()
     linked = tmp_path / "linked"
@@ -805,7 +827,7 @@ def test_a_demo_file_outside_the_repository_is_refused(roots, monkeypatch):
     assert refused(read_demo_text, path) is Reason.DEMO_NOT_COMMITTED
 
 
-@pytest.mark.parametrize("step", ["ls-tree", "hash-object", "cat-file"])
+@pytest.mark.parametrize("step", ["ls-tree", "check-attr", "hash-object", "cat-file"])
 @pytest.mark.parametrize("failure", ["status", "missing git"])
 def test_a_git_failure_aborts_demo_git_failed_without_text(demo, monkeypatch, step, failure):
     sentinel = "SENTINEL-a05"

@@ -201,8 +201,7 @@ def isolation_standin(tmp_path, monkeypatch):
     (root / "src").mkdir()
     (root / "src" / "file.txt").write_bytes(b"x")
     prefixes = tuple(
-        os.path.normcase(str(root / name)) + os.sep
-        for name in ("data", "models", "sealed", "holdout")
+        str(root / name).lower() + os.sep for name in ("data", "models", "sealed", "holdout")
     )
     monkeypatch.setattr(conftest, "_PROTECTED_PREFIXES", prefixes)
     yield root, outside
@@ -290,6 +289,36 @@ def test_the_protected_path_check_on_the_real_checkout(relative, expected):
 def test_the_protected_path_check_ignores_what_it_cannot_judge():
     assert conftest._protected(None) is False and conftest._protected(3) is False
     assert conftest._protected(str(REPO_ROOT / "sealed" / "a").encode()) is True
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "x.KEY",
+        "Y.Age",
+        ".ENV",
+        ".Env.Local",
+        "SEALED/a",
+        "Sealed/a",
+        "HOLDOUT",
+        "Data/raw/x",
+        "MODELS/m",
+    ],
+)
+def test_the_protected_path_check_folds_case_on_every_platform(monkeypatch, relative):
+    # POSIX `normcase` is the identity: simulate it, so a Linux CI run is not the first to see this
+    monkeypatch.setattr(os.path, "normcase", lambda p: p)
+    assert conftest._protected(REPO_ROOT / relative)
+    assert not conftest._protected(
+        REPO_ROOT / "SEALEDX" / "a"
+    )  # the control: folding is not a prefix
+
+
+def test_the_guard_always_covers_this_checkout():
+    assert REPO_ROOT in conftest._CHECKOUTS  # even if its `.git` is somehow not found
+    assert any(
+        str(REPO_ROOT / "data").lower() + os.sep == p for p in conftest._PROTECTED_PREFIXES
+    ), "the guard's own checkout is missing from its prefixes"
 
 
 def test_a_swallowed_network_error_still_fails_teardown(isolation_standin):
