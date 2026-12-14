@@ -78,12 +78,48 @@ class ModelCallCharged(BaseModel):
     k: Annotated[int, Field(ge=0)]
 
 
+# Every `llm.base.Reason` value, plus "unexpected": the codes a model call can end in. `state`
+# may not import `llm`, so a test holds this equal to them; a new `llm` reason needs an edit here.
+CALL_ABORT_CODES = frozenset(
+    {
+        "registry_unreadable",
+        "registry_malformed",
+        "registry_invalid",
+        "role_unmapped",
+        "role_not_generator",
+        "generator_cutoff_missing",
+        "generator_contaminated",
+        "provider_key_missing",
+        "provider_key_malformed",
+        "provider_url_refused",
+        "provider_transport_failed",
+        "provider_request_rejected",
+        "provider_rate_limited",
+        "provider_response_too_large",
+        "provider_response_malformed",
+        "arms_not_one_difference",
+        "questions_empty",
+        "question_malformed",
+        "case_id_duplicate",
+        "terminal_results_mismatch",
+        "unexpected",
+    }
+)
+
+
 class ModelCallAborted(BaseModel):
     model_config = STRICT
 
     step_id: _ID
     k: Annotated[int, Field(ge=0)]
-    code: Annotated[str, Field(pattern=r"^[a-z_]{1,40}$")]  # an llm Reason value, or "unexpected"
+    code: str  # one of CALL_ABORT_CODES
+
+    @field_validator("code")
+    @classmethod
+    def _closed(cls, value: str) -> str:
+        if value not in CALL_ABORT_CODES:
+            raise ValueError("not a model-call abort code")
+        return value
 
 
 class QuestionAsked(BaseModel):

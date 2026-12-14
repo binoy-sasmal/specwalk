@@ -6,11 +6,13 @@ import builtins
 import json
 import os
 import pathlib
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from conftest import assert_no_sentinel
+from support_git import commit, git
 
 from specwalk.paths import REPO_ROOT
 from specwalk.rag import sources
@@ -32,7 +34,9 @@ RECORD = {"id": "syn-q900", "synthetic": True, "question": "An invented question
 
 def write_jsonl(path: Path, *records: dict) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    path.write_bytes(
+        "".join(json.dumps(r) + "\n" for r in records).encode("utf-8")
+    )  # LF, as committed
     return path
 
 
@@ -46,6 +50,7 @@ def roots(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, "FORBIDDEN_DIRS", (root / "sealed", root / "holdout"))
     monkeypatch.setattr(sources, "SYNTHETIC_DIR", root / "synthetic")
     monkeypatch.setattr(sources, "DEMO_DIR", root / "demo")
+    monkeypatch.setattr(sources, "DEMO_REPO", root)  # a repository is made on the first commit
     monkeypatch.setattr(sources, "CORPUS_DIR", root / "corpus")
     monkeypatch.setattr(sources, "CORPUS_SHA", PINNED)
     return root
@@ -142,18 +147,40 @@ def test_link_from_an_allowed_root_into_data_is_refused(roots):
 @pytest.mark.parametrize(
     "record",
     [
+        {"id": "syn-q1", "synthetic": False},
+        {"id": "D_kwDOAbc", "synthetic": True},
+        {"id": "syn-Q1", "synthetic": True},
+        {"id": "syn-q1\n", "synthetic": True},
+    ],
+)
+def test_a_synthetic_record_judged_complete_and_wrong_is_refused(roots, record):
+    path = write_jsonl(roots / "synthetic" / "q.jsonl", RECORD, record)
+    assert refused(read_records, path) is Reason.NOT_SYNTHETIC
+    ok = write_jsonl(roots / "synthetic" / "r.jsonl", RECORD, {**RECORD, "id": "syn-q901"})
+    assert len(read_records(ok)) == 2  # the control: the same shape with marker and ID passes
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
         {"id": "syn-q1", "question": "no marker"},
         {"id": "syn-q1", "synthetic": "true"},
         {"id": "syn-q1", "synthetic": 1},
-        {"id": "D_kwDOAbc", "synthetic": True},
         {"id": 7, "synthetic": True},
+        {"id": 7, "synthetic": False},  # the type check comes before the value check
         {"synthetic": True},
+        {"synthetic": True, "id": None},
         ["not", "an", "object"],
+        None,
+        {},
     ],
 )
-def test_synthetic_records_need_the_marker_and_a_syn_id(roots, record):
+def test_a_synthetic_record_with_a_missing_or_mistyped_marker_or_id_aborts(roots, record):
     path = write_jsonl(roots / "synthetic" / "q.jsonl", RECORD, record)
-    assert refused(read_records, path) is Reason.NOT_SYNTHETIC
+    with pytest.raises(SourceAborted) as caught:
+        read_records(path)
+    assert caught.value.reason is Reason.MALFORMED_RECORD
+    assert caught.value.__context__ is None
 
 
 def test_malformed_record_aborts_without_quoting_it(roots):
@@ -358,9 +385,11 @@ def test_a_file_that_cannot_be_checked_for_links_aborts(roots, monkeypatch):
 # --- the demo root: the owner's request, read by `read_demo_text` and nothing else ---
 
 
-def demo_file(roots, name="x.md", text="An invented request.\n") -> Path:
+def demo_file(roots, name="x.md", text="An invented request.\n", *, committed=True) -> Path:
     path = roots / "demo" / name
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode("utf-8"))  # LF on every platform: the committed bytes are read
+    if committed:  # a demo file reads only as committed (ADR 0057)
+        commit(roots, path)
     return path
 
 
@@ -413,12 +442,14 @@ def test_a_hard_link_from_the_demo_root_to_a_data_file_is_refused(roots):
     os.link(target, link)
     assert refused(read_demo_text, link) is Reason.HARD_LINKED
     target.unlink()  # one name left: the same file is admitted
+    commit(roots, link)
     assert read_demo_text(link) == "x"
 
 
 def test_demo_errors_never_show_the_path(roots):
     sentinel = "SENTINEL-d41c"
     (roots / "demo" / f"{sentinel}.md").write_bytes(b"\xff\xfe")
+    commit(roots, roots / "demo" / f"{sentinel}.md")
     with pytest.raises(SourceAborted) as caught:
         read_demo_text(roots / "demo" / f"{sentinel}.md")
     assert caught.value.reason is Reason.NOT_UTF8
@@ -455,7 +486,9 @@ SENTINEL = "SENTINEL-3c7e"
 
 
 def demo_questions(roots, *records: dict) -> Path:
-    return write_jsonl(roots / "demo" / "questions.jsonl", *records)
+    path = write_jsonl(roots / "demo" / "questions.jsonl", *records)
+    commit(roots, path)
+    return path
 
 
 def test_read_demo_records_reads_the_fixed_file(roots):
@@ -467,17 +500,13 @@ def test_read_demo_records_reads_the_fixed_file(roots):
     "record",
     [
         {**DEMO, "demo": False},
-        {"id": "demo-q02", "question": "no marker"},
-        {**DEMO, "demo": "true"},
         {**DEMO, "id": "demo-q1"},
         {**DEMO, "id": "demo-q001"},
         {**DEMO, "id": "demo-q01\n"},
         {**DEMO, "id": "syn-x"},
-        {**DEMO, "id": 7},
-        ["not", "an", "object"],
     ],
 )
-def test_a_demo_record_without_the_marker_or_id_is_refused(roots, record):
+def test_a_demo_record_judged_complete_and_wrong_is_refused(roots, record):
     demo_questions(roots, DEMO, {**DEMO, "id": "demo-q02"})
     assert len(read_demo_records()) == 2  # the control: the same shape with marker and ID passes
     demo_questions(roots, DEMO, record)
@@ -486,8 +515,34 @@ def test_a_demo_record_without_the_marker_or_id_is_refused(roots, record):
     assert caught.value.reason is Reason.NOT_DEMO
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"id": "demo-q02", "question": "no marker"},
+        {**DEMO, "demo": "true"},
+        {**DEMO, "demo": 1},
+        {**DEMO, "id": 7},
+        {**DEMO, "demo": False, "id": 7},  # the type check comes before the value check
+        {"demo": True},
+        {"demo": True, "id": None},
+        ["not", "an", "object"],
+        None,
+        {},
+    ],
+)
+def test_a_demo_record_with_a_missing_or_mistyped_marker_or_id_aborts(roots, record):
+    demo_questions(roots, DEMO, {**DEMO, "id": "demo-q02"})
+    assert len(read_demo_records()) == 2  # the control
+    demo_questions(roots, DEMO, record)
+    with pytest.raises(SourceAborted) as caught:
+        read_demo_records()
+    assert caught.value.reason is Reason.MALFORMED_RECORD
+    assert caught.value.__context__ is None
+
+
 def _aborts(roots, text: str) -> SourceAborted:
-    (roots / "demo" / "questions.jsonl").write_text(text, encoding="utf-8")
+    (roots / "demo" / "questions.jsonl").write_bytes(text.encode("utf-8"))
+    commit(roots, roots / "demo" / "questions.jsonl")
     with pytest.raises(SourceAborted) as caught:
         read_demo_records()
     return caught.value
@@ -514,6 +569,7 @@ def test_a_malformed_demo_line_aborts_without_showing_it(roots, bad):
 def test_a_duplicate_key_is_malformed_and_the_same_line_without_it_reads(roots):
     one = '{"id": "demo-q01", "demo": true, "expected": [1]}\n'
     (roots / "demo" / "questions.jsonl").write_text(one, encoding="utf-8")
+    commit(roots, roots / "demo" / "questions.jsonl")
     assert read_demo_records()[0]["expected"] == [1]  # the control
     twice = '{"id": "demo-q01", "demo": true, "expected": [1], "expected": [2]}\n'
     assert _aborts(roots, twice).reason is Reason.MALFORMED_RECORD
@@ -522,7 +578,8 @@ def test_a_duplicate_key_is_malformed_and_the_same_line_without_it_reads(roots):
 def test_only_a_newline_splits_a_demo_line(roots):
     text = json.dumps({**DEMO, "question": "a b"}, ensure_ascii=False) + "\n"
     assert " " in text
-    (roots / "demo" / "questions.jsonl").write_text(text, encoding="utf-8")
+    (roots / "demo" / "questions.jsonl").write_bytes(text.encode("utf-8"))
+    commit(roots, roots / "demo" / "questions.jsonl")
     assert read_demo_records()[0]["question"] == "a b"
 
 
@@ -538,9 +595,11 @@ def test_demo_records_missing_hard_linked_symlinked_and_not_utf8(roots):
         read_demo_records()
     assert linked.value.reason is Reason.HARD_LINKED
     target.unlink()  # one name left: the control reads
+    commit(roots, path)
     assert read_demo_records() == [DEMO]
     path.unlink()
     path.write_bytes(b"\xff\xfe")
+    commit(roots, path)
     with pytest.raises(SourceAborted) as bad:
         read_demo_records()
     assert bad.value.reason is Reason.NOT_UTF8
@@ -592,3 +651,305 @@ def test_read_records_keeps_its_refusals_and_aborts(roots):
         read_records(deep)
     assert caught.value.reason is Reason.MALFORMED_RECORD
     assert caught.value.__context__ is None
+
+
+# --- the owner's files are trusted only as committed (ADR 0057, audit A05) ---
+
+
+class Demo:
+    """One demo reader and a file it accepts: `read_demo_text` or `read_demo_records`."""
+
+    def __init__(self, kind: str, roots: Path):
+        self.kind, self.roots = kind, roots
+        self.path = roots / "demo" / ("x.md" if kind == "text" else sources.DEMO_QUESTIONS)
+
+    def content(self, n: int = 1) -> str:
+        if self.kind == "text":
+            return f"An invented request {n}.\n"
+        return json.dumps({**DEMO, "question": f"An invented question {n}?"}) + "\n"
+
+    def expected(self, n: int = 1):
+        text = self.content(n)
+        return text if self.kind == "text" else [json.loads(text)]
+
+    def write(self, n: int = 1, *, commit_it: bool = True) -> Path:
+        self.path.write_bytes(self.content(n).encode("utf-8"))
+        if commit_it:
+            commit(self.roots, self.path)
+        return self.path
+
+    def read(self):
+        return read_demo_text(self.path) if self.kind == "text" else read_demo_records()
+
+
+@pytest.fixture(params=["text", "records"])
+def demo(request, roots) -> Demo:
+    return Demo(request.param, roots)
+
+
+def test_a_committed_demo_file_reads(demo):
+    demo.write()
+    assert demo.read() == demo.expected()
+
+
+def test_an_untracked_demo_file_is_refused(demo, roots):
+    other = roots / "demo" / "other.md"
+    other.write_bytes(b"x\n")
+    commit(roots, other)  # a repository with a commit, so only this file is unknown to it
+    demo.write(commit_it=False)
+    with pytest.raises(SourceRefused) as caught:
+        demo.read()
+    assert caught.value.reason is Reason.DEMO_NOT_COMMITTED
+    assert caught.value.__context__ is None
+    commit(roots, demo.path)  # the control: the same file, committed
+    assert demo.read() == demo.expected()
+
+
+def test_a_modified_demo_file_is_refused_until_it_is_committed(demo, roots):
+    demo.write(1)
+    assert demo.read() == demo.expected(1)
+    demo.write(2, commit_it=False)  # the owner edits it
+    with pytest.raises(SourceRefused) as caught:
+        demo.read()
+    assert caught.value.reason is Reason.DEMO_NOT_COMMITTED
+    git(roots, "add", "--", str(demo.path))  # staged is not committed
+    with pytest.raises(SourceRefused):
+        demo.read()
+    commit(roots, demo.path)
+    assert demo.read() == demo.expected(2)  # the new text, once committed
+
+
+def test_a_demo_file_missing_from_disk_stays_aborted_even_if_it_was_committed(demo):
+    demo.write()
+    demo.path.unlink()
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    assert caught.value.reason is Reason.SOURCE_UNREADABLE  # incomplete input, not a rule
+    demo.write()
+    assert demo.read() == demo.expected()  # the control
+
+
+def test_a_crlf_save_of_a_committed_lf_file_reads_the_committed_bytes(demo, roots):
+    attributes = roots / ".gitattributes"
+    attributes.write_bytes(b"* text=auto eol=lf\n")
+    demo.path.write_bytes(demo.content().encode("utf-8"))
+    commit(roots, attributes, demo.path)
+    demo.path.write_bytes(demo.content().replace("\n", "\r\n").encode("utf-8"))  # an editor's save
+    assert demo.read() == demo.expected()  # unmodified by git's own comparison, read from HEAD
+    demo.path.write_bytes(demo.content(2).replace("\n", "\r\n").encode("utf-8"))  # a real edit
+    with pytest.raises(SourceRefused):
+        demo.read()
+
+
+def test_the_demo_file_is_read_from_head_never_from_the_working_tree(demo, monkeypatch):
+    demo.write()
+    opened = []
+    monkeypatch.setattr(pathlib.Path, "read_text", lambda *a, **k: opened.append(a) or "x")
+    monkeypatch.setattr(pathlib.Path, "read_bytes", lambda *a, **k: opened.append(a) or b"x")
+    assert demo.read() == demo.expected()
+    assert opened == []  # the bytes came from the object store
+
+
+def test_a_glob_like_demo_path_matches_literally(roots):
+    star, plain = roots / "demo" / "[ab].md", roots / "demo" / "a.md"
+    for path in (star, plain):
+        path.write_bytes(b"one\n")
+    commit(roots, star, plain)
+    assert read_demo_text(star) == read_demo_text(plain) == "one\n"
+    star.write_bytes(b"two\n")  # only the glob-named file is edited
+    assert refused(read_demo_text, star) is Reason.DEMO_NOT_COMMITTED
+    assert read_demo_text(plain) == "one\n"
+    star.write_bytes(b"one\n")
+    plain.write_bytes(b"three\n")  # now only `a.md` is edited, which `[ab].md` would match
+    assert read_demo_text(star) == "one\n"  # the pattern does not see the edit
+    assert refused(read_demo_text, plain) is Reason.DEMO_NOT_COMMITTED
+
+
+def test_a_tree_entry_that_is_not_a_regular_file_is_refused(roots):
+    ok = demo_file(roots, "ok.md")  # a repository with a commit
+    blob = git(roots, "hash-object", "-w", "--stdin", stdin=b"target.md")
+    for mode, name in (("120000", "link.md"), ("100644", "same.md"), ("100755", "exec.md")):
+        git(roots, "update-index", "--add", "--cacheinfo", f"{mode},{blob},demo/{name}")
+    git(roots, "commit", "-q", "-m", "entries")  # a symlink entry, built without a filesystem link
+    for name in ("link.md", "same.md", "exec.md"):
+        (roots / "demo" / name).write_bytes(b"target.md")  # a regular file in the working tree
+    (roots / "demo" / "exec.md").chmod(0o755)  # git compares the mode where the platform has one
+    assert read_demo_text(roots / "demo" / "same.md") == "target.md"  # the control
+    assert read_demo_text(roots / "demo" / "exec.md") == "target.md"
+    assert read_demo_text(ok)
+    assert refused(read_demo_text, roots / "demo" / "link.md") is Reason.DEMO_NOT_COMMITTED
+
+
+def test_a_linked_worktree_reads_through_its_git_file(demo, roots, monkeypatch, tmp_path):
+    demo.write()
+    linked = tmp_path / "linked"
+    git(roots, "worktree", "add", "-q", "-b", "other", str(linked))
+    assert (linked / ".git").is_file()  # a worktree's `.git` is a file that names the real one
+    monkeypatch.setattr(sources, "DEMO_REPO", linked)
+    monkeypatch.setattr(sources, "DEMO_DIR", linked / "demo")
+    monkeypatch.setattr(sources, "DATA_DIR", linked / "data")
+    monkeypatch.setattr(sources, "FORBIDDEN_DIRS", (linked / "sealed", linked / "holdout"))
+    demo.path = linked / "demo" / demo.path.name
+    assert demo.read() == demo.expected()
+    demo.path.write_bytes(demo.content(2).encode("utf-8"))  # an edit in the linked checkout
+    with pytest.raises(SourceRefused):
+        demo.read()
+
+
+def test_a_demo_file_outside_the_repository_is_refused(roots, monkeypatch):
+    elsewhere = roots / "elsewhere"
+    monkeypatch.setattr(sources, "DEMO_REPO", elsewhere)
+    git(elsewhere, "init", "-q")
+    path = roots / "demo" / "x.md"
+    path.write_bytes(b"x\n")
+    assert refused(read_demo_text, path) is Reason.DEMO_NOT_COMMITTED
+
+
+@pytest.mark.parametrize("step", ["ls-tree", "hash-object", "cat-file"])
+@pytest.mark.parametrize("failure", ["status", "missing git"])
+def test_a_git_failure_aborts_demo_git_failed_without_text(demo, monkeypatch, step, failure):
+    sentinel = "SENTINEL-a05"
+    demo.write()
+    real = sources.git_offline
+
+    def failing(git_dir, *args, **kwargs):
+        if step in args:
+            if failure == "missing git":
+                raise FileNotFoundError(sentinel)
+            raise subprocess.CalledProcessError(128, ["git"], stderr=sentinel.encode())
+        return real(git_dir, *args, **kwargs)
+
+    assert demo.read() == demo.expected()  # the control: the same read passes unpatched
+    monkeypatch.setattr(sources, "git_offline", failing)
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    error = caught.value
+    assert error.reason is Reason.DEMO_GIT_FAILED
+    assert error.__context__ is None and error.__cause__ is None
+    assert error.args == (Reason.DEMO_GIT_FAILED.value,)
+    assert_no_sentinel(sentinel, exc=error)
+
+
+def test_a_repository_without_a_commit_aborts_demo_git_failed(demo, roots):
+    git(roots, "init", "-q")
+    demo.write(commit_it=False)
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    assert caught.value.reason is Reason.DEMO_GIT_FAILED
+
+
+def test_a_folder_that_is_not_a_repository_aborts_demo_git_failed(demo):
+    demo.write(commit_it=False)  # no repository was made
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    assert caught.value.reason is Reason.DEMO_GIT_FAILED
+
+
+def test_a_listing_of_the_wrong_shape_aborts_demo_git_failed(demo, monkeypatch):
+    demo.write()
+    real = sources.git_offline
+    oid = "a" * 40
+    served = []
+
+    def listing(git_dir, *args, **kwargs):
+        if "ls-tree" in args:
+            return served[0]
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", listing)
+    for wrong in (
+        b"garbage\0",  # no tab
+        f"100644 blob {oid}\tx\x00100644 blob {oid}\ty\x00".encode(),  # two entries for one path
+        b"100644 blob " + oid.encode() + b"\t\xff\0",  # a path that is not UTF-8
+    ):
+        served[:] = [wrong]
+        with pytest.raises(SourceAborted) as caught:
+            demo.read()
+        assert caught.value.reason is Reason.DEMO_GIT_FAILED
+        assert caught.value.__context__ is None
+    monkeypatch.setattr(sources, "git_offline", real)
+    assert demo.read() == demo.expected()  # the control
+
+
+def test_a_blob_that_does_not_match_its_id_aborts(demo, monkeypatch):
+    demo.write()
+    real = sources.git_offline
+
+    def wrong(git_dir, *args, **kwargs):
+        return b"forged text\n" if "cat-file" in args else real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", wrong)
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    assert caught.value.reason is Reason.DEMO_GIT_FAILED
+    monkeypatch.setattr(sources, "git_offline", real)
+    assert demo.read() == demo.expected()  # the control
+
+
+def test_the_check_never_writes_the_owners_index(demo, monkeypatch):
+    demo.write()
+    os.utime(demo.path, (1_000_000_000, 1_000_000_000))  # stale stat data: `git diff` would refresh
+    index = demo.roots / ".git" / "index"
+    before = index.read_bytes()
+    seen = []
+    real = sources.git_offline
+
+    def spy(git_dir, *args, **kwargs):
+        seen.append(args)
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", spy)
+    assert demo.read() == demo.expected()
+    assert index.read_bytes() == before  # the gate left the owner's index alone
+    used = {a for args in seen for a in args}
+    assert {"ls-tree", "hash-object", "cat-file"} <= used
+    assert not {"diff", "add", "update-index", "status"} & used
+
+
+def test_a_commit_check_refusal_never_shows_the_path(roots):
+    sentinel = "SENTINEL-a05-path"
+    demo_file(roots, "other.md")
+    path = demo_file(roots, f"{sentinel}.md", committed=False)
+    with pytest.raises(SourceRefused) as caught:
+        read_demo_text(path)
+    assert caught.value.reason is Reason.DEMO_NOT_COMMITTED
+    assert_no_sentinel(sentinel, exc=caught.value)
+
+
+# --- audit A06: a code is raised after the handler that saw the failure, so no context holds it ---
+
+
+def test_the_stat_failure_of_the_link_check_leaves_no_context(roots, monkeypatch):
+    path = write_jsonl(roots / "synthetic" / "q.jsonl", RECORD)
+    real_stat = os.stat
+
+    def stat(p, *args, **kwargs):
+        if str(p) == str(path):
+            raise PermissionError("SENTINEL-a06-stat")
+        return real_stat(p, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    with pytest.raises(SourceAborted) as caught:
+        admit(path)
+    error = caught.value
+    assert error.__context__ is None and error.__cause__ is None
+    assert error.args == (Reason.SOURCE_UNREADABLE.value,)
+    assert_no_sentinel("SENTINEL-a06-stat", exc=error)
+
+
+def test_a_file_that_cannot_be_read_or_decoded_leaves_no_context(roots):
+    sentinel = "SENTINEL-a06-text"
+    bad = roots / "synthetic" / f"{sentinel}.md"
+    bad.write_bytes(b"\xff" + sentinel.encode())  # UnicodeDecodeError.object would hold all of it
+    gone = bad.with_name("gone.md")
+    for path, reason in ((bad, Reason.NOT_UTF8), (gone, Reason.SOURCE_UNREADABLE)):
+        with pytest.raises(SourceAborted) as caught:
+            read_text(path)
+        error = caught.value
+        assert error.reason is reason
+        assert error.__context__ is None and error.__cause__ is None
+        assert error.args == (reason.value,)
+        assert_no_sentinel(sentinel, exc=error)
+    ok = roots / "synthetic" / "ok.md"
+    ok.write_bytes(b"fine\n")
+    assert read_text(ok) == "fine\n"  # the control

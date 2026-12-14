@@ -13,11 +13,11 @@ from pydantic import BaseModel
 from specwalk.agents.errors import AgentAborted, Reason, validated
 from specwalk.agents.log import Actor, Log
 from specwalk.agents.state import ModelCallAborted, ModelCallCharged, State
-from specwalk.llm.base import LlmAborted, LlmRefused
+from specwalk.llm.base import LlmAborted, LlmRefused, Role
 from specwalk.llm.registry import Registry, ResolvedRole, load_registry, resolve
 from specwalk.rag.runner import call_with_retries
 
-ROLES = ("interviewer", "scout", "experiment", "generator")  # `generator` runs the cutoff guard
+ROLES: tuple[Role, ...] = ("interviewer", "scout", "experiment", "generator")  # generator: guard
 
 
 class Proposed(NamedTuple):
@@ -70,18 +70,30 @@ def record(
 class Gateway:
     def __init__(self, registry: Registry):
         self._roles: dict[str, ResolvedRole] = {role: resolve(registry, role) for role in ROLES}
+        # kept for `bindings`: the binding names the provider, the registry says where it goes
+        self._providers = {r: registry.providers[registry.roles[r].provider] for r in ROLES}
 
     @classmethod
     def from_registry(cls) -> "Gateway":
         return cls(load_registry())
 
     def bindings(self) -> dict[str, dict[str, Any]]:
-        """Each role's provider, model and parameters, as plain JSON."""
+        """Each role's provider, model and parameters, and where its calls go: the adapter, the
+        endpoint exactly as the registry writes it, the NAME of the key variable (never its
+        value) and the training cutoff the guard judged. As plain JSON (ADR 0057, audit A03)."""
         return {
             role: {
                 "provider": r.binding.provider,
                 "model": r.binding.model,
                 "parameters": r.binding.parameters.model_dump(mode="json"),
+                "adapter": self._providers[role].adapter,
+                "base_url": self._providers[role].base_url,
+                "api_key_env": self._providers[role].api_key_env,
+                "training_cutoff": (
+                    None
+                    if r.binding.training_cutoff is None
+                    else r.binding.training_cutoff.isoformat()
+                ),
             }
             for role, r in self._roles.items()
         }

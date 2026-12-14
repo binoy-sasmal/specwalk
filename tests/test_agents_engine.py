@@ -35,7 +35,7 @@ from specwalk.agents.state import Budget, fold
 from specwalk.llm import registry
 from specwalk.llm.base import LlmAborted, LlmRefused, ProviderUnavailable
 from specwalk.llm.base import Reason as LlmReason
-from specwalk.rag import run
+from specwalk.rag import run, runner
 from specwalk.rag.diagnostics import BASELINE
 
 pytestmark = pytest.mark.usefixtures("connections", "no_real_embedder")
@@ -329,6 +329,11 @@ def test_the_shipped_registry_binds_the_role(monkeypatch, role):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)  # resolving needs no key
     binding = Gateway.from_registry().bindings()[role]
     assert binding["model"] == "openai/gpt-oss-120b" and binding["provider"] == "groq"
+    # audit A03: where the call goes, which variable names its key, and the contamination cutoff
+    assert binding["adapter"] == "openai_compat"
+    assert binding["base_url"] == "https://api.groq.com/openai/v1"  # as written, no normalising
+    assert binding["api_key_env"] == "GROQ_API_KEY"
+    assert binding["training_cutoff"] == "2024-06-30"
     parameters = binding["parameters"]
     assert parameters["reasoning_effort"] == "low"
     assert parameters.get("temperature") is None and parameters.get("max_tokens") is None
@@ -528,3 +533,123 @@ def test_sentinels_never_reach_errors_or_the_log_by_the_wrong_route(monkeypatch)
     assert isinstance(error, AgentAborted) and str(error) == "model_call_unexpected"
     assert_no_sentinel(SECRET, exc=error)
     assert f"{SECRET}-t" in json.dumps([e.payload for e in events_of(eid)])  # the control
+
+
+# --- audit A07: the model-call abort code is a closed set ---
+
+
+def aborted_call(code):
+    payload = {"step_id": STEP, "k": 0, "code": code}
+    return ev("interviewer", "model_call_aborted", payload, f"{STEP}:call:0:aborted")
+
+
+def test_model_call_aborted_takes_a_closed_code():
+    log = [begun(), charge()]
+    assert fold([*log, aborted_call("provider_request_rejected")]).aborts == 1  # the control
+    for code in ("unexpected", "provider_rate_limited"):
+        assert fold([*log, aborted_call(code)]).aborts == 1
+    for bad in ("made_up", "", "Provider_Key_Missing", "provider_key_missing ", "x" * 41, 7):
+        assert str(raised(fold, [*log, aborted_call(bad)])) == "event_malformed:invalid_value"
+
+
+def test_call_abort_codes_match_the_llm_reasons():
+    # `state` may not import `llm`, so this holds its copy equal: a new reason needs an edit there
+    assert state.CALL_ABORT_CODES == {r.value for r in LlmReason} | {"unexpected"}
+
+
+# --- audit A03: the role fingerprint names the endpoint, key variable, adapter and cutoff ---
+
+KEY_ENV = "INVENTED_A03_KEY"
+PROVIDER = {
+    "adapter": "openai_compat",
+    "base_url": "https://api.example.invalid/v1",
+    "api_key_env": KEY_ENV,
+}
+
+
+def endpoint_gateway(monkeypatch, adapter, provider=None, cutoff="2024-06"):
+    """A gateway whose four roles use one `openai_compat` provider, answered by `adapter`."""
+    monkeypatch.setitem(registry.ADAPTERS, "openai_compat", lambda p: adapter)
+    data = {
+        "providers": {"p": {**PROVIDER, **(provider or {})}},
+        "models": {"m": {"training_cutoff": cutoff}},
+        "roles": {r: {"provider": "p", "model": "m"} for r in _ROLES},
+    }
+    return Gateway(registry.parse_registry(data))
+
+
+CHANGES = {
+    "the endpoint": {"provider": {"base_url": "https://other.example.invalid/v1"}},
+    "the endpoint's path": {"provider": {"base_url": "https://api.example.invalid/v2"}},
+    "a trailing slash": {"provider": {"base_url": "https://api.example.invalid/v1/"}},
+    "the key variable": {"provider": {"api_key_env": "OTHER_A03_KEY"}},
+    "the adapter": {"provider": {"adapter": "fake", "base_url": None, "api_key_env": None}},
+    "the cutoff": {"cutoff": "2024-05"},
+}
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_changed_provider_detail_aborts_the_resume_on_roles(monkeypatch, change):
+    adapter = scripted(ASK, DONE, REPORT, EXPERIMENT, DRAFT)
+    gateway = endpoint_gateway(monkeypatch, adapter)
+    eid = start(gateway, REQUEST)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    other = endpoint_gateway(monkeypatch, adapter, **CHANGES[change])
+    error = raised(go, other, eid, Stakeholder("a"))
+    assert isinstance(error, AgentAborted) and str(error) == "engagement_fingerprint_mismatch:roles"
+    same = endpoint_gateway(monkeypatch, adapter)  # the control: the same registry, rebuilt
+    assert go(same, eid, Stakeholder("a")).phase == "done"
+
+
+def test_the_key_value_is_not_fingerprinted_and_never_reaches_the_log(monkeypatch):
+    secret = "SENTINEL-key-a03"
+    monkeypatch.setenv(KEY_ENV, secret)
+    adapter = scripted(ASK, DONE, REPORT, EXPERIMENT, DRAFT)
+    gateway = endpoint_gateway(monkeypatch, adapter)
+    eid = start(gateway, REQUEST)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    monkeypatch.setenv(KEY_ENV, secret + "-rotated")  # a rotated key must not block a resume
+    assert go(gateway, eid, Stakeholder("a")).phase == "done"
+    assert_no_sentinel(secret, folder=run.RUNS_DIR)
+    roles = events_of(eid)[0].payload["fingerprint"]["roles"]["interviewer"]
+    assert roles["api_key_env"] == KEY_ENV and secret not in json.dumps(roles)
+    assert set(roles) == {
+        "provider",
+        "model",
+        "parameters",
+        "adapter",
+        "base_url",
+        "api_key_env",
+        "training_cutoff",
+    }
+    assert roles["training_cutoff"] == "2024-06-30"  # ISO date, from the profile's month
+
+
+def test_a_provider_without_an_endpoint_fingerprints_nulls(monkeypatch):
+    gateway = make_gateway(monkeypatch, scripted())
+    roles = gateway.bindings()["interviewer"]
+    assert (roles["adapter"], roles["base_url"], roles["api_key_env"]) == ("fake", None, None)
+    assert roles["training_cutoff"] == "2024-06-30"
+
+
+# --- the rate limit: an abort that is recorded, resumable and charged (ADR 0057) ---
+
+
+def test_a_rate_limit_abort_is_recorded_resumable_and_charged_once(monkeypatch):
+    waited = []
+    monkeypatch.setattr(runner, "_sleep", waited.append)
+    limited = ProviderUnavailable(86400)  # a daily limit: far beyond the wait cap
+    eid, gateway, adapter = begin(monkeypatch, limited, DONE, REPORT)
+    error = raised(go, gateway, eid, Stakeholder())
+    assert isinstance(error, LlmAborted) and error.reason is LlmReason.PROVIDER_RATE_LIMITED
+    assert error.__context__ is None and waited == [] and len(adapter.calls) == 1
+    assert last(eid).kind == "model_call_aborted"
+    assert last(eid).payload == {
+        "step_id": "interviewer:interviewing:0",
+        "k": 0,
+        "code": "provider_rate_limited",
+    }
+    assert "engagement_stopped" not in kinds(eid)  # not `no_output`: the engagement lives
+    assert go(gateway, eid, Stakeholder()).phase == "done"  # the resume completes the step
+    charges = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
+    assert charges[:2] == ["interviewer:interviewing:0:call:0", "interviewer:interviewing:0:call:1"]

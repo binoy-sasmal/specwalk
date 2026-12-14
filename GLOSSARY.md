@@ -205,7 +205,7 @@ The append-only SQLite file `runs/<engagement_id>/events.sqlite`: every event an
 `specwalk discover <request.md>` starts an engagement and interviews the owner in the terminal; `--resume <id>` continues it. It refuses unless stdin and stdout are terminals (ADR 0052).
 
 **Demo request**:
-The markdown file the owner writes under `demo/` from the docs only, read by `sources.read_demo_text` and nothing else. `demo/` is a source-gate root that `Source` and the other readers don't know (ADR 0052).
+The markdown file the owner writes under `demo/` from the docs only, read by `sources.read_demo_text` and nothing else. `demo/` is a source-gate root that `Source` and the other readers don't know (ADR 0052). It is accepted only as committed at HEAD, byte for byte (ADR 0057): an existing file that isn't is refused `demo_not_committed`.
 
 **Pending question**:
 A `question_asked` event with no `answer_recorded` yet. After a crash or Ctrl-C it is shown again from the log, with no model call (ADR 0052).
@@ -376,7 +376,7 @@ A raw locator as the scout's model sees and cites it: `&`, `"`, `<` and `>` esca
 The rule that every locator and search ID a scout proposal names was returned or made by an earlier tool call. A failure is a charged rejection (`provenance_unseen`), checked when the proposal arrives and again in the fold (ADR 0054).
 
 **Demo question set**:
-The owner's questions about the docs in `demo/questions.jsonl`, each with one to five expected `(doc, heading)` sections. It is read by `sources.read_demo_records` and nothing else, checked against the corpus before any model call, and recorded in the fingerprint by hash and count only. It is the population of the v0.1 experiment, not an evaluation set (ADR 0055).
+The owner's questions about the docs in `demo/questions.jsonl`, each with one to five expected `(doc, heading)` sections. It is read by `sources.read_demo_records` and nothing else, checked against the corpus before any model call, and recorded in the fingerprint by hash and count only. It is the population of the v0.1 experiment, not an evaluation set (ADR 0055), and, like the request, is accepted only as committed at HEAD (ADR 0057).
 
 **Typed change**:
 The one change the `experiment` role proposes to the baseline retrieval config: `larger_top_k` (a rise in `retrieval_top_k`, at most 20) or `reweight_fusion` (a rise in `bm25_weight`, at most 4.0). Code checks it is a rise inside the cap with exactly one differing leaf, and records a refusal as `intervention_unsupported` or `experiment_invalid` (ADR 0055).

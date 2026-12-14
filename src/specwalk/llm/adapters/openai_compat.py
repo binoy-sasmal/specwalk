@@ -27,9 +27,11 @@ _HEADER_SAFE = re.compile(r"[\x21-\x7e]+")  # printable ASCII, no space or contr
 # can hold a read open longer. Read against a monotonic deadline before an acceptance run.
 TIMEOUT_SECONDS = 120
 MAX_RESPONSE_BYTES = 1_000_000
-# shortcut: 429 and 5xx are retried on a fixed backoff and `Retry-After` is ignored; honour it
-# without spending the retry budget before P3 (owner item 9.2).
 _SERVICE_STATUSES = frozenset({408, 429, *range(500, 600)})
+# The OpenAI-documented values; Groq's list is unverified offline, and the first live call is the
+# check. An unknown value fails closed (ADR 0057).
+FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "content_filter", "function_call"})
+_DELTA = re.compile(r"[0-9]{1,9}")  # `Retry-After` in seconds; a date or a sign is not taken
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -54,11 +56,22 @@ def _opener() -> urllib.request.OpenerDirector:
 _OPENER = _opener()
 
 
-def _post(url: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
-    """`(status, body)`. An HTTP error returns its status and an empty body, never its text."""
+def _retry_after(headers: object) -> int | None:
+    """The one `Retry-After` header as whole seconds, or None: absent, repeated, a date, signed,
+    fractional, or more than nine digits. The text is parsed here and never kept."""
+    values = getattr(headers, "get_all", lambda _: None)("Retry-After") or []
+    if len(values) != 1 or not isinstance(values[0], str):
+        return None
+    text = values[0].strip()
+    return int(text) if _DELTA.fullmatch(text) else None
+
+
+def _post(url: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes, int | None]:
+    """`(status, body, retry_after)`. An HTTP error returns its status and an empty body, never
+    its text; a 429 also returns its `Retry-After` in seconds, if it sent one."""
     if not url.startswith("https://"):  # case-sensitive on purpose
         raise LlmRefused(Reason.PROVIDER_URL_REFUSED)
-    status, data, failed, tls = 0, b"", False, False
+    status, data, failed, tls, retry_after = 0, b"", False, False, None
     try:
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
@@ -66,6 +79,8 @@ def _post(url: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
     except urllib.error.HTTPError as error:  # first: it subclasses URLError and OSError
         with contextlib.closing(error):  # holds an open response; its body is never read
             status = error.code
+            if status == 429:
+                retry_after = _retry_after(error.headers)
     except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
         tls = isinstance(error, ssl.SSLCertVerificationError) or isinstance(
             getattr(error, "reason", None), ssl.SSLCertVerificationError
@@ -75,16 +90,33 @@ def _post(url: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         raise LlmAborted(Reason.PROVIDER_TRANSPORT_FAILED)  # an environment fault, not a service's
     if failed:
         raise ProviderUnavailable
-    return status, data
+    return status, data, retry_after
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key")  # never shown: the caller maps it to a fixed code
+    return dict(pairs)
 
 
 def _parse(data: bytes) -> Completion:
+    """Exactly one choice, no repeated key anywhere, and a finish reason from the closed set. A
+    reply that fits none of that is not read as if it did (audit A04). Provider metadata (`id`,
+    `usage`, `x_groq`, `message.reasoning`) is allowed and never kept."""
     text, finish, ok = "", "", False
     try:
-        choice = json.loads(data)["choices"][0]
-        content, finish = choice["message"]["content"], choice["finish_reason"]
-        ok = (content is None or isinstance(content, str)) and isinstance(finish, str)
-        text = content or ""
+        choices = json.loads(data, object_pairs_hook=_unique)["choices"]
+        if isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict):
+            message, finish = choices[0]["message"], choices[0]["finish_reason"]
+            content = message["content"]  # a TypeError if the message is not a mapping
+            ok = (
+                isinstance(message, dict)
+                and (content is None or isinstance(content, str))
+                and isinstance(finish, str)
+                and finish in FINISH_REASONS
+            )
+            text = content or ""
     except (
         ValueError,
         KeyError,
@@ -120,9 +152,9 @@ class OpenAICompat:
             "Accept": "application/json",
             "User-Agent": "llm-client/1.0",  # some providers' edge refuses urllib's default
         }
-        status, data = _post(f"{self.base_url}/chat/completions", headers, body)
+        status, data, retry_after = _post(f"{self.base_url}/chat/completions", headers, body)
         if status in _SERVICE_STATUSES:
-            raise ProviderUnavailable
+            raise ProviderUnavailable(retry_after)
         if status != 200:
             raise LlmAborted(Reason.PROVIDER_REQUEST_REJECTED)
         if len(data) > MAX_RESPONSE_BYTES:

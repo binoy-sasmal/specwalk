@@ -19,6 +19,7 @@ from specwalk.embedding import check_embedding, load_embedder, setup_embedding
 from specwalk.github import GhTransport, TransportError
 from specwalk.hub import HubDownloader
 from specwalk.llm.base import LlmAborted, LlmRefused
+from specwalk.llm.base import Reason as LlmReason
 from specwalk.platforms import setup_platforms
 from specwalk.rag import config as rag_config
 from specwalk.rag import diagnostics, sources
@@ -109,6 +110,10 @@ def _embedding_progress(done: int, total: int) -> None:
     print(f"embedding: {done}/{total}")
 
 
+def _resume_hint(engagement_id: str | None) -> str:
+    return f"; resume with: specwalk discover --resume {engagement_id}" if engagement_id else ""
+
+
 def _discover(args: argparse.Namespace) -> int:
     """`specwalk discover <request.md>` or `--resume <id>`: the owner is the stakeholder, typing
     in this terminal (ADR 0052). The family clauses print fixed codes only (decision rule 4)."""
@@ -154,10 +159,11 @@ def _discover(args: argparse.Namespace) -> int:
         return 0 if result.phase == "done" else 1
     except _CODED as error:
         kind = "refused" if isinstance(error, _REFUSED) else "aborted"
-        print(f"{kind}: {_code(error)}", file=sys.stderr)
+        limited = getattr(error, "reason", None) is LlmReason.PROVIDER_RATE_LIMITED
+        hint = _resume_hint(engagement_id) if limited else ""  # the engagement lives: try later
+        print(f"{kind}: {_code(error)}{hint}", file=sys.stderr)
     except KeyboardInterrupt:
-        hint = f"; resume with: specwalk discover --resume {engagement_id}" if engagement_id else ""
-        print(f"interrupted{hint}", file=sys.stderr)
+        print(f"interrupted{_resume_hint(engagement_id)}", file=sys.stderr)
     except Exception as error:
         print(f"aborted: unexpected_error (error record: {_record_error(error)})", file=sys.stderr)
     return 1

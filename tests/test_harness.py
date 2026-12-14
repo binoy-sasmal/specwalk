@@ -2,13 +2,15 @@
 
 import os
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
 import conftest
 import pytest
+from support_agents import no_real_embedder  # noqa: F401  (a fixture)
 
-from specwalk import cli, paths
+from specwalk import cli, embedding, paths
 from specwalk.attempts import Reason, Refused
 from specwalk.cli import main
 from specwalk.github import FakeGitHub, GhTransport
@@ -84,6 +86,7 @@ def test_a_test_that_writes_under_the_repo_data_folders_fails(folder):
             probe.open("xb")
         # Recorded too, so the autouse fixture fails a test even if the code swallowed the raise.
         assert conftest.WRITES == [str(probe)]
+        assert conftest.READS == []  # the write guard fired first: the read guard never saw it
     finally:
         conftest.WRITES.clear()  # the guard recorded it; this test expected that
 
@@ -183,3 +186,138 @@ def test_the_agent_settings_deny_environment_files_models_and_raw_data(rule):
     import json
 
     assert rule in json.loads(SETTINGS.read_text(encoding="utf-8"))["permissions"]["deny"]
+
+
+# Audit A11 (ADR 0057): the network and protected-read guards, and the native ONNX block. Each
+# control runs against a stand-in root, so no control ever touches the real sealed/ or data/.
+@pytest.fixture
+def isolation_standin(tmp_path, monkeypatch):
+    root, outside = tmp_path / "checkout", tmp_path / "outside"
+    for name in ("data", "models", "sealed", "holdout", "sealedx"):
+        (root / name).mkdir(parents=True)
+        (root / name / "file.txt").write_bytes(b"x")
+    outside.mkdir()
+    (outside / "file.txt").write_bytes(b"x")
+    (root / "src").mkdir()
+    (root / "src" / "file.txt").write_bytes(b"x")
+    prefixes = tuple(
+        os.path.normcase(str(root / name)) + os.sep
+        for name in ("data", "models", "sealed", "holdout")
+    )
+    monkeypatch.setattr(conftest, "_PROTECTED_PREFIXES", prefixes)
+    yield root, outside
+    conftest.NETWORK.clear()  # these tests expect the guards to record; the fixture's own check
+    conftest.READS.clear()  # is exercised by the swallowed-error tests below
+
+
+def test_dns_and_connect_are_blocked_before_any_io(isolation_standin):
+    with pytest.raises(AssertionError, match="network in a test"):
+        socket.getaddrinfo("x.invalid", 443)
+    with pytest.raises(AssertionError, match="network in a test"):
+        socket.gethostbyname("x.invalid")
+    client = socket.socket()
+    try:
+        with pytest.raises(AssertionError, match="network in a test"):
+            client.connect(("192.0.2.1", 9))
+    finally:
+        client.close()
+    assert conftest.NETWORK == ["socket.getaddrinfo", "socket.gethostbyname", "socket.connect"]
+
+
+def test_a_socket_that_never_connects_is_not_a_network_event(isolation_standin):
+    socket.socket().close()  # creating and closing one does no network I/O
+    assert conftest.NETWORK == []
+
+
+@pytest.mark.parametrize("name", ["data", "models", "sealed", "holdout"])
+def test_a_protected_read_is_blocked_and_recorded(isolation_standin, name):
+    root, _ = isolation_standin
+    target = root / name / "file.txt"
+    with pytest.raises(AssertionError, match="protected path"):
+        target.open("rb")
+    with pytest.raises(AssertionError, match="protected path"):
+        target.read_text(encoding="utf-8")
+    with pytest.raises(AssertionError, match="protected path"):
+        os.listdir(root / name)
+    with pytest.raises(AssertionError, match="protected path"):
+        os.scandir(root / name)
+    with pytest.raises(AssertionError, match="protected path"):
+        list((root / name).glob("*"))
+    assert len(conftest.READS) == 5 and all(
+        Path(r).is_relative_to(root / name) for r in conftest.READS
+    )
+
+
+def test_the_same_read_outside_is_allowed(isolation_standin):
+    root, outside = isolation_standin
+    for path in (outside / "file.txt", root / "sealedx" / "file.txt", root / "src" / "file.txt"):
+        assert path.read_bytes() == b"x"  # the control: the same call on an unprotected path
+    assert os.listdir(outside) == ["file.txt"] and list((root / "sealedx").glob("*"))
+    assert conftest.READS == []
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", "x.key", "x.KEY", "y.age", "a/b/z.age"])
+def test_key_age_and_env_files_are_protected_wherever_they_are(isolation_standin, name):
+    _, outside = isolation_standin
+    target = outside / name
+    assert conftest._protected(target)
+    with pytest.raises(AssertionError, match="protected path"):
+        target.open("rb")  # blocked before the file is looked up: it does not exist
+    assert [Path(r).name for r in conftest.READS] == [Path(name).name]
+
+
+@pytest.mark.parametrize(
+    ("relative", "expected"),
+    [
+        ("sealed/a", True),
+        ("sealed", True),
+        ("sealedx/a", False),
+        ("holdout/q/r.jsonl", True),
+        ("data/raw/x", True),
+        ("models/m.onnx", True),
+        ("src/specwalk/x.py", False),
+        ("tests/fixtures/synthetic/q.jsonl", False),
+        ("datax/a", False),
+        ("envfile", False),
+        ("a.keyring", False),
+        ("a.environment", False),
+    ],
+)
+def test_the_protected_path_check_on_the_real_checkout(relative, expected):
+    assert conftest._protected(REPO_ROOT / relative) is expected  # pure arithmetic: no I/O
+
+
+def test_the_protected_path_check_ignores_what_it_cannot_judge():
+    assert conftest._protected(None) is False and conftest._protected(3) is False
+    assert conftest._protected(str(REPO_ROOT / "sealed" / "a").encode()) is True
+
+
+def test_a_swallowed_network_error_still_fails_teardown(isolation_standin):
+    try:
+        socket.getaddrinfo("x.invalid", 443)
+    except AssertionError:
+        pass  # code under test swallowed the guard's error
+    with pytest.raises(AssertionError, match="network in a test"):
+        conftest._assert_no_isolation_breaks()
+
+
+def test_a_swallowed_protected_read_error_still_fails_teardown(isolation_standin):
+    root, _ = isolation_standin
+    try:
+        (root / "sealed" / "file.txt").open("rb")
+    except AssertionError:
+        pass
+    with pytest.raises(AssertionError, match="protected path"):
+        conftest._assert_no_isolation_breaks()
+
+
+def test_entering_onnx_session_stops_at_native_creation():
+    # the real wrapper runs; the bytes never reach the runtime
+    with pytest.raises(AssertionError, match="created a native ONNX session"):
+        embedding._onnx_session(b"not a model")
+
+
+def test_the_opt_in_embedder_block_stops_at_entry_with_its_own_message(no_real_embedder):  # noqa: F811
+    with pytest.raises(AssertionError, match="reached the real ONNX session") as caught:
+        embedding._onnx_session(b"not a model")
+    assert "native" not in str(caught.value)

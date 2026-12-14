@@ -8,6 +8,7 @@ from pathlib import Path
 # huggingface_hub reads this when first imported, so set it before anything imports it.
 os.environ["HF_HUB_OFFLINE"] = "1"
 
+import onnxruntime  # noqa: E402
 import pytest  # noqa: E402
 
 import specwalk.github  # noqa: E402
@@ -66,9 +67,70 @@ def _write_guard(event: str, args: tuple) -> None:
 
 sys.addaudithook(_write_guard)  # once per session: an audit hook can't be removed
 
+# Two more guards (ADR 0057, audit A11), registered after `_write_guard`: the first exception wins,
+# so a write probe under data/ still gets the write guard's message and `READS` stays empty.
+NETWORK: list[str] = []  # network events a test caused, even if the code swallowed the error
+READS: list[str] = []  # protected paths a test opened or listed, likewise
+_NETWORK_EVENTS = frozenset({"socket.getaddrinfo", "socket.connect", "socket.gethostbyname"})
+_PROTECTED_DIRS = ("data", "models", "sealed", "holdout")
+# every checkout above this file with a `.git`: a worktree and the main checkout both count
+_CHECKOUTS = tuple(c for c in (REPO_ROOT, *REPO_ROOT.parents) if (c / ".git").exists())
+_PROTECTED_PREFIXES = tuple(
+    os.path.normcase(str(root / name)) + os.sep for root in _CHECKOUTS for name in _PROTECTED_DIRS
+)
+
+
+def _protected(path: object) -> bool:
+    """A path under a protected folder of any checkout, or named like a key, an age file or an env
+    file. Pure string arithmetic on the path as given (no I/O inside an audit hook).
+
+    shortcut: lexical, so a symlink or junction can get past it; it sees this process's Python
+    `open`, `listdir` and `scandir` only (not git or other subprocesses, not `stat` or `exists`,
+    not C-level opens such as sqlite3, onnxruntime or tokenizers); `.venv` is not inspected.
+    """
+    if not isinstance(path, (str, bytes, os.PathLike)):  # an int file descriptor, or None
+        return False
+    full = os.path.normcase(os.path.abspath(os.fsdecode(path)))
+    name = os.path.basename(full)
+    if name.endswith((".key", ".age")) or name == ".env" or name.startswith(".env."):
+        return True
+    return (full + os.sep).startswith(_PROTECTED_PREFIXES)
+
+
+def _isolation_guard(event: str, args: tuple) -> None:
+    """Fails any network use and any read of a protected path, before the system call.
+
+    shortcut: asyncio's loopback `socketpair` on Windows connects, so it would trip the network
+    guard; nothing uses asyncio today, so let loopback pass if that changes.
+    """
+    if event in _NETWORK_EVENTS:
+        NETWORK.append(event)
+        raise AssertionError("network in a test")
+    if event in ("open", "os.listdir", "os.scandir") and args and _protected(args[0]):
+        READS.append(os.fsdecode(args[0]))
+        raise AssertionError("a test read a protected path")
+
+
+sys.addaudithook(_isolation_guard)
+
 
 def _assert_no_writes() -> None:
     assert not WRITES, "a test wrote under the repo's data/, manifests/ or runs/"
+
+
+def _assert_no_isolation_breaks() -> None:
+    assert not NETWORK, "network in a test"
+    assert not READS, "a test read a protected path"
+
+
+@pytest.fixture(autouse=True)
+def network_and_protected_reads_untouched():
+    """Fails a test that used the network or read a protected path, even if the code swallowed
+    the guard's error."""
+    NETWORK.clear()
+    READS.clear()
+    yield
+    _assert_no_isolation_breaks()
 
 
 @pytest.fixture(autouse=True)
@@ -254,6 +316,10 @@ def _blocked(*args, **kwargs):
     raise AssertionError("real external service called in a test; use the fake")
 
 
+def _native_blocked(*args, **kwargs):
+    raise AssertionError("a test created a native ONNX session")
+
+
 @pytest.fixture(autouse=True)
 def no_real_services(monkeypatch):
     """Real gh, Hugging Face, model API and Renovate git calls fail in every test."""
@@ -265,6 +331,8 @@ def no_real_services(monkeypatch):
     monkeypatch.setattr(specwalk.llm.adapters.openai_compat, "_post", _blocked)  # no model API
     monkeypatch.setattr(specwalk.rag.runner, "_sleep", lambda seconds: None)  # no retry backoff
     monkeypatch.setattr(specwalk.rag.corpus_build, "REMOTE", "blocked://renovatebot/renovate")
+    # below `embedding._onnx_session`, so a path that skips that wrapper is stopped too
+    monkeypatch.setattr(onnxruntime, "InferenceSession", _native_blocked)
 
 
 def exception_texts(exc):
