@@ -485,7 +485,7 @@ def _specify(
         log,
         Actor.GENERATOR,
         step,
-        spec_writer.messages(view),
+        spec_writer.messages(view, MAX_PROMPT_CHARS[Actor.GENERATOR.value]),
         spec_writer.Draft,
         state,
         state.started.budget.spec_calls,

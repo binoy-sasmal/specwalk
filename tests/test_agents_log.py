@@ -676,3 +676,15 @@ def test_an_interrupted_first_event_leaves_no_schema(monkeypatch):
     with pytest.raises(AgentAborted) as caught:  # the control's twin: no tables at all
         open_log(engagement_id, "rw")
     assert str(caught.value) == "event_log_corrupt:schema"
+
+
+def test_a_first_event_with_any_mode_but_rwc_is_refused_before_anything_opens():
+    engagement_id, opened = start()
+    opened.close()
+    first = ("engagement:started", Actor.ENGINE, "n", Note(text="a"))
+    for mode in ("rw", "ro"):
+        with pytest.raises(ValueError, match="rwc"):
+            open_log(engagement_id, mode, lambda: FIXED, first)  # type: ignore[call-overload]
+    reader = open_log(engagement_id, "rw")  # the control: the log is as it was, still empty
+    assert reader.head() == 0
+    reader.close()

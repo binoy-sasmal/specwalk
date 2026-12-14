@@ -361,6 +361,8 @@ def open_log(
     `RagRefused` and `RagAborted`. A failed start leaves its folder, so that handle is spent."""
     if not ENGAGEMENT_ID.fullmatch(engagement_id):
         raise AgentAborted(Reason.ENGAGEMENT_ID_MALFORMED)
+    if first is not None and mode != "rwc":
+        raise ValueError("a first event goes with `rwc` only")  # a caller bug, never data
     if mode == "rwc":
         folder = create_run_dir(engagement_id, index=False)
     else:

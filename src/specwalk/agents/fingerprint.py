@@ -48,7 +48,9 @@ def current(
     )
     experimented = (system, f"{user}\n{notes}")
     system, user = spec_writer.TEMPLATE
-    notes = "\n".join((spec_writer.INVALID_NOTE, spec_writer.FINDING_NOTE))
+    notes = "\n".join(
+        (spec_writer.INVALID_NOTE, spec_writer.FINDING_NOTE, spec_writer.OMITTED_NOTE)
+    )
     written = (system, f"{user}\n{notes}")
     rendered = (spec_md.SPEC_RENDER_VERSION, "\n".join(spec_md.TEMPLATE))  # the document's text
     return {

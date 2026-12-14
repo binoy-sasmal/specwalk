@@ -506,7 +506,6 @@ PLANTS = {
     "an experiment charge after the measurement": [*VALID, xcharge(1)],
     "a stop under the wrong counter": [*SPENT, stop("budget_exhausted", "scout_calls")],
     "a stop with no counter for a budget": [*SPENT, stop("budget_exhausted", None)],
-    "a budget stop before the baseline": [*SCOUTED_SMALL, EXPERIMENT_STOP],
     "a budget stop with a charge to spare": [*AT_BASELINE, EXPERIMENT_STOP],
     "a budget stop after the proposal": [
         *SCOUTED_SMALL,

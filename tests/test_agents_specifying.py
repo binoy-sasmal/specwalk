@@ -302,6 +302,7 @@ def test_a_changed_generator_template_or_renderer_text_aborts_the_resume_on_temp
         ),
         "invalid note": lambda m: m.setattr(spec_writer, "INVALID_NOTE", "Be brief."),
         "finding note": lambda m: m.setattr(spec_writer, "FINDING_NOTE", "Be brief."),
+        "omitted note": lambda m: m.setattr(spec_writer, "OMITTED_NOTE", "(more not shown)"),
         "renderer text": lambda m: m.setattr(spec_md, "TEMPLATE", (*spec_md.TEMPLATE, "- x")),
         "version": lambda m: m.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-v3"),
     }
@@ -587,3 +588,35 @@ def test_the_log_and_the_spec_hold_no_block_text(monkeypatch):
         assert sentinel not in text
     assert_no_sentinel(CHUNK, folder=run.RUNS_DIR)  # nor does any file, spec.md included
     assert REQ.encode() in spec_path(eid).read_bytes()
+
+
+# --- audit A12 for the generator: the engine passes the role's cap (ADR 0058) ---
+
+
+def generator_prompt(monkeypatch, cap=None):
+    from specwalk.agents import gateway as gateway_module
+
+    if cap is not None:
+        monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "generator", cap)
+    eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    return eid, go(gateway, eid), adapter
+
+
+def test_the_engine_hides_findings_to_fit_and_still_lists_every_one_in_the_spec(monkeypatch):
+    eid, result, adapter = generator_prompt(monkeypatch)
+    assert result.phase == "done"
+    full = adapter.calls[-1][1]["content"]
+    assert "[f1] evidence" in full and "[f2] gap" in full and spec_writer.OMITTED_NOTE not in full
+    size = sum(len(m["content"]) for m in adapter.calls[-1])
+    eid, result, adapter = generator_prompt(monkeypatch, size - 1)  # one character less room
+    assert result.phase == "done"
+    cut = adapter.calls[-1][1]["content"]
+    assert "[f1] evidence" in cut and "[f2] gap" not in cut and spec_writer.OMITTED_NOTE in cut
+    assert "- f2 (gap): searches t1" in spec_path(eid).read_text(encoding="utf-8")  # code lists it
+
+
+def test_the_residual_zero_findings_stop_stays_coded(monkeypatch):
+    eid, result, adapter = generator_prompt(monkeypatch, 100)  # nothing fits
+    assert (result.phase, result.reason) == ("stopped", "prompt_too_large")
+    assert events_of(eid)[-1].payload == {"reason": "prompt_too_large", "counter": None}
+    assert len(adapter.calls) == 4  # interview, search, report, experiment: never the spec's

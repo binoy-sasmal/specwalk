@@ -538,7 +538,7 @@ def _would_call(state: State) -> bool:
     ok = not state.open_call and state.rejections < state.started.malformed_limit
     if stage == "interviewing":
         ok = ok and state.questions_asked < budget.stakeholder_questions
-    elif stage == "scouting":
+    elif stage == "scouting":  # `_step` rejects any event after the report before this is asked
         ok = ok and state.findings is None
     elif stage == "experimenting":  # the baseline comes first, and one proposal ends the calls
         ok = ok and state.baseline is not None and state.proposed is None

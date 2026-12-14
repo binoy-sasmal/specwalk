@@ -724,7 +724,11 @@ STOP_PLANTS = {
         [*SCOUT_ONE_SPENT, SCOUT_STOP],
         [*SCOUT_SPENT, SCOUT_STOP],
     ),
-    "a scout budget stop after the report": ([*REPORTED, SCOUT_STOP], [*SCOUT_SPENT, SCOUT_STOP]),
+    "a scout budget stop after the report": (
+        # the calls are spent (the second is open, then reported): only the report is wrong
+        [*SCOUT_ONE_SPENT, scharge(0, 1), found(0), SCOUT_STOP],
+        [*SCOUT_SPENT, SCOUT_STOP],
+    ),
 }
 
 
@@ -982,7 +986,7 @@ def test_a_realistic_engagement_fits_every_cap_with_two_full_results():
     assert gateway_module.prompt_chars(interviewer.messages(interview)) <= cap
     findings = tuple((f"f{n}", "evidence", "c" * 200) for n in range(1, 9))
     draft = spec_writer.View(request, transcript, findings, None)
-    assert gateway_module.prompt_chars(spec_writer.messages(draft)) <= cap
+    assert gateway_module.prompt_chars(spec_writer.messages(draft, cap)) <= cap
 
 
 def test_inputs_at_their_maximum_degrade_the_scout_prompt_and_do_not_stop_it():
@@ -1012,3 +1016,16 @@ def test_a_residual_stop_remains_when_every_input_is_at_its_maximum():
     assert sum(len(m["content"]) for m in scout.messages(fits, cap)) <= cap
     view = scout.View(request, transcript, reads, 0, None)
     assert sum(len(m["content"]) for m in scout.messages(view, cap)) > cap  # the headers alone
+
+
+def test_the_interviewer_at_maximum_inputs_fits_its_cap():
+    # ADR 0058: the request at its gate and the most question and answer pairs
+    pairs = tuple(("q" * 500, "a" * state.ANSWER_MAX) for _ in range(7))
+    view = interviewer.View("r" * state.REQUEST_MAX, pairs, 1, 2)
+    size = gateway_module.prompt_chars(interviewer.messages(view))
+    assert size <= gateway_module.MAX_PROMPT_CHARS["interviewer"]
+    eight = interviewer.View("r" * state.REQUEST_MAX, (*pairs, pairs[0]), 0, 2)
+    assert (
+        gateway_module.prompt_chars(interviewer.messages(eight))
+        <= (gateway_module.MAX_PROMPT_CHARS["interviewer"])
+    )  # the budget's 8 questions: a ninth is never asked
