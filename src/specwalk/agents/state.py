@@ -1,12 +1,14 @@
 """The engagement's payloads and its state, a pure fold of the event log (ADR 0050, 0052, 0054,
-0055, 0056).
+0055, 0056, 0058).
 
-`fold` takes events as plain objects with `actor`, `kind`, `payload` and `event_id`, so this
-module needs no log. It fails closed: a payload that breaks its model, an event the phase doesn't
-allow, a broken ID or step sequence, a citation no earlier tool call made, or an empty log is
-`event_malformed:<detail>`. The fold has no corpus: that a logged locator exists in the index is
-the engine's replay check."""
+`fold` takes events as plain objects with `seq`, `base_seq`, `respondent_id`, `actor`, `kind`,
+`payload` and `event_id`, so this module needs no log. It fails closed: a payload that breaks its
+model, an event the phase doesn't allow, a broken sequence, base or respondent, a call or a stop
+the engine would not have made, a broken ID or step sequence, a citation no earlier tool call
+made, or an empty log is `event_malformed:<detail>`. The fold has no corpus: that a logged
+locator exists in the index, and that its result is the one logged, is the engine's replay check."""
 
+import hashlib
 import re
 from collections.abc import Iterable
 from typing import Annotated, Any, Literal, NamedTuple
@@ -26,8 +28,11 @@ from specwalk.rag import config
 from specwalk.rag.config import RagConfig
 
 MALFORMED_LIMIT = 3  # model outputs in a row that fail their schema
-ANSWER_MAX = 2000
-REQUEST_MAX = 16_000
+# the owner's two inputs, small enough that every prompt fits its cap (ADR 0058; ADR 0052 had
+# 2000 and 16 000)
+ANSWER_MAX = 500
+REQUEST_MAX = 2_000
+RESPONDENT = "terminal"  # who types an answer (ADR 0052, owner decision O7)
 # the scout's caps: scout.py and scout_tools.py hold the same numbers, and tests hold them equal
 LOCATOR_MAX = 1000
 QUERY_MAX = 200
@@ -53,10 +58,10 @@ class Budget(BaseModel):
 
     model_config = STRICT
 
-    interview_calls: PositiveInt = 20
+    interview_calls: PositiveInt = 12
     stakeholder_questions: PositiveInt = 8
-    scout_calls: PositiveInt = 24
-    tool_calls: PositiveInt = 16
+    scout_calls: PositiveInt = 12
+    tool_calls: PositiveInt = 8
     experiment_calls: PositiveInt = 3
     spec_calls: PositiveInt = 4
 
@@ -69,6 +74,14 @@ class EngagementStarted(BaseModel):
     budget: Budget
     malformed_limit: PositiveInt
     fingerprint: dict[str, Any]
+
+    @model_validator(mode="after")
+    def _request(self) -> "EngagementStarted":
+        """The request the engine gated, and the hash it recorded (the same helper)."""
+        ok = bool(self.request.strip()) and len(self.request) <= REQUEST_MAX
+        if not ok or self.request_sha256 != request_sha256(self.request):
+            raise ValueError("the request breaks its own gate or its hash")
+        return self
 
 
 class ModelCallCharged(BaseModel):
@@ -170,6 +183,7 @@ class ProposalRejected(BaseModel):
             "not_a_rise",
             "out_of_range",
             "not_one_difference",
+            "unfinished",
         ]
         | None
     ) = None
@@ -199,13 +213,19 @@ class AnswerRecorded(BaseModel):
         return value
 
 
+def request_sha256(request: str) -> str:
+    """The one way a request is hashed: the engine records it, the fold checks it."""
+    return hashlib.sha256(request.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def _control(text: str) -> bool:
     return any(c < " " or "\x7f" <= c <= "\x9f" or ord(c) in (0x2028, 0x2029) for c in text)
 
 
 class ToolCalled(BaseModel):
     """One tool call and what it returned. `argument` is None, the query, or the RAW locator of
-    a `read_block`; `returned` holds raw locators only, never block text."""
+    a `read_block`; `returned` holds raw locators only, never block text, and `result_sha256`
+    binds the call to the text the tool gave (ADR 0058)."""
 
     model_config = STRICT
 
@@ -213,7 +233,8 @@ class ToolCalled(BaseModel):
     tool: Literal["list_documents", "search", "read_block"]
     argument: _Locator | None
     returned: Annotated[list[_Locator], Field(max_length=HITS_MAX)]
-    output_sha256: _Hash
+    output_sha256: _Hash  # of the model's output that asked for the call
+    result_sha256: _Hash  # of the tool's result (`engine._result_sha256`): replay checks it
 
     @model_validator(mode="after")
     def _shape(self) -> "ToolCalled":
@@ -308,10 +329,12 @@ class ExperimentMeasured(BaseModel):
     verdict: _Verdict
 
 
-# Model prose in a spec: one non-blank line, and no number. Code writes every number, count and
-# version from the records. An ASCII digit is allowed only in a run that starts right after an
-# ASCII letter or `_` (`OAuth2`, `base64`, `v2`); any other digit, and any non-ASCII character
-# that `isnumeric` calls a number, is refused. `spec_writer.py` holds the same check (ADR 0056).
+# Model prose in a spec (the goal, a requirement, an open question): one non-blank line, and
+# no number. An ASCII digit is allowed only in a run that starts right after an ASCII letter or
+# `_` (`OAuth2`, `base64`, `v2`); any other digit, and any non-ASCII character that `isnumeric`
+# calls a number, is refused. A limit, not a proof (ADR 0058, audit A10): `p99%` and `OAuth2` pass,
+# and a scout claim has no such rule, so a number in model text is never "written by code";
+# `spec_md` labels the model's sections and says so. `spec_writer.py` holds the same check.
 _DIGIT_RUN = re.compile(r"(?<![A-Za-z_0-9])[0-9]")
 
 
@@ -380,7 +403,7 @@ class PhaseDone(BaseModel):
 class EngagementStopped(BaseModel):
     model_config = STRICT
 
-    reason: Literal["budget_exhausted", "malformed_limit", "no_output"]
+    reason: Literal["budget_exhausted", "malformed_limit", "no_output", "prompt_too_large"]
     counter: Literal["interview_calls", "scout_calls", "experiment_calls", "spec_calls"] | None = (
         None
     )
@@ -490,6 +513,7 @@ class State(NamedTuple):
     tool_calls: tuple[ToolCalled, ...] = ()
     findings: FindingsReported | None = None
     last_rejection: str | None = None  # the code of the last outcome, if it was a rejection
+    seq: int = 0  # of the last event folded
     baseline: Measured | None = None
     proposed: ExperimentProposed | None = None
     measured: ExperimentMeasured | None = None
@@ -505,15 +529,47 @@ def _fail(detail: str = "invalid_value") -> AgentAborted:
     return AgentAborted(Reason.EVENT_MALFORMED, detail)
 
 
+def _would_call(state: State) -> bool:
+    """The engine would reach its model call now, whatever the budget says: no call is open,
+    the malformed streak is short, and the phase still wants a proposal. This is the engine's
+    own order of checks, written once for the charge and for the stops that follow it."""
+    stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
+    budget = state.started.budget
+    ok = not state.open_call and state.rejections < state.started.malformed_limit
+    if stage == "interviewing":
+        ok = ok and state.questions_asked < budget.stakeholder_questions
+    elif stage == "scouting":  # `_step` rejects any event after the report before this is asked
+        ok = ok and state.findings is None
+    elif stage == "experimenting":  # the baseline comes first, and one proposal ends the calls
+        ok = ok and state.baseline is not None and state.proposed is None
+    else:
+        ok = ok and state.draft is None
+    return ok
+
+
+def _may_charge(state: State) -> bool:
+    """The engine would charge a call now (ADR 0058, audit A01)."""
+    stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
+    limit = getattr(state.started.budget, COUNTER[stage])
+    return _would_call(state) and state.charges < limit
+
+
 def fold(events: Iterable[Any]) -> State:
-    """The state after `events`, or `event_malformed:<detail>`."""
+    """The state after `events`, or `event_malformed:<detail>`. Besides the phase rules, each
+    event must carry the next `seq`, a `base_seq` one below it, and its own respondent: the
+    terminal for an answer, none for anything else. The log's own check says the same on open;
+    the fold doesn't trust it (audit A01)."""
     state: State | None = None
     for event in events:
         model = PAYLOADS.get(event.kind)
         if model is None:
             raise _fail()
         payload = validated(model, event.payload, Reason.EVENT_MALFORMED, error=AgentAborted)
-        state = _step(state, event, payload)
+        last = 0 if state is None else state.seq
+        respondent = RESPONDENT if event.kind == "answer_recorded" else None
+        if (event.seq, event.base_seq, event.respondent_id) != (last + 1, last, respondent):
+            raise _fail()
+        state = _step(state, event, payload)._replace(seq=event.seq)
     if state is None:
         raise _fail()  # no engagement_started: a start that died before its first append
     return state
@@ -538,13 +594,11 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
     match kind:
         case "model_call_charged":
             ok = (
-                not state.open_call
+                _may_charge(state)
                 and payload.step_id == step
                 and payload.k == state.aborts
                 and event_id == f"{step}:call:{payload.k}"
             )
-            if stage == "experimenting":  # the baseline comes first, and one proposal ends calls
-                ok = ok and state.baseline is not None and state.proposed is None
             return state._replace(charges=state.charges + 1, open_call=True) if ok else _bad()
         case "model_call_aborted":
             ok = (
@@ -648,6 +702,7 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
             elif stage == "interviewing":
                 ok = not state.open_call and payload.reason == "questions_exhausted"
                 ok = ok and event_id == "interviewing:done"
+                ok = ok and state.questions_asked >= budget.stakeholder_questions
             else:  # the engine closes scouting once the report is in
                 ok = not state.open_call and state.findings is not None
                 ok = ok and payload.reason == "scout_reported" and event_id == "scouting:done"
@@ -656,7 +711,15 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
             if kind != "engagement_stopped" or event_id != "engagement:stopped":
                 return _bad()
             counter = COUNTER[stage] if payload.reason == "budget_exhausted" else None
-            if payload.counter != counter:
+            spent = state.charges >= getattr(budget, COUNTER[stage])
+            allowed = {  # each stop only where the engine would have made it
+                "budget_exhausted": _would_call(state) and spent,
+                "malformed_limit": not state.open_call
+                and state.rejections >= state.started.malformed_limit,
+                "no_output": state.open_call,
+                "prompt_too_large": _may_charge(state),
+            }[payload.reason]
+            if payload.counter != counter or not allowed:
                 return _bad()
             return state._replace(phase="stopped", reason=payload.reason, open_call=False)
 

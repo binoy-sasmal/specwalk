@@ -1,7 +1,9 @@
 """What a resumed engagement must still be: the fingerprint fields, in ADR 0050's order, that T1,
 T2 and T3 have (ADR 0052, ADR 0054, ADR 0055). Each later ticket adds its own fields; a log
 recorded without one counts as changed, so a log from older code never resumes under newer code.
-T4 (ADR 0056) adds none: two templates, and the generator's binding in `roles`.
+T4 (ADR 0056) adds none: two templates, and the generator's binding in `roles`. The prompt cap
+sits in `roles` (each role's `max_prompt_chars`) and the scout's history rule in its template
+(ADR 0058).
 
 Everything is read at call time, through the modules and the built index, so a change to any of
 it changes the fingerprint."""
@@ -38,14 +40,17 @@ def current(
     asked = (system, f"{user}\n{interviewer.INVALID_NOTE}")
     system, user = scout.TEMPLATE
     notes = "\n".join((scout.INVALID_NOTE, scout.PROVENANCE_NOTE, scout.TOOLS_NOTE))
-    scouted = (system, f"{user}\n{notes}")
+    history = f"full_results={scout.FULL_RESULTS}\n{scout.OLDER_NOTE}"  # ADR 0058
+    scouted = (system, f"{user}\n{notes}\n{history}")
     system, user = experiment.TEMPLATE
     notes = "\n".join(
         (experiment.INVALID_NOTE, experiment.UNSUPPORTED_NOTE, experiment.CHANGE_NOTE)
     )
     experimented = (system, f"{user}\n{notes}")
     system, user = spec_writer.TEMPLATE
-    notes = "\n".join((spec_writer.INVALID_NOTE, spec_writer.FINDING_NOTE))
+    notes = "\n".join(
+        (spec_writer.INVALID_NOTE, spec_writer.FINDING_NOTE, spec_writer.OMITTED_NOTE)
+    )
     written = (system, f"{user}\n{notes}")
     rendered = (spec_md.SPEC_RENDER_VERSION, "\n".join(spec_md.TEMPLATE))  # the document's text
     return {

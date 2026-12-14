@@ -1,11 +1,13 @@
 """The renderer of `spec.md` (ADR 0056): a pure function of the fold and the data report.
 
-Code writes every number, count, locator, fingerprint and hash of the document, read from the
-records. Model text (the goal, the requirements, the open questions, the scout's claims) and the
-owner's words (the request, the answers, the interviewer's questions) are quoted or listed: each
+Code writes the numbers, counts, locators, fingerprints and hashes of the Data coverage,
+Retrieval experiment and Provenance sections, read from the records. Model text (the goal, the
+requirements, the open questions, the scout's claims) and the owner's words (the request, the
+answers, the interviewer's questions) are quoted or listed, and each model section carries a
+fixed label saying that a number in it is the model's, not checked (ADR 0058, audit A10). Each
 untrusted line carries a fixed prefix and is escaped, so it can't open a heading, a link, an
-image, an HTML tag, a code fence or a setext underline of its own. There is no clock, so
-rendering the same records twice gives the same bytes."""
+image, an HTML tag, a code fence, an indented code block, a list or a setext underline of its
+own. There is no clock, so rendering the same records twice gives the same bytes."""
 
 import re
 from typing import Annotated, Literal
@@ -17,7 +19,7 @@ from specwalk.agents.state import DataReport, State
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v1"
+SPEC_RENDER_VERSION = "spec-md-v2"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",
@@ -39,6 +41,9 @@ INTRO = "v0.1 demo, not the section 11 evaluation. It makes no research claim."
 YOURS = "The owner's words, quoted."
 INTERVIEW = "The interviewer's questions are model text; the answers are the owner's."
 GOAL = "Written by the generator model. Not checked against the documents."
+CLAIMS = "Each claim is the scout model's, quoted. A number in it is the model's, not checked."
+REQUIREMENTS = "Written by the generator model. A number in a requirement is not checked."
+QUESTIONS = "Written by the generator model. A number in a question is not checked."
 NO_CITE = "no document cited (from the interview)"
 NONE = "None."
 EXPERIMENT_NOTE = (
@@ -53,6 +58,8 @@ LIMITATIONS = (
     "- The experiment measures one retrieval setting on the owner's questions: a hit is an "
     "expected section among the top blocks. It is one change, with no significance test.",
     "- A bare URL in model text may become a link in some markdown viewers.",
+    "- Only the numbers in Data coverage, Retrieval experiment and Provenance are written by "
+    "code from the records; numbers in quoted or model text are not checked.",
 )
 # the formats of the code-written lines; each starts with the list prefix
 F_ENGAGEMENT = "- Engagement: {id}"
@@ -90,6 +97,9 @@ TEMPLATE = (
     YOURS,
     INTERVIEW,
     GOAL,
+    CLAIMS,
+    REQUIREMENTS,
+    QUESTIONS,
     NO_CITE,
     NONE,
     EXPERIMENT_NOTE,
@@ -118,17 +128,20 @@ _SURROGATE = re.compile("[\ud800-\udfff]")
 _ESCAPED = re.compile(r"([\\`*_\[\]()#|!~])")
 _LEADING = re.compile(r"^( *)([-+=])")
 _ORDERED = re.compile(r"^( *[0-9]+)([.)])")  # `1.` and `2)` start a numbered list
+_INDENT = re.compile(r"^ +")
 
 
 def md(text: str) -> str:
     """One line of untrusted text, made inert. A lone surrogate becomes U+FFFD (the file is
     UTF-8), a tab becomes four spaces, markdown punctuation gets a backslash, and so does a
     leading `-`, `+` or `=`, or a number and its `.` or `)` (a list item or a setext underline).
-    Last, `& < > "` and every control character or line separator become entities, so the
-    result is one line; the backslashes come first so that an entity's `#` stays whole."""
+    Then `& < > "` and every control character or line separator become entities, so the
+    result is one line; the backslashes come first so that an entity's `#` stays whole. Last,
+    each leading space becomes `&#32;`: four of them after a `> ` or `- ` would open an indented
+    code block, and an entity is never read as indentation (ADR 0058, audit A09)."""
     text = _SURROGATE.sub("�", text).replace("\t", "    ")
     text = _ORDERED.sub(r"\1\\\2", _LEADING.sub(r"\1\\\2", _ESCAPED.sub(r"\\\1", text)))
-    return escape_locator(text)
+    return _INDENT.sub(lambda m: "&#32;" * len(m.group()), escape_locator(text))
 
 
 def quote(text: str) -> list[str]:
@@ -182,7 +195,7 @@ def render(engagement_id: str, state: State, report: DataReport) -> str:
     out += [HEADINGS[2], "", INTERVIEW]
     for n, (asked, answer) in enumerate(state.transcript, 1):
         out += [F_QUESTION.format(n=n), *quote(asked), F_ANSWER.format(n=n), *quote(answer)]
-    out += ["", HEADINGS[3], "", GOAL, *quote(draft.goal), "", HEADINGS[4], ""]
+    out += ["", HEADINGS[3], "", GOAL, *quote(draft.goal), "", HEADINGS[4], "", REQUIREMENTS]
     for n, requirement in enumerate(draft.requirements, 1):
         out.append(F_REQUIREMENT.format(n=n, text=md(requirement.text)))
         for ident in requirement.findings:
@@ -193,7 +206,7 @@ def render(engagement_id: str, state: State, report: DataReport) -> str:
             out.append(F_CITE.format(n=n, id=ident, kind=item.kind, where=where))
         if not requirement.findings:
             out.append(ITEM + NO_CITE)
-    out += ["", HEADINGS[5], ""]
+    out += ["", HEADINGS[5], "", CLAIMS, ""]
     for heading, kind in zip(HEADINGS[6:9], ("evidence", "gap", "contradiction"), strict=True):
         out += [heading, ""]
         shown = [(ident, item) for ident, item in found.items() if item.kind == kind]
@@ -223,7 +236,7 @@ def render(engagement_id: str, state: State, report: DataReport) -> str:
     out.append(F_FINGERPRINT.format(label="Baseline", sha=base.fingerprint))
     out.append(F_FINGERPRINT.format(label="Candidate", sha=candidate.fingerprint))
     out.append(F_QUESTIONS.format(count=questions.count, sha=questions.sha256))
-    out += [EXPERIMENT_NOTE, "", HEADINGS[11], ""]
+    out += [EXPERIMENT_NOTE, "", HEADINGS[11], "", QUESTIONS]
     out += [F_ITEM.format(text=md(text)) for text in draft.open_questions] or [NONE]
     out += ["", HEADINGS[12], "", *LIMITATIONS, "", HEADINGS[13], ""]
     out += [

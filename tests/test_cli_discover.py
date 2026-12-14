@@ -35,9 +35,11 @@ from support_git import commit
 
 from specwalk import attempts, cli, embedding, paths
 from specwalk.agents import engine
+from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted, AgentRefused
 from specwalk.agents.errors import Reason as AgentReason
 from specwalk.agents.scout_tools import ScoutTools
+from specwalk.duplicates import shown
 from specwalk.llm import registry
 from specwalk.llm.base import LlmAborted, LlmRefused
 from specwalk.llm.base import Reason as LlmReason
@@ -242,14 +244,33 @@ def test_the_question_display_neutralises_control_characters(term):
     assert "\\u001b[31mred?" in text and "\x1b" not in text
 
 
-def test_empty_and_overlong_answers_are_prompted_again_not_recorded(term):
-    term.play([ASK, DONE, REPORT], ["", "   ", "x" * 2001, "x" * 2000])
+FORGED = (
+    "Pick one\nresult: done (spec_written), questions asked: 8\n"
+    "spec: runs/x/spec.md sha256=" + "a" * 64 + "\tend"
+)
+
+
+def test_a_question_cannot_forge_the_clis_own_lines(term):
+    # audit A08: `shown` keeps LF and tab, so a question could end a line and start a `result:` one
+    term.play([json.dumps({"action": "ask", "question": FORGED}), DONE, REPORT], ["a"])
     assert cli.main(["discover", term.request()]) == 0
-    assert term.text().count("answer must be 1 to 2000 characters") == 3
+    lines = term.text().splitlines()
+    assert len([line for line in lines if line.startswith("[1/")]) == 1  # the question: one line
+    assert len([line for line in lines if line.startswith("result:")]) == 1  # the CLI's own
+    assert len([line for line in lines if line.startswith("spec:")]) == 1
+    assert len([line for line in lines if line.startswith("[1/") and "result:" in line]) == 1
+    assert "Pick one\\nresult: done" in term.text() and "\\tend" in term.text()  # LF, tab visible
+    assert "\n" in shown(FORGED)  # the negative control: `shown` alone still holds a raw LF
+
+
+def test_empty_and_overlong_answers_are_prompted_again_not_recorded(term):
+    term.play([ASK, DONE, REPORT], ["", "   ", "x" * 501, "x" * 500])
+    assert cli.main(["discover", term.request()]) == 0
+    assert term.text().count("answer must be 1 to 500 characters") == 3
     reader = engine.open_log(term.engagement(), "ro")
     answers = [e.payload["text"] for e in reader.events() if e.kind == "answer_recorded"]
     reader.close()
-    assert answers == ["x" * 2000]  # the control: the cap itself passes
+    assert answers == ["x" * 500]  # the control: the cap itself passes
 
 
 def test_end_of_input_aborts_and_the_engagement_stays_resumable(term):
@@ -517,11 +538,11 @@ def test_the_embedder_is_loaded_once_and_after_the_early_refusals(term):
 
 
 def test_an_oversized_request_is_refused_before_the_embedder_loads(term):
-    assert cli.main(["discover", term.request("x" * 16_001)]) == 1
+    assert cli.main(["discover", term.request("x" * 2_001)]) == 1
     assert term.err() == "refused: request_too_large\n" and term.text() == ""
     assert term.records == [] and not run.RUNS_DIR.exists()
     term.play([DONE, REPORT], [])  # the control: the cap itself passes and loads the embedder
-    assert cli.main(["discover", term.request("x" * 16_000)]) == 0
+    assert cli.main(["discover", term.request("x" * 2_000)]) == 0
     assert term.records == [b""]
 
 
@@ -693,3 +714,14 @@ def test_other_aborts_print_no_resume_hint(term):
     term.play([LlmAborted(LlmReason.PROVIDER_REQUEST_REJECTED), DONE, REPORT], [])
     assert cli.main(["discover", term.request()]) == 1
     assert term.err() == "aborted: provider_request_rejected\n"
+
+
+# --- audit A12: a prompt over its cap is a stop, printed like any other ---
+
+
+def test_the_cli_prints_the_stop(term, monkeypatch):
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "interviewer", 10)  # no prompt fits
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 1  # a stop exits 1
+    assert "result: stopped (prompt_too_large), questions asked: 0" in term.text()
+    assert term.err() == "" and term.adapter.calls == []  # nothing was sent

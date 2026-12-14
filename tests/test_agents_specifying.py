@@ -29,14 +29,14 @@ from support_agents import (
     scripted,
     search,
 )
-from test_agents_engine import STARTED, H, ev, stop
+from test_agents_engine import STARTED, H, begun_small, charge, done, ev, fold, spent, stop
 from test_agents_experimenting import BASELINE_EVENT, measured, xcharge, xpropose
 from test_agents_scouting import FINDINGS, R0, SCOUT_DONE, evidence, found, gap, scharge, tool
 
 from specwalk.agents import engine, fingerprint, spec_md, spec_writer
 from specwalk.agents.errors import AgentAborted
 from specwalk.agents.log import Log, open_log
-from specwalk.agents.state import Budget, fold
+from specwalk.agents.state import Budget
 from specwalk.llm.base import LlmAborted, ProviderUnavailable
 from specwalk.llm.base import Reason as LlmReason
 from specwalk.rag import run
@@ -302,8 +302,9 @@ def test_a_changed_generator_template_or_renderer_text_aborts_the_resume_on_temp
         ),
         "invalid note": lambda m: m.setattr(spec_writer, "INVALID_NOTE", "Be brief."),
         "finding note": lambda m: m.setattr(spec_writer, "FINDING_NOTE", "Be brief."),
+        "omitted note": lambda m: m.setattr(spec_writer, "OMITTED_NOTE", "(more not shown)"),
         "renderer text": lambda m: m.setattr(spec_md, "TEMPLATE", (*spec_md.TEMPLATE, "- x")),
-        "version": lambda m: m.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-v2"),
+        "version": lambda m: m.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-v3"),
     }
     for name, patch in patches.items():
         with pytest.MonkeyPatch.context() as m:
@@ -367,6 +368,19 @@ SCOUTED = [
     SCOUT_DONE,
 ]
 EXPERIMENTED = [*SCOUTED, BASELINE_EVENT, xcharge(), xpropose(), measured()]
+# the small budget (one spec call): with the call spent, the legal base of a stop
+EXPERIMENTED_SMALL = [
+    begun_small(),
+    charge(),
+    done(),
+    scharge(0),
+    found(0),
+    SCOUT_DONE,
+    BASELINE_EVENT,
+    xcharge(),
+    xpropose(),
+    measured(),
+]
 
 
 def gstep(n: int = 0) -> str:
@@ -405,6 +419,8 @@ def written(actor="engine", event_id="specifying:written", **change):
 
 DRAFTED = [*EXPERIMENTED, gcharge(), drafted()]
 VALID = [*DRAFTED, written()]
+SPEC_SPENT = [*EXPERIMENTED_SMALL, *spent("generator", gstep(0), 1)]
+SPEC_STOP = stop("budget_exhausted", "spec_calls")
 
 
 def test_a_valid_specifying_log_folds_and_the_phase_has_its_own_counts():
@@ -429,8 +445,8 @@ def test_a_valid_specifying_log_folds_and_the_phase_has_its_own_counts():
         fold([*EXPERIMENTED, gcharge(), greject(0, "proposal_malformed", "not_json")]).rejections
         == 1
     )
-    assert fold([*EXPERIMENTED, stop("no_output", None)]).phase == "stopped"
-    assert fold([*EXPERIMENTED, stop("budget_exhausted", "spec_calls")]).phase == "stopped"
+    assert fold([*EXPERIMENTED, gcharge(), stop("no_output", None)]).phase == "stopped"
+    assert fold([*SPEC_SPENT, SPEC_STOP]).phase == "stopped"  # the engine would make this stop
     assert fold(SCOUTED).phase == "experimenting"  # the earlier phases still fold
 
 
@@ -449,7 +465,7 @@ PLANTS = {
     "a second draft": [*DRAFTED, drafted(1)],
     "a charge after the draft": [*DRAFTED, gcharge(1)],
     "a rejection after the draft": [*DRAFTED, greject(1)],
-    "a stop after the draft": [*DRAFTED, stop("budget_exhausted", "spec_calls")],
+    "a stop after the draft": [*EXPERIMENTED_SMALL, gcharge(), drafted(), SPEC_STOP],
     "spec_written without a draft": [*EXPERIMENTED, written()],
     "spec_written by the generator": [*DRAFTED, written(actor="generator")],
     "spec_written under another event ID": [*DRAFTED, written(event_id="spec:written")],
@@ -459,10 +475,13 @@ PLANTS = {
     "an event after spec_written": [*VALID, gcharge(1)],
     "a stop after spec_written": [*VALID, stop("no_output", None)],
     "a stop under the experiment counter": [
-        *EXPERIMENTED,
+        *SPEC_SPENT,
         stop("budget_exhausted", "experiment_calls"),
     ],
-    "a stop with no counter for a budget": [*EXPERIMENTED, stop("budget_exhausted", None)],
+    "a stop with no counter for a budget": [*SPEC_SPENT, stop("budget_exhausted", None)],
+    "a budget stop with a charge to spare": [*EXPERIMENTED, SPEC_STOP],
+    "a budget stop with the call open": [*EXPERIMENTED_SMALL, gcharge(), SPEC_STOP],
+    "a no_output stop with no call open": [*EXPERIMENTED, stop("no_output", None)],
     "a charge under another step ID": [*EXPERIMENTED, gcharge(step="experiment:experimenting:0")],
     "two charges in a row": [*EXPERIMENTED, gcharge(), gcharge()],
     "a finding_unknown with a detail": [*EXPERIMENTED, gcharge(), greject(0, detail="not_json")],
@@ -569,3 +588,35 @@ def test_the_log_and_the_spec_hold_no_block_text(monkeypatch):
         assert sentinel not in text
     assert_no_sentinel(CHUNK, folder=run.RUNS_DIR)  # nor does any file, spec.md included
     assert REQ.encode() in spec_path(eid).read_bytes()
+
+
+# --- audit A12 for the generator: the engine passes the role's cap (ADR 0058) ---
+
+
+def generator_prompt(monkeypatch, cap=None):
+    from specwalk.agents import gateway as gateway_module
+
+    if cap is not None:
+        monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "generator", cap)
+    eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    return eid, go(gateway, eid), adapter
+
+
+def test_the_engine_hides_findings_to_fit_and_still_lists_every_one_in_the_spec(monkeypatch):
+    eid, result, adapter = generator_prompt(monkeypatch)
+    assert result.phase == "done"
+    full = adapter.calls[-1][1]["content"]
+    assert "[f1] evidence" in full and "[f2] gap" in full and spec_writer.OMITTED_NOTE not in full
+    size = sum(len(m["content"]) for m in adapter.calls[-1])
+    eid, result, adapter = generator_prompt(monkeypatch, size - 1)  # one character less room
+    assert result.phase == "done"
+    cut = adapter.calls[-1][1]["content"]
+    assert "[f1] evidence" in cut and "[f2] gap" not in cut and spec_writer.OMITTED_NOTE in cut
+    assert "- f2 (gap): searches t1" in spec_path(eid).read_text(encoding="utf-8")  # code lists it
+
+
+def test_the_residual_zero_findings_stop_stays_coded(monkeypatch):
+    eid, result, adapter = generator_prompt(monkeypatch, 100)  # nothing fits
+    assert (result.phase, result.reason) == ("stopped", "prompt_too_large")
+    assert events_of(eid)[-1].payload == {"reason": "prompt_too_large", "counter": None}
+    assert len(adapter.calls) == 4  # interview, search, report, experiment: never the spec's

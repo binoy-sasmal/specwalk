@@ -2,7 +2,9 @@
 
 A proposer: it builds the prompt and names the schema, and never parses, calls or records. The
 model writes a goal, requirements that cite finding IDs, and open questions, and nothing else:
-code writes every number, count, locator and fingerprint of the document (`spec_md`).
+code writes the numbers, counts, locators and fingerprints of the document's data sections
+(`spec_md`). The prompt asks for no numbers and the fold refuses most; that is a limit, not a
+proof (`p99%` passes), so `spec_md` labels the model's text (ADR 0058).
 
 The caps and the prose rule below also sit in `state.py`, which a proposer can't import: tests
 hold them equal."""
@@ -49,6 +51,7 @@ USER = (
     "Findings:\n{findings}\n{note}"
 )
 TEMPLATE = (SYSTEM, USER)
+OMITTED_NOTE = "(further findings are not shown)"  # no digit: the generator writes none
 INVALID_NOTE = (
     "Your previous output was invalid. Reply with exactly one JSON object of the form above, "
     "with one-line texts and no numbers (a digit only directly after a letter or an underscore, "
@@ -129,12 +132,16 @@ class View(NamedTuple):
     rejection: str | None  # the code of the last rejection, if the last outcome was one
 
 
-def messages(view: View) -> list[dict[str, str]]:
+def _messages(view: View, shown: int) -> list[dict[str, str]]:
+    """The prompt with the first `shown` findings; `OMITTED_NOTE` stands for the rest."""
     system, user = TEMPLATE
     lines = [f"Q{n}: {q}\nA{n}: {a}" for n, (q, a) in enumerate(view.transcript, 1)]
     found = [
-        f"[{ident}] {kind}\n{escape_doc(ident, claim)}" for ident, kind, claim in view.findings
+        f"[{ident}] {kind}\n{escape_doc(ident, claim)}"
+        for ident, kind, claim in view.findings[:shown]
     ]
+    if shown < len(view.findings):
+        found.append(OMITTED_NOTE)
     return [
         {"role": "system", "content": system},
         {
@@ -147,3 +154,14 @@ def messages(view: View) -> list[dict[str, str]]:
             ),
         },
     ]
+
+
+def messages(view: View, cap: int) -> list[dict[str, str]]:
+    """The prompt with every finding, else one fewer from the tail of the report, and so on, the
+    first that fits `cap` characters. With none shown and still over, it is returned as it is,
+    and the gateway refuses it. The fold's citation check and `spec.md` use the whole report."""
+    for shown in range(len(view.findings), 0, -1):
+        prompt = _messages(view, shown)
+        if sum(len(m["content"]) for m in prompt) <= cap:
+            return prompt
+    return _messages(view, 0)

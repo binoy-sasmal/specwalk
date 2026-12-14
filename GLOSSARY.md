@@ -386,3 +386,9 @@ For one demo question, 1 if any block retrieved at the config's own `retrieval_t
 
 **Retrieval identity**:
 What an in-memory retrieval measurement was made with: corpus, parser, chunker, index, embedder, reranker and config. It has no generator fields; its hash is the measurement's fingerprint (ADR 0055).
+
+**Result digest**:
+The SHA-256, in `tool_called.result_sha256`, of the canonical JSON of the raw locators and capped texts a scout tool gave (ADR 0058). It binds a logged call to the text the model was shown. Every resume replays each logged call and aborts `event_malformed:invalid_value` if the locators or the digest differ. The tool's name and argument are bound by the event, not by the digest.
+
+**Prompt cap**:
+The most characters one request to a role's model may hold (12 000, `gateway.MAX_PROMPT_CHARS`), checked before the call is charged and fingerprinted in `roles` (ADR 0058). It bounds one request, not throughput, and counts characters as a proxy for tokens at roughly 3 to 1. The scout drops the text of older results to fit it; a prompt still over it is `engagement_stopped{prompt_too_large}`.
