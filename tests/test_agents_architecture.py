@@ -20,7 +20,7 @@ from specwalk.paths import REPO_ROOT
 AGENTS = REPO_ROOT / "src" / "specwalk" / "agents"
 ALL = None  # every name of the module may be imported
 AG = "specwalk.agents."
-PROPOSERS = {"interviewer.py", "scout.py", "experiment.py", "baseline.py"}
+PROPOSERS = {"interviewer.py", "scout.py", "experiment.py", "spec_writer.py", "baseline.py"}
 _RAG = {
     f"specwalk.rag.{n}": ALL
     for n in ("retrieve", "diagnostics", "config", "sources", "prompts", "chunk")
@@ -51,6 +51,8 @@ GRAPH: dict[str, dict] = {
         "interviewer",
         "scout",
         "experiment",
+        "spec_writer",
+        "spec_md",
         "baseline",
         rag=("chunk", "prompts", "diagnostics", "sources", "config"),
     ),  # fmt: skip
@@ -77,9 +79,12 @@ GRAPH: dict[str, dict] = {
         "interviewer",
         "scout",
         "experiment",
+        "spec_writer",
+        "spec_md",
         "baseline",
         rag=("config", "sources", "diagnostics"),  # diagnostics: the experiment's measuring side
     ),  # fmt: skip
+    "spec_md.py": _own("errors", "state", rag=("prompts", "config")),
     "mcp.py": _own("errors", "engine", "gateway"),
     **{name: _own("errors") | {"specwalk.rag.prompts": {"escape_doc"}} for name in PROPOSERS},
 }
@@ -93,6 +98,14 @@ READ_SITES = {
     ("log.py", "open_log", "sqlite3.connect"),
     ("gateway.py", "from_registry", "load_registry"),
 }
+# The only function that writes: `Log.write_spec` (ADR 0056). A call whose name is one of these, or
+# `os.replace`, is flagged anywhere else.
+# shortcut: `from os import replace`, `Path.replace` and `shutil.move` are not matched; the module
+# import rule keeps `shutil` out of agents/ for now, so close the rest when a second writer is due
+WRITE_SITES = {("log.py", "write_spec")}
+WRITE_CALLS = {"write_text", "write_bytes", "touch", "mkdir", "makedirs"} | {
+    "unlink", "rmdir", "rmtree", "rename",
+}  # fmt: skip
 
 
 def _target_allowed(table: dict, module: str, name: str | None) -> bool:
@@ -196,6 +209,8 @@ def _constructs(name: str, tree: ast.Module, sites: dict) -> list[str]:
         stdin_read = name == "mcp.py" and called == "sys.stdin.readline"  # counted as a stdin site
         if _reads(call.func) and (name, function, called) not in READ_SITES and not stdin_read:
             problems.append(f"{name}: read-call")
+        if (leaf in WRITE_CALLS or called == "os.replace") and (name, function) not in WRITE_SITES:
+            problems.append(f"{name}: write-call")
         if leaf == "connect":
             sites["connect"].append((name, function))
         if called == "input":
@@ -334,7 +349,29 @@ PLANTS = {
         "sys-use",
     ),
     "mcp aliases sys": ("mcp.py", "\nimport sys as s\ns.exit(1)\n", "sys-use"),
+    "engine writes a file": (
+        "engine.py",
+        "\ndef extra(p):\n    p.write_bytes(b'')\n",
+        "write-call",
+    ),
+    "log writes outside write_spec": (
+        "log.py",
+        "\n\ndef extra(p):\n    p.write_text('x')\n",
+        "write-call",
+    ),
+    "os.replace in state": ("state.py", "\nimport os\nos.replace('a', 'b')\n", "write-call"),
+    "mkdir in the gateway": ("gateway.py", "\ndef extra(p):\n    p.mkdir()\n", "write-call"),
     # the table
+    "spec_md imports rag.retrieve": (
+        "spec_md.py",
+        "\nfrom specwalk.rag import retrieve\n",
+        "import-table",
+    ),
+    "spec_md imports the log": (
+        "spec_md.py",
+        "\nfrom specwalk.agents.log import Log\n",
+        "import-table",
+    ),
     "log imports the runner": (
         "log.py",
         "\nfrom specwalk.rag.runner import call_with_retries\n",

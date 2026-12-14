@@ -1,5 +1,5 @@
 """The engagement's payloads and its state, a pure fold of the event log (ADR 0050, 0052, 0054,
-0055).
+0055, 0056).
 
 `fold` takes events as plain objects with `actor`, `kind`, `payload` and `event_id`, so this
 module needs no log. It fails closed: a payload that breaks its model, an event the phase doesn't
@@ -7,10 +7,19 @@ allow, a broken ID or step sequence, a citation no earlier tool call made, or an
 `event_malformed:<detail>`. The fold has no corpus: that a logged locator exists in the index is
 the engine's replay check."""
 
+import re
 from collections.abc import Iterable
 from typing import Annotated, Any, Literal, NamedTuple
 
-from pydantic import BaseModel, Field, NonNegativeInt, PositiveInt, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 from specwalk.agents.errors import DETAILS, STRICT, AgentAborted, Reason, validated
 from specwalk.rag import config
@@ -26,7 +35,13 @@ CLAIM_MAX = 300
 FINDINGS_MAX = 20
 CITES_MAX = 5
 HITS_MAX = 5  # a search returns at most scout_tools.SCOUT_CONFIG.retrieval_top_k blocks
-INTERVIEWER, SCOUT, EXPERIMENT = "interviewer", "scout", "experiment"
+# the spec's caps: spec_writer.py holds the same numbers, and tests hold them equal
+GOAL_MAX = 600
+REQUIREMENT_MAX = 300
+REQUIREMENTS_MAX = 10
+OPEN_QUESTION_MAX = 300
+OPEN_QUESTIONS_MAX = 10
+INTERVIEWER, SCOUT, EXPERIMENT, GENERATOR = "interviewer", "scout", "experiment", "generator"
 _ID = Annotated[str, Field(min_length=1, max_length=120)]
 _Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _Locator = Annotated[str, Field(min_length=1, max_length=LOCATOR_MAX)]
@@ -43,6 +58,7 @@ class Budget(BaseModel):
     scout_calls: PositiveInt = 24
     tool_calls: PositiveInt = 16
     experiment_calls: PositiveInt = 3
+    spec_calls: PositiveInt = 4
 
 
 class EngagementStarted(BaseModel):
@@ -82,7 +98,7 @@ class QuestionAsked(BaseModel):
 REJECTION_DETAILS: dict[str, frozenset[str]] = {
     "proposal_malformed": DETAILS[Reason.PROPOSAL_MALFORMED],
     "experiment_invalid": DETAILS[Reason.EXPERIMENT_INVALID],
-}
+}  # `finding_unknown` takes none (ADR 0056)
 # the rejection codes each phase can record: only a schema failure is a *malformed* output; the
 # others are a rule saying no to a valid proposal
 REJECTIONS = {
@@ -91,6 +107,7 @@ REJECTIONS = {
     "experimenting": frozenset(
         {"proposal_malformed", "intervention_unsupported", "experiment_invalid"}
     ),
+    "specifying": frozenset({"proposal_malformed", "finding_unknown"}),
 }
 
 
@@ -106,6 +123,7 @@ class ProposalRejected(BaseModel):
         "tool_budget_exhausted",
         "intervention_unsupported",
         "experiment_invalid",
+        "finding_unknown",
     ]
     detail: (
         Literal[
@@ -254,18 +272,82 @@ class ExperimentMeasured(BaseModel):
     verdict: _Verdict
 
 
+# Model prose in a spec: one non-blank line, and no number. Code writes every number, count and
+# version from the records. An ASCII digit is allowed only in a run that starts right after an
+# ASCII letter or `_` (`OAuth2`, `base64`, `v2`); any other digit, and any non-ASCII character
+# that `isnumeric` calls a number, is refused. `spec_writer.py` holds the same check (ADR 0056).
+_DIGIT_RUN = re.compile(r"(?<![A-Za-z_0-9])[0-9]")
+
+
+def has_number(text: str) -> bool:
+    return bool(_DIGIT_RUN.search(text)) or any(not c.isascii() and c.isnumeric() for c in text)
+
+
+def _prose(text: str) -> str:
+    if not text.strip() or _control(text) or has_number(text):
+        raise ValueError("prose is one non-blank line with no number")
+    return text
+
+
+def _distinct(items: list[str]) -> list[str]:
+    if len(set(items)) != len(items):
+        raise ValueError("duplicate")
+    return items
+
+
+_Prose = Annotated[str, AfterValidator(_prose)]
+_FindingId = Annotated[str, Field(pattern=r"^f[1-9][0-9]?$")]
+
+
+class Requirement(BaseModel):
+    """One requirement of a spec draft: model prose and the finding IDs it rests on, if any.
+    `spec_writer.Requirement` is the same shape."""
+
+    model_config = STRICT
+
+    text: Annotated[_Prose, Field(min_length=1, max_length=REQUIREMENT_MAX)]
+    findings: Annotated[list[_FindingId], Field(max_length=CITES_MAX), AfterValidator(_distinct)]
+
+
+class SpecDrafted(BaseModel):
+    """The spec's narrative as the generator wrote it. The numbers, locators and the rest of the
+    document are code's (`spec_md`)."""
+
+    model_config = STRICT
+
+    goal: Annotated[_Prose, Field(min_length=1, max_length=GOAL_MAX)]
+    requirements: Annotated[list[Requirement], Field(min_length=1, max_length=REQUIREMENTS_MAX)]
+    open_questions: Annotated[
+        list[Annotated[_Prose, Field(min_length=1, max_length=OPEN_QUESTION_MAX)]],
+        Field(max_length=OPEN_QUESTIONS_MAX),
+    ]
+    output_sha256: _Hash
+
+
+class SpecWritten(BaseModel):
+    """`spec.md` is on disk: its name, the SHA-256 of its bytes and their count."""
+
+    model_config = STRICT
+
+    name: Literal["spec.md"]
+    sha256: _Hash
+    size: PositiveInt
+
+
 class PhaseDone(BaseModel):
     model_config = STRICT
 
-    phase: Literal["interviewing", "scouting"]  # `experiment_measured` closes the last phase
-    reason: Literal["questions_exhausted", "interviewer_done", "scout_reported"]
+    phase: Literal["interviewing", "scouting"]  # `experiment_measured` and `spec_written` close
+    reason: Literal["questions_exhausted", "interviewer_done", "scout_reported"]  # the later two
 
 
 class EngagementStopped(BaseModel):
     model_config = STRICT
 
     reason: Literal["budget_exhausted", "malformed_limit", "no_output"]
-    counter: Literal["interview_calls", "scout_calls", "experiment_calls"] | None = None
+    counter: Literal["interview_calls", "scout_calls", "experiment_calls", "spec_calls"] | None = (
+        None
+    )
 
 
 PAYLOADS: dict[str, type[BaseModel]] = {
@@ -281,6 +363,8 @@ PAYLOADS: dict[str, type[BaseModel]] = {
     "baseline_measured": Measured,
     "experiment_proposed": ExperimentProposed,
     "experiment_measured": ExperimentMeasured,
+    "spec_drafted": SpecDrafted,
+    "spec_written": SpecWritten,
     "engagement_stopped": EngagementStopped,
 }
 # `(actor, kind)` rows each phase allows (ADR 0050's ALLOWED); nothing follows `done` or `stopped`
@@ -319,17 +403,33 @@ ALLOWED: dict[str, frozenset[tuple[str, str]]] = {
             ("engine", "engagement_stopped"),
         }
     ),
+    "specifying": frozenset(
+        {
+            (GENERATOR, "model_call_charged"),
+            (GENERATOR, "model_call_aborted"),
+            (GENERATOR, "proposal_rejected"),
+            (GENERATOR, "spec_drafted"),
+            ("engine", "spec_written"),
+            ("engine", "engagement_stopped"),
+        }
+    ),
     "done": frozenset(),
     "stopped": frozenset(),
 }
 CLOSED = ("done", "stopped")
-PROPOSER = {"interviewing": INTERVIEWER, "scouting": SCOUT, "experimenting": EXPERIMENT}
-# where a finished phase leads; `experiment_measured` ends the last one, so it has no row
-AFTER = {"interviewing": "scouting", "scouting": "experimenting"}
+PROPOSER = {
+    "interviewing": INTERVIEWER,
+    "scouting": SCOUT,
+    "experimenting": EXPERIMENT,
+    "specifying": GENERATOR,
+}
+# where a finished phase leads; `spec_written` ends the last one, so it has no row
+AFTER = {"interviewing": "scouting", "scouting": "experimenting", "experimenting": "specifying"}
 COUNTER = {  # each phase's call budget
     "interviewing": "interview_calls",
     "scouting": "scout_calls",
     "experimenting": "experiment_calls",
+    "specifying": "spec_calls",
 }
 
 
@@ -357,6 +457,8 @@ class State(NamedTuple):
     baseline: Measured | None = None
     proposed: ExperimentProposed | None = None
     measured: ExperimentMeasured | None = None
+    draft: SpecDrafted | None = None
+    written: SpecWritten | None = None
 
 
 def step_id(actor: str, phase: str, n: int) -> str:
@@ -391,6 +493,8 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
         raise _fail()
     if state.phase == "scouting" and state.findings is not None and kind != "phase_done":
         raise _fail()  # only the phase's end follows the report
+    if state.phase == "specifying" and state.draft is not None and kind != "spec_written":
+        raise _fail()  # only the write follows the draft: no stop, no second call
     stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
     step = step_id(PROPOSER[stage], stage, state.outcomes)
     budget = state.started.budget
@@ -486,7 +590,19 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
             ok = not state.open_call and event_id == "experimenting:measured"
             if not (ok and _candidate_fits(base, proposed, payload)):
                 return _bad()
-            return state._replace(phase="done", measured=payload, reason="experiment_measured")
+            return _advance(state, "experimenting")._replace(measured=payload)
+        case "spec_drafted":
+            cited = {int(f[1:]) for r in payload.requirements for f in r.findings}
+            known = 0 if state.findings is None else len(state.findings.findings)
+            ok = state.open_call and event_id == f"{step}:proposal"
+            ok = ok and max(cited, default=0) <= known
+            return _next(state, draft=payload) if ok else _bad()
+        case "spec_written":
+            ok = state.draft is not None and not state.open_call
+            ok = ok and event_id == "specifying:written"
+            if not ok:
+                return _bad()
+            return state._replace(phase="done", written=payload, reason="spec_written")
         case "phase_done":
             if payload.phase != stage:
                 return _bad()
@@ -499,7 +615,7 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
             else:  # the engine closes scouting once the report is in
                 ok = not state.open_call and state.findings is not None
                 ok = ok and payload.reason == "scout_reported" and event_id == "scouting:done"
-            return _advance(state, payload) if ok else _bad()
+            return _advance(state, payload.phase) if ok else _bad()
         case _:  # only engagement_stopped is left: ALLOWED already rejected engagement_started
             if kind != "engagement_stopped" or event_id != "engagement:stopped":
                 return _bad()
@@ -553,18 +669,17 @@ def _next(state: State, **change: Any) -> State:
     return state._replace(outcomes=outcomes, open_call=False, aborts=0, **change)
 
 
-def _advance(state: State, done: PhaseDone) -> State:
+def _advance(state: State, finished: str) -> State:
     """The end of a phase: the next one starts with its own counts, so its steps begin at 0."""
-    phase = AFTER[done.phase]
     return state._replace(
-        phase=phase,
+        phase=AFTER[finished],
         charges=0,
         outcomes=0,
         rejections=0,
         aborts=0,
         open_call=False,
         last_rejection=None,
-        reason=done.reason if phase == "done" else None,
+        reason=None,
     )
 
 

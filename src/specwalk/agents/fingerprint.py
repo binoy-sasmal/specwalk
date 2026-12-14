@@ -1,13 +1,14 @@
 """What a resumed engagement must still be: the fingerprint fields, in ADR 0050's order, that T1,
 T2 and T3 have (ADR 0052, ADR 0054, ADR 0055). Each later ticket adds its own fields; a log
 recorded without one counts as changed, so a log from older code never resumes under newer code.
+T4 (ADR 0056) adds none: two templates, and the generator's binding in `roles`.
 
 Everything is read at call time, through the modules and the built index, so a change to any of
 it changes the fingerprint."""
 
 from typing import Any
 
-from specwalk.agents import experiment, interviewer, scout
+from specwalk.agents import experiment, interviewer, scout, spec_md, spec_writer
 from specwalk.agents.errors import AgentAborted, Reason
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.rag import diagnostics, prompts
@@ -43,6 +44,10 @@ def current(
         (experiment.INVALID_NOTE, experiment.UNSUPPORTED_NOTE, experiment.CHANGE_NOTE)
     )
     experimented = (system, f"{user}\n{notes}")
+    system, user = spec_writer.TEMPLATE
+    notes = "\n".join((spec_writer.INVALID_NOTE, spec_writer.FINDING_NOTE))
+    written = (system, f"{user}\n{notes}")
+    rendered = (spec_md.SPEC_RENDER_VERSION, "\n".join(spec_md.TEMPLATE))  # the document's text
     return {
         "corpus": index.corpus.model_dump(mode="json"),
         "chunker": f"{index.parser}+{index.chunker}",
@@ -54,6 +59,8 @@ def current(
             "interviewer": prompts.template_sha256(asked),
             "scout": prompts.template_sha256(scouted),
             "experiment": prompts.template_sha256(experimented),
+            "generator": prompts.template_sha256(written),
+            "spec_md": prompts.template_sha256(rendered),
         },
         # the bench's own corpus too: the experiment must measure the corpus the scout read
         "base_config": {

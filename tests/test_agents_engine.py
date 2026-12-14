@@ -13,12 +13,14 @@ from support_agents import (
     BENCH,
     CORPUS,
     DONE,
+    DRAFT,
     EXPERIMENT,
     MEASURED,
     REPORT,
     REQUEST,
     Stakeholder,
     connections,  # noqa: F401  (a fixture)
+    finished,
     make_gateway,
     no_real_embedder,  # noqa: F401  (a fixture)
     scripted,
@@ -62,7 +64,7 @@ def kinds(engagement_id: str) -> list[str]:
 
 
 def begin(monkeypatch, *script, budget: Budget | None = None, request: str = REQUEST):
-    adapter = scripted(*script, EXPERIMENT)  # a valid change, for a run that gets that far
+    adapter = scripted(*script, EXPERIMENT, DRAFT)  # valid ones, for a run that gets that far
     gateway = make_gateway(monkeypatch, adapter)
     engagement_id = start(gateway, request, budget or Budget())
     return engagement_id, gateway, adapter
@@ -101,10 +103,13 @@ def test_interview_runs_to_done(monkeypatch):
         "baseline_measured",
         "model_call_charged",  # the experiment's one call
         "experiment_proposed",
-        "experiment_measured",  # the last event: it closes the engagement
+        "experiment_measured",
+        "model_call_charged",  # the generator's one call
+        "spec_drafted",
+        "spec_written",  # the last event: it closes the engagement
     ]
-    assert result == engine.Result("done", "experiment_measured", 2, 0, 0, MEASURED)
-    assert len(adapter.calls) == 5 and [s[:2] for s in asker.shown] == [(1, 8), (2, 8)]
+    assert finished(result) == engine.Result("done", "spec_written", 2, 0, 0, MEASURED)
+    assert len(adapter.calls) == 6 and [s[:2] for s in asker.shown] == [(1, 8), (2, 8)]
     answers = [e for e in events_of(eid) if e.kind == "answer_recorded"]
     assert [a.payload["text"] for a in answers] == ["one", "unknown"]  # no special status
     assert {a.respondent_id for a in answers} == {"terminal"}
@@ -115,11 +120,11 @@ def test_question_budget_ends_the_phase_normally(monkeypatch, limit, questions):
     script = [*[ASK] * questions, REPORT]  # the scout's call follows the last question
     eid, gateway, adapter = begin(monkeypatch, *script, budget=Budget(stakeholder_questions=limit))
     result = go(gateway, eid, Stakeholder("a", "b", "c"))
-    assert result == engine.Result("done", "experiment_measured", questions, 0, 0, MEASURED)
-    assert len(adapter.calls) == questions + 2  # no interview call once the questions are used
+    assert finished(result) == engine.Result("done", "spec_written", questions, 0, 0, MEASURED)
+    assert len(adapter.calls) == questions + 3  # no interview call once the questions are used
     phases = [e.payload["reason"] for e in events_of(eid) if e.kind == "phase_done"]
     assert phases == ["questions_exhausted", "scout_reported"]
-    assert last(eid).kind == "experiment_measured" and "engagement_stopped" not in kinds(eid)
+    assert last(eid).kind == "spec_written" and "engagement_stopped" not in kinds(eid)
 
 
 def test_call_budget_stops_before_the_call(monkeypatch):
@@ -133,7 +138,9 @@ def test_call_budget_stops_before_the_call(monkeypatch):
         monkeypatch, ASK, ASK, DONE, REPORT, budget=Budget(interview_calls=3)
     )
     assert go(gateway, eid, Stakeholder("a", "b")).phase == "done"
-    assert len(adapter.calls) == 5  # three interview calls, the scout's and the experiment's
+    assert (
+        len(adapter.calls) == 6
+    )  # three interview calls, then the scout's, experiment's and spec's
 
 
 def test_three_malformed_in_a_row_stop_and_each_is_charged(monkeypatch):
@@ -155,7 +162,7 @@ def test_three_malformed_in_a_row_stop_and_each_is_charged(monkeypatch):
 def test_a_good_proposal_resets_the_malformed_count(monkeypatch):
     eid, gateway, _ = begin(monkeypatch, BAD, BAD, ASK, BAD, BAD, DONE, REPORT)  # the control
     result = go(gateway, eid, Stakeholder("a"))
-    assert result == engine.Result("done", "experiment_measured", 1, 0, 0, MEASURED)
+    assert finished(result) == engine.Result("done", "spec_written", 1, 0, 0, MEASURED)
 
 
 def test_the_note_after_a_rejection_reaches_the_next_call(monkeypatch):
@@ -187,7 +194,7 @@ def test_ctrl_c_at_the_prompt_resumes_without_a_model_call(monkeypatch):
     again = Stakeholder("a")
     assert go(gateway, eid, again).phase == "done"
     assert [s[2] for s in again.shown] == ["Which teams will use it first?"]  # shown again
-    assert kinds(eid).count("question_asked") == 1 and len(adapter.calls) == 4
+    assert kinds(eid).count("question_asked") == 1 and len(adapter.calls) == 5
 
 
 def test_ctrl_c_inside_the_model_call_repeats_it_uncharged(monkeypatch):
@@ -203,10 +210,11 @@ def test_ctrl_c_inside_the_model_call_repeats_it_uncharged(monkeypatch):
         "interviewer:interviewing:0:call:0",
         "scout:scouting:0:call:0",
         "experiment:experimenting:0:call:0",
+        "generator:specifying:0:call:0",
     ]
     assert (
-        len(adapter.calls) == 4
-    )  # the interrupted call, its repeat, the scout's and the experiment's
+        len(adapter.calls) == 5
+    )  # the interrupted call, its repeat, the scout's, the experiment's and the spec's
 
 
 @pytest.mark.parametrize(
@@ -226,6 +234,7 @@ def test_an_llm_abort_is_recorded_and_the_resume_is_charged(monkeypatch, failure
         "interviewer:interviewing:0:call:1",
         "scout:scouting:0:call:0",
         "experiment:experimenting:0:call:0",
+        "generator:specifying:0:call:0",
     ]
 
 
@@ -267,18 +276,22 @@ def test_a_changed_binding_aborts_the_resume_on_roles(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, ASK, DONE, REPORT)
     raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
     changed = {"provider": "fake", "model": "another-model"}
-    other = registry.parse_registry(
-        {**_data(), "roles": {r: changed for r in ("interviewer", "scout", "experiment")}}
-    )
+    other = registry.parse_registry({**_data(), "roles": {r: changed for r in _ROLES}})
     error = raised(go, Gateway(other), eid, Stakeholder("a"))
     assert isinstance(error, AgentAborted) and str(error) == "engagement_fingerprint_mismatch:roles"
     assert go(gateway, eid, Stakeholder("a")).phase == "done"  # unchanged: the control
 
 
+_ROLES = ("interviewer", "scout", "experiment", "generator")
+
+
 def _data() -> dict:
     return {
         "providers": {"fake": {"adapter": "fake"}},
-        "models": {"fake-model": {"training_cutoff": "2024-06"}},
+        "models": {
+            "fake-model": {"training_cutoff": "2024-06"},
+            "another-model": {"training_cutoff": "2024-06"},
+        },
     }
 
 
@@ -311,7 +324,7 @@ def test_a_log_without_a_recorded_field_counts_as_changed():
     )  # the first field a T1-era log lacks
 
 
-@pytest.mark.parametrize("role", ["interviewer", "scout", "experiment"])
+@pytest.mark.parametrize("role", ["interviewer", "scout", "experiment", "generator"])
 def test_the_shipped_registry_binds_the_role(monkeypatch, role):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)  # resolving needs no key
     binding = Gateway.from_registry().bindings()[role]
@@ -488,6 +501,8 @@ def test_the_event_kinds_are_exactly_the_payload_models():
         "baseline_measured",
         "experiment_proposed",
         "experiment_measured",
+        "spec_drafted",
+        "spec_written",
         "engagement_stopped",
     }
 

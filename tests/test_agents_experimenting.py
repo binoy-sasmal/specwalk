@@ -13,6 +13,7 @@ from support_agents import (
     BENCH,
     CORPUS,
     DONE,
+    DRAFT,
     EXPERIMENT,
     MEASURED,
     QUESTIONS,
@@ -20,6 +21,7 @@ from support_agents import (
     REQUEST,
     Stakeholder,
     connections,  # noqa: F401  (a fixture)
+    finished,
     hostile_corpus,
     make_gateway,
     no_real_embedder,  # noqa: F401  (a fixture)
@@ -54,7 +56,7 @@ def kinds(eid: str) -> list[str]:
 
 
 def begin(monkeypatch, *script, bench=BENCH, budget=None, corpus=CORPUS, request=REQUEST):
-    adapter = scripted(*script)
+    adapter = scripted(*script, DRAFT)  # the spec's call, for a run that gets that far
     gateway = make_gateway(monkeypatch, adapter)
     eid = engine.start(gateway, request, budget, corpus=corpus, bench=bench)
     return eid, gateway, adapter
@@ -80,21 +82,21 @@ def proposal(name: str, value) -> str:
 def test_the_experiment_runs_after_the_scout_and_counts_what_measure_counts(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
     result = go(gateway, eid)
-    assert result == engine.Result("done", "experiment_measured", 0, 0, 0, MEASURED)
+    assert finished(result) == engine.Result("done", "spec_written", 0, 0, 0, MEASURED)
     events = events_of(eid)
-    assert [e.kind for e in events][-4:] == [
+    assert [e.kind for e in events][-7:-3] == [
         "baseline_measured",
         "model_call_charged",
         "experiment_proposed",
         "experiment_measured",
     ]
-    assert [e.event_id for e in events][-4:] == [
+    assert [e.event_id for e in events][-7:-3] == [
         "experimenting:baseline",
         "experiment:experimenting:0:call:0",  # the first experiment step (the counts reset)
         "experiment:experimenting:0:proposal",
         "experimenting:measured",
     ]
-    base, measured = events[-4].payload, events[-1].payload
+    base, measured = events[-7].payload, events[-4].payload
     expected = diagnostics.measure(BENCH, BASELINE)
     assert (base["hits"], base["total"], base["fingerprint"]) == tuple(expected)[:3]
     candidate = diagnostics.typed_change(BASELINE, "larger_top_k", 8).config
@@ -103,9 +105,11 @@ def test_the_experiment_runs_after_the_scout_and_counts_what_measure_counts(monk
     assert measured["candidate"]["hits"] == again.hits
     assert measured["candidate"]["fingerprint"] == again.fingerprint != base["fingerprint"]
     assert measured["candidate"]["config"]["retrieval_top_k"] == 8
-    assert len(adapter.calls) == 3 and events[-1].actor == "engine"
+    assert len(adapter.calls) == 4 and events[-1].actor == "engine"
+    assert [e.kind for e in events][-3:] == ["model_call_charged", "spec_drafted", "spec_written"]
     folded = fold(events)
-    assert folded.phase == "done" and folded.reason == "experiment_measured"
+    assert folded.phase == "done" and folded.reason == "spec_written"
+    assert fold(events[:-3]).phase == "specifying"  # the measurement ends the experiment
 
 
 def test_a_change_that_helps_is_improved_and_a_weight_change_runs_too(monkeypatch):
@@ -119,7 +123,7 @@ def test_a_change_that_helps_is_improved_and_a_weight_change_runs_too(monkeypatc
     eid, gateway, _ = begin(monkeypatch, DONE, REPORT, proposal("reweight_fusion", 2.5), bench=low)
     result = go(gateway, eid, low)
     assert result.experiment is not None and result.experiment[:3] == ("reweight_fusion", 1.0, 2.5)
-    candidate = events_of(eid)[-1].payload["candidate"]["config"]
+    candidate = events_of(eid)[-4].payload["candidate"]["config"]
     assert candidate["bm25_weight"] == 2.5 and candidate["retrieval_top_k"] == 1
 
 
@@ -142,10 +146,11 @@ def test_a_refused_change_is_charged_but_not_malformed(monkeypatch):
     assert after_first.rejections == 0 and after_first.last_rejection == "experiment_invalid"
     assert after_first.charges == 1  # charged, though not a malformed output
     charges = [e for e in events if e.kind == "model_call_charged"]
-    assert [e.event_id for e in charges][-3:] == [
+    assert [e.event_id for e in charges][-4:] == [
         "experiment:experimenting:0:call:0",
         "experiment:experimenting:1:call:0",
         "experiment:experimenting:2:call:0",
+        "generator:specifying:0:call:0",
     ]
     notes = [c[1]["content"] for c in adapter.calls if c[0]["content"] == experiment.SYSTEM]
     assert experiment.CHANGE_NOTE not in notes[0] and experiment.CHANGE_NOTE in notes[1]
@@ -231,7 +236,7 @@ def test_ctrl_c_during_the_measurement_resumes_without_a_model_call(monkeypatch)
     calls = len(adapter.calls)
     monkeypatch.setattr(diagnostics, "measure", real)
     assert go(gateway, eid).phase == "done"
-    assert len(adapter.calls) == calls  # no model call to measure
+    assert len(adapter.calls) == calls + 1  # no model call to measure: only the spec's
     assert (
         kinds(eid).count("experiment_measured") == 1 and kinds(eid).count("baseline_measured") == 1
     )
@@ -393,7 +398,7 @@ VALID = [*PROPOSED, measured()]
 
 def test_a_valid_experiment_log_folds_and_each_phase_has_its_own_counts():
     folded = fold(VALID)
-    assert folded.phase == "done" and folded.reason == "experiment_measured"
+    assert folded.phase == "specifying" and folded.reason is None  # the spec comes next
     assert folded.baseline is not None and folded.baseline.hits == 2
     assert folded.proposed is not None and folded.proposed.value == 8
     assert folded.measured is not None and folded.measured.verdict == "improved"
@@ -419,7 +424,7 @@ def test_a_valid_experiment_log_folds_and_each_phase_has_its_own_counts():
     assert fold([*AT_BASELINE, stopped]).phase == "stopped"
     reweight = candidate(bm25_weight=2.5)
     ok = [*AT_BASELINE, xcharge(), xpropose(0, "reweight_fusion", 2.5), measured(reweight)]
-    assert fold(ok).phase == "done"  # the control: the other runnable row
+    assert fold(ok).phase == "specifying"  # the control: the other runnable row
 
 
 PLANTS = {
@@ -500,7 +505,7 @@ PLANTS = {
         xcharge(),
         ev("experiment", "experiment_proposed", xpropose().payload, "x:proposal"),
     ],
-    "an event after done": [*VALID, xcharge(1)],
+    "an experiment charge after the measurement": [*VALID, xcharge(1)],
     "a stop under the wrong counter": [
         *AT_BASELINE,
         ev(

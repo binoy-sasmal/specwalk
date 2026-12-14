@@ -10,7 +10,7 @@ from specwalk.agents import engine
 from specwalk.agents.errors import AgentAborted, AgentRefused
 from specwalk.agents.errors import Reason as AgentReason
 from specwalk.agents.gateway import Gateway
-from specwalk.agents.log import ENGAGEMENT_ID
+from specwalk.agents.log import ENGAGEMENT_ID, SPEC_NAME
 from specwalk.agents.state import ANSWER_MAX
 from specwalk.attempts import Aborted, Refused, reason_for
 from specwalk.collect import collect_metadata
@@ -149,6 +149,8 @@ def _discover(args: argparse.Namespace) -> int:
                 f"experiment: {name} {old} -> {new}; "
                 f"hits {before}/{total} -> {after}/{total} ({verdict})"
             )
+        if result.spec_sha256 is not None:  # the path is built from the validated handle
+            print(f"spec: runs/{engagement_id}/{SPEC_NAME} sha256={result.spec_sha256}")
         return 0 if result.phase == "done" else 1
     except _CODED as error:
         kind = "refused" if isinstance(error, _REFUSED) else "aborted"

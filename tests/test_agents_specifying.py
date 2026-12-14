@@ -1,0 +1,571 @@
+"""The specifying phase of the engagement (T4, #135; ADR 0056): the draft, the one write, the
+budget, resume and the fingerprint, the fold's own checks and what the model and the log may hold.
+FakeAdapter and fake embedders only: no model, no network, no model files. Synthetic text only."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+from conftest import assert_no_sentinel
+from support_agents import (
+    BENCH,
+    CORPUS,
+    DONE,
+    DRAFT,
+    EXPERIMENT,
+    REPORT,
+    REQUEST,
+    Stakeholder,
+    connections,  # noqa: F401  (a fixture)
+    draft,
+    finished,
+    hostile_corpus,
+    make_gateway,
+    no_real_embedder,  # noqa: F401  (a fixture)
+    question,
+    report,
+    scripted,
+    search,
+)
+from test_agents_engine import STARTED, H, ev, stop
+from test_agents_experimenting import BASELINE_EVENT, measured, xcharge, xpropose
+from test_agents_scouting import FINDINGS, R0, SCOUT_DONE, evidence, found, gap, scharge, tool
+
+from specwalk.agents import engine, fingerprint, spec_md, spec_writer
+from specwalk.agents.errors import AgentAborted
+from specwalk.agents.log import Log, open_log
+from specwalk.agents.state import Budget, fold
+from specwalk.llm.base import LlmAborted, ProviderUnavailable
+from specwalk.llm.base import Reason as LlmReason
+from specwalk.rag import run
+from specwalk.rag.diagnostics import BASELINE, make_bench
+from specwalk.rag.retrieve import FakeEmbedder
+
+pytestmark = pytest.mark.usefixtures("connections", "no_real_embedder")
+SECRET = "SENTINEL-tmp-5c21"
+TWO = [DONE, search("quietHours"), report(evidence(R0, claim="a claim"), gap("t1"))]  # f1, f2
+NUMBERED = draft(goal="Node 20 is the target.")
+
+
+def events_of(eid: str) -> list:
+    reader = open_log(eid, "ro")
+    try:
+        return reader.events()
+    finally:
+        reader.close()
+
+
+def kinds(eid: str) -> list[str]:
+    return [e.kind for e in events_of(eid)]
+
+
+def begin(monkeypatch, *script, budget=None, bench=BENCH, corpus=CORPUS, request=REQUEST):
+    adapter = scripted(*script)
+    gateway = make_gateway(monkeypatch, adapter)
+    eid = engine.start(gateway, request, budget, corpus=corpus, bench=bench)
+    return eid, gateway, adapter
+
+
+def go(gateway, eid, bench=BENCH, corpus=CORPUS, ask=None):
+    return engine.run(gateway, eid, ask or Stakeholder(), corpus=corpus, bench=bench)
+
+
+def raised(call, *args, **kwargs) -> BaseException:
+    with pytest.raises(BaseException) as caught:
+        call(*args, **kwargs)
+    return caught.value
+
+
+def spec_path(eid: str) -> Path:
+    return run.run_folder(eid) / "spec.md"
+
+
+# --- the spec follows the experiment ---
+
+
+def test_the_spec_follows_the_experiment_and_its_hash_is_of_the_bytes_on_disk(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, draft("f1", "f2"))
+    result = go(gateway, eid)
+    assert finished(result) == engine.Result("done", "spec_written", 0, 1, 2, result.experiment)
+    events = events_of(eid)
+    assert [e.kind for e in events][-4:] == [
+        "experiment_measured",
+        "model_call_charged",
+        "spec_drafted",
+        "spec_written",
+    ]
+    assert [e.actor for e in events][-3:] == ["generator", "generator", "engine"]
+    assert [e.event_id for e in events][-3:] == [
+        "generator:specifying:0:call:0",
+        "generator:specifying:0:proposal",
+        "specifying:written",
+    ]
+    data = spec_path(eid).read_bytes()
+    written = events[-1].payload
+    assert hashlib.sha256(data).hexdigest() == written["sha256"] == result.spec_sha256
+    assert written["size"] == len(data) == spec_path(eid).stat().st_size
+    assert written["name"] == "spec.md" and b"\r\n" not in data
+    assert not (run.run_folder(eid) / "spec.md.tmp").exists()
+    state = fold(events)
+    assert state.phase == "done" and state.reason == "spec_written" and state.written is not None
+    assert len(adapter.calls) == 5  # interview, search, report, experiment, spec: one each
+    assert [e.event_id for e in events if e.kind == "model_call_charged"][-1] == (
+        "generator:specifying:0:call:0"  # the counts reset: the first spec step is 0
+    )
+
+
+def test_an_unknown_finding_id_is_refused_and_not_malformed(monkeypatch):
+    script = [*TWO, EXPERIMENT, draft("f3"), draft("f2")]
+    eid, gateway, _ = begin(monkeypatch, *script)
+    assert go(gateway, eid).phase == "done"
+    events = events_of(eid)
+    (refused,) = [e for e in events if e.kind == "proposal_rejected"]
+    assert refused.payload["code"] == "finding_unknown" and refused.payload["detail"] is None
+    assert refused.event_id == "generator:specifying:0:rejected"
+    after = fold(events[: events.index(refused) + 1])
+    assert after.rejections == 0 and after.charges == 1  # charged, and no malformed streak
+    assert after.last_rejection == "finding_unknown"
+    # the control: the same draft citing a finding that exists passes first time
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, draft("f2"))
+    assert go(gateway, eid).phase == "done" and "proposal_rejected" not in kinds(eid)
+
+
+def test_a_refusal_resets_the_malformed_streak_and_the_budget_is_its_only_bound(monkeypatch):
+    refusal = draft("f9")
+    script = [*TWO, EXPERIMENT, NUMBERED, NUMBERED, refusal, NUMBERED, NUMBERED, draft("f1")]
+    eid, gateway, _ = begin(monkeypatch, *script, budget=Budget(spec_calls=10))
+    assert go(gateway, eid).phase == "done"  # two, a refusal, two: the streak never reached 3
+    script = [*TWO, EXPERIMENT, refusal, refusal, refusal, refusal, draft("f1")]
+    eid, gateway, _ = begin(monkeypatch, *script)  # four refusals spend `spec_calls` (4)
+    assert go(gateway, eid) == engine.Result("stopped", "budget_exhausted", 0, 1, 2, _line(eid))
+    assert events_of(eid)[-1].payload == {"reason": "budget_exhausted", "counter": "spec_calls"}
+
+
+def _line(eid: str):
+    return engine._experiment_line(fold(events_of(eid)))
+
+
+def test_three_numbered_drafts_in_a_row_stop_malformed_limit_and_each_is_charged(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, NUMBERED, NUMBERED, NUMBERED, DRAFT)
+    result = go(gateway, eid)
+    assert (result.phase, result.reason, result.spec_sha256) == ("stopped", "malformed_limit", None)
+    rejected = [e.payload for e in events_of(eid) if e.kind == "proposal_rejected"]
+    assert [(r["code"], r["detail"]) for r in rejected] == [
+        ("proposal_malformed", "invalid_value")
+    ] * 3
+    assert not spec_path(eid).exists()  # a stop here is final: no spec
+
+
+def test_the_spec_budget_is_per_phase_and_four_by_default(monkeypatch):
+    assert Budget().spec_calls == 4
+    script = [DONE, REPORT, EXPERIMENT, DRAFT]  # the defaults finish after the earlier phases
+    eid, gateway, _ = begin(monkeypatch, *script, budget=Budget(interview_calls=1, scout_calls=1))
+    assert go(gateway, eid).phase == "done"  # one call each earlier, and the spec still has its own
+    eid, gateway, adapter = begin(
+        monkeypatch, DONE, REPORT, EXPERIMENT, NUMBERED, DRAFT, budget=Budget(spec_calls=1)
+    )
+    result = go(gateway, eid)
+    assert (result.phase, result.reason) == ("stopped", "budget_exhausted")
+    assert events_of(eid)[-1].payload == {"reason": "budget_exhausted", "counter": "spec_calls"}
+    charged = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
+    assert charged[-1] == "generator:specifying:0:call:0"
+    assert sum(1 for c in adapter.calls if c[0]["content"] == spec_writer.SYSTEM) == 1
+
+
+def test_no_output_in_the_spec_stops_no_output(monkeypatch):
+    down = ProviderUnavailable()
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, down, down, down, down)
+    assert go(gateway, eid).reason == "no_output"
+    assert events_of(eid)[-1].payload == {"reason": "no_output", "counter": None}
+    assert not spec_path(eid).exists()
+
+
+def test_an_aborted_spec_call_is_recorded_and_the_resume_is_charged(monkeypatch):
+    failure = LlmAborted(LlmReason.PROVIDER_REQUEST_REJECTED)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT, failure, DRAFT)
+    assert raised(go, gateway, eid) is failure
+    aborted = events_of(eid)[-1]
+    assert aborted.kind == "model_call_aborted" and aborted.actor == "generator"
+    assert aborted.event_id == "generator:specifying:0:call:0:aborted"
+    assert go(gateway, eid).phase == "done"
+    charged = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
+    assert charged[-2:] == ["generator:specifying:0:call:0", "generator:specifying:0:call:1"]
+
+
+def test_zero_findings_make_any_citation_unknown_and_none_is_accepted(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, draft("f1"), DRAFT)
+    assert go(gateway, eid).phase == "done"
+    codes = [e.payload["code"] for e in events_of(eid) if e.kind == "proposal_rejected"]
+    assert codes == ["finding_unknown"]
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, DRAFT)  # the control
+    assert go(gateway, eid).phase == "done" and "proposal_rejected" not in kinds(eid)
+
+
+def test_the_note_after_a_refusal_reaches_the_next_call(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, draft("f7"), NUMBERED, draft("f1"))
+    go(gateway, eid)
+    prompts = [c[1]["content"] for c in adapter.calls if c[0]["content"] == spec_writer.SYSTEM]
+    assert len(prompts) == 3
+    assert spec_writer.FINDING_NOTE not in prompts[0] and spec_writer.FINDING_NOTE in prompts[1]
+    assert spec_writer.INVALID_NOTE in prompts[2] and spec_writer.FINDING_NOTE not in prompts[2]
+
+
+# --- crashes and resume ---
+
+
+def test_a_crash_after_the_write_rewrites_the_same_bytes_and_makes_no_call(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, draft("f1"))
+    real = Log.write_spec
+    crashed = []
+
+    def dying(self, text):
+        result = real(self, text)
+        if not crashed:
+            crashed.append(spec_path(eid).read_bytes())
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(Log, "write_spec", dying)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    assert kinds(eid)[-1] == "spec_drafted" and spec_path(eid).read_bytes() == crashed[0]
+    calls = len(adapter.calls)
+    result = go(gateway, eid)
+    assert result.phase == "done" and len(adapter.calls) == calls  # no model call
+    assert spec_path(eid).read_bytes() == crashed[0] and kinds(eid).count("spec_written") == 1
+    assert hashlib.sha256(crashed[0]).hexdigest() == result.spec_sha256
+
+
+def test_a_failed_write_aborts_with_no_path_and_the_resume_completes(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    real = Path.write_bytes
+
+    def failing(self, data):
+        raise OSError(f"{SECRET} {self}")
+
+    monkeypatch.setattr(Path, "write_bytes", failing)
+    error = raised(go, gateway, eid)
+    assert isinstance(error, AgentAborted) and str(error) == "spec_write_failed"
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel(SECRET, exc=error)
+    assert kinds(eid)[-1] == "spec_drafted" and not spec_path(eid).exists()
+    monkeypatch.setattr(Path, "write_bytes", real)
+    calls = len(adapter.calls)
+    assert go(gateway, eid).phase == "done" and len(adapter.calls) == calls
+    assert kinds(eid).count("spec_drafted") == 1
+
+
+def test_a_failed_replace_aborts_the_same_way_and_leaves_no_spec(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    real = os.replace
+
+    def failing(source, target):
+        raise OSError(f"{SECRET} {target}")
+
+    monkeypatch.setattr(os, "replace", failing)
+    error = raised(go, gateway, eid)
+    assert str(error) == "spec_write_failed" and error.__context__ is None
+    assert_no_sentinel(SECRET, exc=error)
+    assert not spec_path(eid).exists()  # the temporary file may stay (a shortcut); the spec doesn't
+    monkeypatch.setattr(os, "replace", real)
+    assert go(gateway, eid).phase == "done" and spec_path(eid).exists()
+    assert not (run.run_folder(eid) / "spec.md.tmp").exists()  # the next write replaced it
+
+
+def test_a_text_that_cannot_be_encoded_aborts_event_malformed(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    monkeypatch.setattr(spec_md, "render", lambda *args: "a\ud800b")  # a bug or a plant
+    error = raised(go, gateway, eid)
+    assert str(error) == "event_malformed:invalid_value" and error.__context__ is None
+    assert not spec_path(eid).exists() and kinds(eid)[-1] == "spec_drafted"
+
+
+def test_the_data_report_checks_every_seen_locator_against_the_index(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    go(gateway, eid)
+    state = fold(events_of(eid))
+    tools = engine.ScoutTools.build(CORPUS)
+    assert engine.data_report(state, tools).findings  # the control: an indexed locator is fine
+    other = engine.ScoutTools.build(hostile_corpus({"docs/other.md": "# Other\n\nx\n"}))
+    error = raised(engine.data_report, state, other)
+    assert str(error) == "event_malformed:invalid_value"  # a locator the index lacks
+
+
+# --- the fingerprint ---
+
+
+def test_a_changed_generator_template_or_renderer_text_aborts_the_resume_on_templates(monkeypatch):
+    patches = {
+        "system": lambda m: m.setattr(
+            spec_writer, "TEMPLATE", (spec_writer.SYSTEM + " ", spec_writer.USER)
+        ),
+        "invalid note": lambda m: m.setattr(spec_writer, "INVALID_NOTE", "Be brief."),
+        "finding note": lambda m: m.setattr(spec_writer, "FINDING_NOTE", "Be brief."),
+        "renderer text": lambda m: m.setattr(spec_md, "TEMPLATE", (*spec_md.TEMPLATE, "- x")),
+        "version": lambda m: m.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-v2"),
+    }
+    for name, patch in patches.items():
+        with pytest.MonkeyPatch.context() as m:
+            eid, gateway, _ = begin(m, DONE, REPORT, EXPERIMENT, DRAFT)
+            patch(m)
+            assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:templates", (
+                name
+            )
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, DRAFT)
+    assert go(gateway, eid).phase == "done"  # the control: unpatched, it resumes and finishes
+
+
+def test_a_changed_generator_binding_aborts_on_roles_and_a_t3_era_log_does_too(monkeypatch):
+    from test_agents_engine import _data
+
+    from specwalk.llm import registry
+
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, DRAFT)
+    changed = {"provider": "fake", "model": "another-model"}
+    roles = {r: {"provider": "fake", "model": "fake-model"} for r in gateway.bindings()}
+    other = registry.parse_registry(
+        {**_data(), "roles": {**roles, "generator": changed}}
+    )  # only the generator moves
+    from specwalk.agents.gateway import Gateway
+
+    error = raised(go, Gateway(other), eid)
+    assert str(error) == "engagement_fingerprint_mismatch:roles"
+    current = fingerprint.current(gateway.bindings(), engine.ScoutTools.build(CORPUS), BENCH)
+    t3 = {**current, "roles": {k: v for k, v in current["roles"].items() if k != "generator"}}
+    assert str(raised(fingerprint.check, t3, current)) == "engagement_fingerprint_mismatch:roles"
+    assert fingerprint.check(current, current) is None  # the control
+    assert set(current["templates"]) >= {"generator", "spec_md"}
+
+
+# --- the fold's own checks ---
+
+SPEC_START = [
+    ev("engine", "engagement_started", STARTED, "engagement:started"),
+]
+INTERVIEWED = [
+    SPEC_START[0],
+    ev(
+        "interviewer",
+        "model_call_charged",
+        {"step_id": "interviewer:interviewing:0", "k": 0},
+        "interviewer:interviewing:0:call:0",
+    ),
+    ev(
+        "interviewer",
+        "phase_done",
+        {"phase": "interviewing", "reason": "interviewer_done"},
+        "interviewer:interviewing:0:proposal",
+    ),
+]
+SCOUTED = [
+    *INTERVIEWED,
+    scharge(0),
+    tool(0, "t1", "search", "q", ["L1", "L2"]),
+    scharge(1),
+    found(1, FINDINGS[0], FINDINGS[1]),
+    SCOUT_DONE,
+]
+EXPERIMENTED = [*SCOUTED, BASELINE_EVENT, xcharge(), xpropose(), measured()]
+
+
+def gstep(n: int = 0) -> str:
+    return f"generator:specifying:{n}"
+
+
+def gcharge(n=0, k=0, actor="generator", step=None):
+    payload = {"step_id": step or gstep(n), "k": k}
+    return ev(actor, "model_call_charged", payload, f"{gstep(n)}:call:{k}")
+
+
+def gabort(n=0, k=0):
+    payload = {"step_id": gstep(n), "k": k, "code": "provider_unavailable"}
+    return ev("generator", "model_call_aborted", payload, f"{gstep(n)}:call:{k}:aborted")
+
+
+def drafted(n=0, cites=("f1",), actor="generator", event_id=None, **change):
+    payload = {
+        "goal": "A goal.",
+        "requirements": [{"text": "A requirement.", "findings": list(cites)}],
+        "open_questions": ["Why?"],
+        "output_sha256": H,
+    } | change
+    return ev(actor, "spec_drafted", payload, event_id or f"{gstep(n)}:proposal")
+
+
+def greject(n=0, code="finding_unknown", detail=None, actor="generator"):
+    payload = {"code": code, "detail": detail, "output_sha256": H}
+    return ev(actor, "proposal_rejected", payload, f"{gstep(n)}:rejected")
+
+
+def written(actor="engine", event_id="specifying:written", **change):
+    payload = {"name": "spec.md", "sha256": H, "size": 10} | change
+    return ev(actor, "spec_written", payload, event_id)
+
+
+DRAFTED = [*EXPERIMENTED, gcharge(), drafted()]
+VALID = [*DRAFTED, written()]
+
+
+def test_a_valid_specifying_log_folds_and_the_phase_has_its_own_counts():
+    at = fold(EXPERIMENTED)
+    assert (at.phase, at.charges, at.outcomes, at.rejections, at.open_call, at.reason) == (
+        "specifying",
+        0,
+        0,
+        0,
+        False,
+        None,
+    )
+    assert at.measured is not None and at.baseline is not None  # the experiment's records stay
+    assert fold([*EXPERIMENTED, gcharge()]).open_call
+    done = fold(VALID)
+    assert (done.phase, done.reason) == ("done", "spec_written")
+    assert done.draft is not None and done.written is not None and done.written.size == 10
+    refused = fold([*EXPERIMENTED, gcharge(), greject(), gcharge(1), drafted(1)])
+    assert refused.charges == 2 and refused.rejections == 0 and refused.draft is not None
+    assert fold([*EXPERIMENTED, gcharge(), gabort(), gcharge(0, 1), drafted()]).draft is not None
+    assert (
+        fold([*EXPERIMENTED, gcharge(), greject(0, "proposal_malformed", "not_json")]).rejections
+        == 1
+    )
+    assert fold([*EXPERIMENTED, stop("no_output", None)]).phase == "stopped"
+    assert fold([*EXPERIMENTED, stop("budget_exhausted", "spec_calls")]).phase == "stopped"
+    assert fold(SCOUTED).phase == "experimenting"  # the earlier phases still fold
+
+
+PLANTS = {
+    "spec_drafted while experimenting": [*SCOUTED, BASELINE_EVENT, drafted()],
+    "a generator charge while experimenting": [*SCOUTED, BASELINE_EVENT, gcharge()],
+    "spec_drafted by the engine": [*EXPERIMENTED, gcharge(), drafted(actor="engine")],
+    "spec_drafted by the experiment actor": [*EXPERIMENTED, gcharge(), drafted(actor="experiment")],
+    "spec_drafted with no call open": [*EXPERIMENTED, drafted()],
+    "a draft under another event ID": [*EXPERIMENTED, gcharge(), drafted(event_id="x:proposal")],
+    "a draft citing f9 of 2": [*EXPERIMENTED, gcharge(), drafted(cites=("f9",))],
+    "a draft citing f3 of 2": [*EXPERIMENTED, gcharge(), drafted(cites=("f1", "f3"))],
+    "a draft with a number (payload)": [*EXPERIMENTED, gcharge(), drafted(goal="Node 20")],
+    "a draft with a newline (payload)": [*EXPERIMENTED, gcharge(), drafted(goal="a\nb")],
+    "a draft with a duplicate citation": [*EXPERIMENTED, gcharge(), drafted(cites=("f1", "f1"))],
+    "a second draft": [*DRAFTED, drafted(1)],
+    "a charge after the draft": [*DRAFTED, gcharge(1)],
+    "a rejection after the draft": [*DRAFTED, greject(1)],
+    "a stop after the draft": [*DRAFTED, stop("budget_exhausted", "spec_calls")],
+    "spec_written without a draft": [*EXPERIMENTED, written()],
+    "spec_written by the generator": [*DRAFTED, written(actor="generator")],
+    "spec_written under another event ID": [*DRAFTED, written(event_id="spec:written")],
+    "spec_written with a call open": [*EXPERIMENTED, gcharge(), written()],
+    "spec_written with another name": [*DRAFTED, written(name="other.md")],
+    "spec_written with an empty size": [*DRAFTED, written(size=0)],
+    "an event after spec_written": [*VALID, gcharge(1)],
+    "a stop after spec_written": [*VALID, stop("no_output", None)],
+    "a stop under the experiment counter": [
+        *EXPERIMENTED,
+        stop("budget_exhausted", "experiment_calls"),
+    ],
+    "a stop with no counter for a budget": [*EXPERIMENTED, stop("budget_exhausted", None)],
+    "a charge under another step ID": [*EXPERIMENTED, gcharge(step="experiment:experimenting:0")],
+    "two charges in a row": [*EXPERIMENTED, gcharge(), gcharge()],
+    "a finding_unknown with a detail": [*EXPERIMENTED, gcharge(), greject(0, detail="not_json")],
+    "a scout rejection code in the spec": [
+        *EXPERIMENTED,
+        gcharge(),
+        greject(0, "provenance_unseen"),
+    ],
+    "an experiment rejection code in the spec": [
+        *EXPERIMENTED,
+        gcharge(),
+        greject(0, "experiment_invalid", "not_a_rise"),
+    ],
+    "a rejection under the experiment actor": [
+        *EXPERIMENTED,
+        gcharge(),
+        greject(actor="experiment"),
+    ],
+}
+
+
+@pytest.mark.parametrize("plant", PLANTS)
+def test_fold_aborts_on_a_planted_spec_sequence(plant):
+    error = raised(fold, PLANTS[plant])
+    assert isinstance(error, AgentAborted) and str(error).startswith("event_malformed:")
+
+
+def test_the_event_ids_and_the_phase_tables_name_the_new_phase():
+    from specwalk.agents import state
+
+    assert (
+        state.PROPOSER["specifying"] == "generator" and state.COUNTER["specifying"] == "spec_calls"
+    )
+    assert state.AFTER["experimenting"] == "specifying" and "specifying" not in state.AFTER
+    assert state.REJECTIONS["specifying"] == {"proposal_malformed", "finding_unknown"}
+    assert "finding_unknown" not in state.REJECTION_DETAILS
+
+
+# --- what the model sees and what the log holds ---
+
+REQ, HEADING, CHUNK, QTEXT, CLAIM, BODY = (
+    "SENTINEL-REQ",
+    "SENTINEL-HEAD",
+    "SENTINEL-CHUNK",
+    "SENTINEL-Q",
+    "SENTINEL-CLAIM",
+    "SENTINEL-BODY",
+)
+
+
+def exposed_run(monkeypatch, claim=CLAIM):
+    files = {"docs/a.md": f"# {HEADING}\n\nalpha {CHUNK} beta\n"}
+    corpus = hostile_corpus(files)
+    questions = [question(1, f"{QTEXT} find alpha", "docs/a.md", HEADING)]
+    bench = make_bench(corpus, questions, FakeEmbedder(), BASELINE)
+    script = [DONE, search("alpha"), report(evidence(_locator(corpus), claim=claim)), EXPERIMENT]
+    eid, gateway, adapter = begin(
+        monkeypatch, *script, draft("f1"), bench=bench, corpus=corpus, request=f"{REQ} r"
+    )
+    result = go(gateway, eid, bench, corpus)
+    return eid, adapter, result
+
+
+def _locator(corpus) -> str:
+    tools = engine.ScoutTools.build(corpus)
+    ((raw, _),) = tools.search("alpha")
+    return tools.rendered(raw)
+
+
+def test_exposure_of_the_generator_request(monkeypatch):
+    eid, adapter, result = exposed_run(monkeypatch)
+    assert result.phase == "done"
+    calls = [c for c in adapter.calls if c[0]["content"] == spec_writer.SYSTEM]
+    assert len(calls) == 1
+    text = json.dumps(calls)
+    events = events_of(eid)
+    measured_payload = next(e.payload for e in events if e.kind == "experiment_measured")
+    base = next(e.payload for e in events if e.kind == "baseline_measured")
+    for hidden in (
+        CHUNK,
+        QTEXT,
+        HEADING,
+        base["fingerprint"],
+        measured_payload["candidate"]["fingerprint"],
+        "docs/a.md",
+        "dev_questions",
+    ):
+        assert hidden not in text, hidden
+    assert REQ in text and CLAIM in text  # the controls: the owner's request and the claim are in
+    assert "[f1] evidence" in text
+
+
+def test_a_claim_that_quotes_a_block_body_does_reach_the_prompt(monkeypatch):
+    eid, adapter, _ = exposed_run(monkeypatch, claim=f"quotes {BODY} verbatim")
+    text = json.dumps([c for c in adapter.calls if c[0]["content"] == spec_writer.SYSTEM])
+    assert BODY in text  # the control: a claim is model text, which may quote the pinned docs
+
+
+def test_the_log_and_the_spec_hold_no_block_text(monkeypatch):
+    eid, _, _ = exposed_run(monkeypatch)
+    text = json.dumps([e.payload for e in events_of(eid)])
+    assert REQ in text and CLAIM in text  # the controls
+    for sentinel in (CHUNK, QTEXT):
+        assert sentinel not in text
+    assert_no_sentinel(CHUNK, folder=run.RUNS_DIR)  # nor does any file, spec.md included
+    assert REQ.encode() in spec_path(eid).read_bytes()

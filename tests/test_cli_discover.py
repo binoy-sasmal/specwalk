@@ -2,10 +2,12 @@
 exit paths. The shipped registry is used, with its provider adapter replaced by a scripted fake,
 and no key is set: no model is ever called. Synthetic text only."""
 
+import hashlib
 import json
 import os
 import re
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import assert_no_sentinel
@@ -13,12 +15,14 @@ from support_agents import (
     ASK,
     CORPUS,
     DONE,
+    DRAFT,
     EXPERIMENT,
     QUESTIONS,
     REPORT,
     REQUEST,
     completion,
     connections,  # noqa: F401  (a fixture)
+    draft,
     hostile_corpus,
     no_real_embedder,  # noqa: F401  (a fixture)
     question,
@@ -125,7 +129,7 @@ class Terminal:
 
     def play(self, model: list, keys: list) -> None:
         """Script the model, then one valid experiment, for a run that gets that far."""
-        self.adapter.script.extend(completion(i) for i in [*model, EXPERIMENT])
+        self.adapter.script.extend(completion(i) for i in [*model, EXPERIMENT, DRAFT])
         self.keys.extend(keys)
 
     def engagement(self) -> str:
@@ -153,9 +157,11 @@ def test_discover_runs_an_interview_to_the_end(term):
     assert lines[1:] == [
         "[1/8] Which teams will use it first?",
         "embedding: 8/8",  # the corpus's blocks, once: the candidate reuses them
-        "result: done (experiment_measured), questions asked: 1, tool calls: 0, findings: 0",
+        "result: done (spec_written), questions asked: 1, tool calls: 0, findings: 0",
         "experiment: larger_top_k 5 -> 8; hits 3/3 -> 3/3 (unchanged)",
+        lines[-1],  # the spec line: its own test checks the hash
     ]
+    assert SPEC_LINE.fullmatch(lines[-1])
     assert term.records == [b""]  # the fake loader was the embedder, given the (absent) record
 
 
@@ -228,7 +234,7 @@ def test_end_of_input_aborts_and_the_engagement_stays_resumable(term):
     assert term.err() == "aborted: answer_input_closed\n"
     term.keys.append("fine")
     assert cli.main(["discover", "--resume", term.engagement()]) == 0
-    assert "result: done (experiment_measured)" in term.text()
+    assert "result: done (spec_written)" in term.text()
 
 
 def test_ctrl_c_prints_the_resume_hint_and_the_resume_completes(term):
@@ -380,7 +386,9 @@ FIXED_LINE = re.compile(
     r"|result: (done|stopped) \(\w+\), questions asked: \d+, tool calls: \d+, findings: \d+"
     r"|experiment: (larger_top_k|reweight_fusion) [\d.]+ -> [\d.]+; "
     r"hits \d+/\d+ -> \d+/\d+ \((improved|unchanged|worse)\)"
+    r"|spec: runs/run-eng-[0-9a-f]{26}/spec\.md sha256=[0-9a-f]{64}"
 )
+SPEC_LINE = re.compile(r"spec: runs/run-eng-[0-9a-f]{26}/spec\.md sha256=[0-9a-f]{64}")
 
 
 def sentinel_set(term):
@@ -397,7 +405,8 @@ def test_discover_prints_only_counts_and_closed_names(term):
     out, err = term.text(), term.err()
     lines = out.splitlines()
     assert err == "" and all(FIXED_LINE.fullmatch(line) for line in lines), lines
-    assert lines[-1] == "experiment: larger_top_k 5 -> 8; hits 1/1 -> 1/1 (unchanged)"
+    assert lines[-2] == "experiment: larger_top_k 5 -> 8; hits 1/1 -> 1/1 (unchanged)"
+    assert SPEC_LINE.fullmatch(lines[-1])
     # a stop: junk model output holding a sentinel never reaches the console either
     term.play([DONE, REPORT, "junk " + MODEL, "junk " + MODEL, "junk " + MODEL], [])
     assert cli.main(["discover", term.request()]) == 1
@@ -534,3 +543,62 @@ def test_the_progress_lines_are_fixed_text_and_integers(term):
     assert cli.main(["discover", term.request()]) == 0
     progress = [x for x in term.text().splitlines() if x.startswith("embedding")]
     assert progress and all(re.fullmatch(r"embedding: \d+/\d+", x) for x in progress)
+
+
+# --- the spec (T4, #135; ADR 0056) ---
+
+REQ_S, ANS_S, CLAIM_S, GOAL_S = (
+    "SENTINEL-sreq",
+    "SENTINEL-sans",
+    "SENTINEL-sclaim",
+    "SENTINEL-sgoal",
+)
+
+
+def spec_script(term):
+    tools = ScoutTools.build(CORPUS)
+    raw = tools.search("quietHours")[0][0]
+    cited = {"kind": "evidence", "claim": CLAIM_S + " <b>x</b>", "locators": [tools.rendered(raw)]}
+    spec = draft("f1", goal=f"{GOAL_S} ![x](https://example.invalid/y)")
+    script = [ASK, DONE, search("quietHours"), report(cited), EXPERIMENT, spec]
+    term.adapter.script.extend(completion(i) for i in script)
+    term.keys.append(ANS_S)
+
+
+def test_discover_writes_the_spec_and_prints_its_path_and_hash_only(term):
+    spec_script(term)
+    assert cli.main(["discover", term.request(REQUEST + REQ_S)]) == 0
+    out, err = term.text(), term.err()
+    eid = term.engagement()
+    line = out.splitlines()[-1]
+    assert err == "" and SPEC_LINE.fullmatch(line), line
+    assert line.startswith(f"spec: runs/{eid}/spec.md sha256=")
+    data = (run.RUNS_DIR / eid / "spec.md").read_bytes()
+    printed = line.rsplit("=", 1)[1]
+    assert hashlib.sha256(data).hexdigest() == printed
+    reader = engine.open_log(eid, "ro")
+    logged = [e.payload for e in reader.events() if e.kind == "spec_written"]
+    reader.close()
+    assert logged == [{"name": "spec.md", "sha256": printed, "size": len(data)}]
+    assert all(FIXED_LINE.fullmatch(x) or x.startswith("[1/8]") for x in out.splitlines())
+    for sentinel in (REQ_S, ANS_S, CLAIM_S, GOAL_S):
+        assert sentinel not in out + err  # the console holds none of the text
+        assert sentinel.encode() in data  # the control: the file does, escaped
+    assert b"![x]" not in data and b"<b>" not in data
+
+
+def test_a_failed_spec_write_prints_its_code_and_the_resume_completes(term, monkeypatch):
+    spec_script(term)
+    real = Path.write_bytes
+
+    def failing(self, data):
+        raise OSError(SECRET)
+
+    monkeypatch.setattr(Path, "write_bytes", failing)
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == "aborted: spec_write_failed\n"  # no error record, no path, no message
+    assert not paths.ERRORS_DIR.exists()
+    assert SECRET not in term.text()
+    monkeypatch.setattr(Path, "write_bytes", real)
+    assert cli.main(["discover", "--resume", term.engagement()]) == 0
+    assert SPEC_LINE.search(term.text())

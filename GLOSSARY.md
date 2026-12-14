@@ -189,8 +189,14 @@ The one outcome an arm records per case: an answer, or `no_output` after the ret
 ## Agents
 
 **Engagement**:
-One discovery run for one stakeholder: a request in, an interview, a scouting pass and at most one typed experiment out. Its handle is `run-eng-` and 26 hex digits, and everything it did is in one event log (ADR 0050).
+One discovery run for one stakeholder: a request in, an interview, a scouting pass, at most one typed experiment and a spec out. Its handle is `run-eng-` and 26 hex digits, and everything it did is in one event log (ADR 0050).
 _Avoid_: Session, run (a run is a RAG run)
+
+**Spec (v0.1)**:
+`runs/<engagement_id>/spec.md`, written by `Log.write_spec` once an engagement's experiment is measured. Code writes every number, locator, fingerprint and hash of it from the log; the generator model writes only the goal, the requirements and the open questions, which are labelled as not checked. It is not the section 11 evaluation and makes no research claim (ADR 0056).
+
+**Spec draft**:
+The `spec_drafted` event: the generator's goal, requirements (each citing finding IDs `f1`.. of the data report) and open questions, as STRICT JSON. Its prose holds no number (a digit is allowed only right after a letter or `_`), and a cited ID the report lacks is refused (`finding_unknown`). Replay re-renders `spec.md` from it with no model call (ADR 0056).
 
 **Event log**:
 The append-only SQLite file `runs/<engagement_id>/events.sqlite`: every event an engagement recorded, each with a sequence number, a unique event ID, the head it was proposed against and a place in a hash chain. State is a pure fold of it. SQLite triggers refuse UPDATE and DELETE (ADR 0050).

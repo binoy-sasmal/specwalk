@@ -1,0 +1,320 @@
+"""The renderer of `spec.md` (T4, #135; ADR 0056): every number comes from the records, model and
+owner text can't forge structure, the bytes are the hash's. FakeAdapter and fake embedders only;
+invented text only."""
+
+import hashlib
+import json
+import re
+
+import pytest
+from support_agents import (
+    BENCH,
+    CORPUS,
+    DONE,
+    EXPERIMENT,
+    REQUEST,
+    Stakeholder,
+    connections,  # noqa: F401  (a fixture)
+    draft,
+    make_gateway,
+    no_real_embedder,  # noqa: F401  (a fixture)
+    report,
+    scripted,
+    search,
+)
+from test_agents_scouting import R0, R1, TOOLS, contradiction, evidence, gap
+
+from specwalk.agents import engine, interviewer, scout, spec_md
+from specwalk.agents.errors import AgentAborted
+from specwalk.agents.gateway import Rejected, parse
+from specwalk.agents.log import open_log
+from specwalk.agents.state import Coverage, DataReport, ExperimentMeasured, fold
+
+pytestmark = pytest.mark.usefixtures("connections", "no_real_embedder")
+HOSTILE = (
+    "x\n# Forged heading\n===\n---\n![x](https://example.invalid/SENTINEL)\n<img src=x>\n"
+    "```\n[l](u)\n- item\n+ item\n1. first\n  22) second\n> quote\r\n\ttabbed\rlast"
+)
+ONE_LINE = "# Forged ![x](https://example.invalid/SENTINEL) <img src=x> ``` [l](u) *b* _i_ ~s~ | |"
+
+
+def ask(question: str) -> str:
+    return json.dumps({"action": "ask", "question": question})
+
+
+class Run:
+    """One engagement driven to `done` over the Lanternfile corpus, and what it left behind."""
+
+    def __init__(self, monkeypatch, *, request=REQUEST, question="Who?", answer="Us.", claim="c",
+                 goal="Suggest defaults.", text="Offer a set.", open_question="Which teams?",
+                 findings=None):  # fmt: skip
+        found = findings or [evidence(R0, claim=claim), gap("t1"), contradiction(R0, R1)]
+        cites = {"text": text, "findings": ["f1", "f2", "f3"][: len(found)]}
+        spec = json.dumps(
+            {"goal": goal, "requirements": [cites], "open_questions": [open_question]}
+        )
+        script = [ask(question), DONE, search("quietHours"), report(*found), EXPERIMENT, spec]
+        gateway = make_gateway(monkeypatch, scripted(*script))
+        self.eid = engine.start(gateway, request, corpus=CORPUS, bench=BENCH)
+        self.result = engine.run(gateway, self.eid, Stakeholder(answer), corpus=CORPUS, bench=BENCH)
+        log = open_log(self.eid, "ro")
+        try:
+            self.events = log.events()
+        finally:
+            log.close()
+        self.before = fold(self.events[:-1])  # the state `spec_written` was rendered from
+        self.state = fold(self.events)
+        self.report = engine.data_report(self.state, TOOLS)
+
+    def render(self, state=None, report_=None) -> str:
+        return spec_md.render(self.eid, state or self.before, report_ or self.report)
+
+    def on_disk(self) -> bytes:
+        from specwalk.rag.run import run_folder
+
+        return (run_folder(self.eid) / "spec.md").read_bytes()
+
+
+def test_the_file_is_the_render_and_the_hash_is_of_its_bytes(monkeypatch):
+    run = Run(monkeypatch)
+    text = run.render()
+    assert run.on_disk() == text.encode("utf-8") and run.result.phase == "done"
+    assert run.render() == text  # no clock: the same records give the same text
+    assert text.endswith("\n") and "\r" not in text
+    headings = [line for line in text.split("\n") if line.startswith("#")]
+    assert headings == list(spec_md.HEADINGS)  # all of them, in the fixed order
+    assert text.startswith("# Specification\n\nv0.1 demo")
+
+
+# --- every number comes from the records ---
+
+LINE = {
+    "seen": r"- Documents seen: (\d+) of (\d+)",
+    "blocks": r"- Blocks seen: (\d+) of (\d+)",
+    "cited": r"- Blocks cited by findings: (\d+)",
+    "calls": r"- Tool calls: (\d+) \(searches (\d+), empty searches (\d+), reads (\d+)\)",
+    "change": r"- Change: (\w+), (\w+) (\S+) -> (\S+)",
+    "baseline": r"- Baseline: hits (\d+)/(\d+) \(retrieval_top_k (\S+), bm25_weight (\S+), "
+    r"dense_weight (\S+)\)",
+    "candidate": r"- Candidate: hits (\d+)/(\d+) \(retrieval_top_k (\S+), bm25_weight (\S+), "
+    r"dense_weight (\S+)\)",
+    "verdict": r"- Verdict: (\w+)",
+}
+
+
+def parsed(text: str) -> dict:
+    found = {}
+    for name, pattern in LINE.items():
+        (match,) = re.findall(f"^{pattern}$", text, re.MULTILINE)
+        found[name] = match
+    return found
+
+
+def invented(run: Run, candidate_hits: int = 9):
+    base = run.before.baseline
+    measured = run.before.measured
+    assert base is not None and measured is not None
+    base = base.model_copy(update={"hits": 7, "total": 13})
+    config = measured.candidate.config.model_copy(update={"retrieval_top_k": 8})
+    cand = measured.candidate.model_copy(
+        update={"hits": candidate_hits, "total": 13, "config": config}
+    )
+    after = ExperimentMeasured.model_construct(candidate=cand, verdict="improved")
+    state = run.before._replace(baseline=base, measured=after)
+    coverage = Coverage(
+        documents=53, blocks=411, documents_seen=19, blocks_seen=37, blocks_cited=5,
+        tool_calls=14, searches=7, empty_searches=2, reads=6,
+    )  # fmt: skip
+    return state, DataReport(coverage=coverage, findings=run.report.findings)
+
+
+def test_every_number_comes_from_the_records(monkeypatch):
+    run = Run(monkeypatch)
+    state, data = invented(run)
+    shown = parsed(run.render(state, data))
+    assert shown["seen"] == ("19", "53") and shown["blocks"] == ("37", "411")
+    assert shown["cited"] == "5" and shown["calls"] == ("14", "7", "2", "6")
+    assert shown["baseline"] == ("7", "13", "5", "1.0", "1.0")
+    assert shown["candidate"] == ("9", "13", "8", "1.0", "1.0")
+    assert shown["change"] == ("larger_top_k", "retrieval_top_k", "5", "8")
+    # the negative control: a different record gives a different line
+    other = parsed(run.render(*invented(run, candidate_hits=10)))
+    assert other["candidate"][0] == "10" and other["candidate"] != shown["candidate"]
+    text = run.render(state, data)
+    fingerprints = (state.baseline.fingerprint, state.measured.candidate.fingerprint)  # type: ignore[union-attr]
+    for sha in (*fingerprints, state.started.request_sha256, state.draft.output_sha256):  # type: ignore[union-attr]
+        assert text.count(sha) >= 1
+    count = state.started.fingerprint["dev_questions"]["count"]
+    assert f"- Question set: {count} questions, sha256 " in text
+
+
+def test_the_model_never_writes_a_number_so_the_file_digits_are_code_or_owner_text(monkeypatch):
+    run = Run(monkeypatch, request="plain", question="Who", answer="plain", claim="plain")
+    text = run.render()
+    allowed = r"^(- (Documents|Blocks|Tool|Change|Baseline|Candidate|Verdict|Question set|Corpus|"
+    allowed += (
+        r"Request|Spec draft|Render|Engagement|R\d+ cites|f\d+ \(|Question \d|Answer \d|R\d+:))"
+    )
+    for line in text.split("\n"):
+        if re.search(r"\d", line) and line not in spec_md.TEMPLATE:
+            assert re.match(allowed, line), line  # a digit only on a code-written line
+
+
+# --- model and owner text can't forge structure ---
+
+
+def structure_problems(text: str) -> list[str]:
+    fixed = set(spec_md.TEMPLATE) | set(spec_md.HEADINGS)
+    problems = []
+    headings = {line for line in text.split("\n") if line.startswith("#")}
+    if headings != set(spec_md.HEADINGS):
+        problems.append("headings")
+    for line in text.split("\n"):
+        ok = line == "" or line in fixed or line.startswith(("> ", "- "))
+        if not ok or line.startswith("# ") and line not in spec_md.HEADINGS:
+            problems.append(f"line {line!r}")
+    for bad in ("![", "<img", "```", "](u)", "\r", "\t"):
+        if bad in text:
+            problems.append(bad)
+    return problems
+
+
+def hostile_run(monkeypatch) -> Run:
+    return Run(
+        monkeypatch, request=HOSTILE, question=HOSTILE, answer=HOSTILE, claim=HOSTILE,
+        goal="===", text=ONE_LINE, open_question="---",
+    )  # fmt: skip
+
+
+def test_model_and_owner_text_cannot_forge_structure(monkeypatch):
+    run = hostile_run(monkeypatch)
+    text = run.render()
+    assert structure_problems(text) == []
+    assert "> 1\\. first" in text and ">   22\\) second" in text  # no numbered list
+    assert "SENTINEL" in text  # the control: the hostile text is in the file, only inert
+    assert "\\=\\=\\=" not in text and "> \\===" in text  # `===` is escaped at its start
+    assert run.on_disk() == text.encode("utf-8")
+
+
+def test_the_structure_check_bites_when_the_escape_or_the_prefix_is_removed(monkeypatch):
+    run = hostile_run(monkeypatch)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(spec_md, "md", lambda text: text)
+        assert structure_problems(run.render())
+    with pytest.MonkeyPatch.context() as m:  # the prefix removed: the `===` line stands alone
+        m.setattr(spec_md, "QUOTE", "")
+        m.setattr(spec_md, "ITEM", "")
+        m.setattr(spec_md, "F_REQUIREMENT", "{text}")
+        m.setattr(spec_md, "F_ITEM", "{text}")
+        problems = structure_problems(run.render())
+        assert any(p.startswith("line") for p in problems)
+
+
+@pytest.mark.parametrize("field", ["request", "goal"])
+def test_a_lone_surrogate_renders_and_encodes(monkeypatch, field):
+    run = Run(monkeypatch, **{field: "a\ud800b"})
+    text = run.render()
+    assert text.encode("utf-8") == run.on_disk()  # encode() raises on a lone surrogate
+    assert "\ufffd" in text and "\ud800" not in text
+
+
+def test_a_lone_surrogate_in_an_answer_a_question_or_a_claim_renders_too(monkeypatch):
+    # the payload models refuse them (below), so the renderer is tried on records built past them
+    run = Run(monkeypatch)
+    first = run.report.findings[0]
+    finding = first.model_construct(  # past validation, which refuses the surrogate
+        id=first.id,
+        finding=first.finding.model_construct(**{**dict(first.finding), "claim": "a\ud800b"}),
+    )
+    data = DataReport.model_construct(
+        coverage=run.report.coverage, findings=[finding, *run.report.findings[1:]]
+    )
+    state = run.before._replace(transcript=(("q\ud800", "a\ud800b"),))
+    text = run.render(state, data)
+    assert text.encode("utf-8") and "\ud800" not in text and text.count("\ufffd") == 3
+
+
+def test_a_question_a_claim_and_an_answer_with_a_lone_surrogate_never_reach_the_log(monkeypatch):
+    bad = "a\ud800b"
+    assert isinstance(parse(ask(bad), interviewer.Proposal), Rejected)
+    assert isinstance(parse(report(evidence(R0, claim=bad)), scout.Proposal), Rejected)
+    with pytest.raises(AgentAborted, match="answer_malformed:invalid_value"):
+        Run(monkeypatch, answer=bad)
+
+
+def test_the_bytes_on_disk_are_the_rendered_text_with_lf_and_a_crlf_write_would_fail(monkeypatch):
+    request = "line one\r\nline two\rline\tthree\n"
+    run = Run(monkeypatch, request=request, answer="a\r\nb\tc", claim="x\r\ny")
+    text = run.render()
+    assert run.on_disk() == text.encode("utf-8") and b"\r" not in run.on_disk()
+    assert "\t" not in text and "    three" in text  # a tab is four spaces
+    assert "> line one\n> line two\n> line    three\n> \n" in text  # CRLF and CR end a line
+    assert text.replace("\n", "\r\n").encode("utf-8") != run.on_disk()  # the control
+    logged = run.events[-1].payload
+    assert logged["sha256"] == hashlib.sha256(run.on_disk()).hexdigest()
+    assert logged["size"] == len(run.on_disk())
+
+
+def test_findings_are_grouped_by_kind_and_a_gap_shows_search_ids_only(monkeypatch):
+    run = Run(monkeypatch, claim="found it")
+    text = run.render()
+    evidence_part = text.split("### Evidence")[1].split("### Gaps")[0]
+    gaps_part = text.split("### Gaps")[1].split("### Contradictions")[0]
+    contra_part = text.split("### Contradictions")[1].split("## Data coverage")[0]
+    assert "- f1 (evidence): locators " in evidence_part and "> found it" in evidence_part
+    assert "- f2 (gap): searches t1\n" in gaps_part and "quietHours" not in gaps_part
+    assert "- f3 (contradiction): locators " in contra_part
+    assert "f2" not in evidence_part and "f1" not in gaps_part
+    # an evidence line lists its raw locators, escaped
+    assert spec_md.md(run.report.findings[0].finding.locators[0]) in evidence_part
+
+
+def test_no_findings_give_none_and_a_requirement_with_no_citation_is_labelled(monkeypatch):
+    gateway = make_gateway(monkeypatch, scripted(DONE, report(), EXPERIMENT, draft()))
+    eid = engine.start(gateway, REQUEST, corpus=CORPUS, bench=BENCH)
+    engine.run(gateway, eid, Stakeholder(), corpus=CORPUS, bench=BENCH)
+    log = open_log(eid, "ro")
+    events = log.events()
+    log.close()
+    state = fold(events[:-1])
+    text = spec_md.render(eid, state, engine.data_report(state, TOOLS))
+    for heading in ("### Evidence", "### Gaps", "### Contradictions"):
+        assert text.split(heading)[1].lstrip("\n").startswith("None.")
+    assert f"- {spec_md.NO_CITE}" in text
+
+
+# --- records the document needs ---
+
+
+def test_a_missing_or_malformed_record_aborts_event_malformed(monkeypatch):
+    run = Run(monkeypatch)
+    assert run.render()  # the control
+    state = run.before
+    for field in ("baseline", "proposed", "measured", "draft"):
+        with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
+            run.render(state._replace(**{field: None}))
+    fingerprint = state.started.fingerprint
+
+    def with_fingerprint(**change):
+        changed = {k: v for k, v in fingerprint.items() if k not in change} | {
+            k: v for k, v in change.items() if v is not None
+        }
+        return state._replace(started=state.started.model_copy(update={"fingerprint": changed}))
+
+    for change in (
+        {"dev_questions": None},  # the key is missing
+        {"dev_questions": {"count": 0, "sha256": "a" * 64}},
+        {"dev_questions": {"count": 3, "sha256": "A" * 64}},
+        {"dev_questions": {"count": 3, "sha256": "a" * 64, "extra": 1}},
+        {"corpus": None},
+        {"corpus": {**fingerprint["corpus"], "sha": "zz"}},
+    ):
+        with pytest.raises(AgentAborted, match=r"event_malformed:(invalid_value|unknown_field)"):
+            run.render(with_fingerprint(**change))
+    assert run.render(with_fingerprint(dev_questions={"count": 3, "sha256": "a" * 64}))
+    drafted = state.draft
+    assert drafted is not None
+    cited = drafted.requirements[0].model_copy(update={"findings": ["f9"]})
+    unknown = state._replace(draft=drafted.model_copy(update={"requirements": [cited]}))
+    with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
+        run.render(unknown)  # a citation the report lacks (the fold stops it earlier, too)
