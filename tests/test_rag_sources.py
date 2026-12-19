@@ -7,8 +7,10 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -1042,9 +1044,14 @@ def test_the_check_runs_two_plumbing_commands_and_never_writes_the_owners_index(
     monkeypatch.setattr(sources, "git_offline", spy)
     assert demo.read() == demo.expected()
     assert index.read_bytes() == before  # the gate left the owner's index alone
+
     # a whitelist (ADR 0060): neither command converts, reads the index or runs a configured command
-    used = [next(a for a in args if a != "--literal-pathspecs") for args in seen]
-    assert used == ["ls-tree", "cat-file"]
+    def subcommands(calls):
+        return [next(a for a in args if a != "--literal-pathspecs") for args in calls]
+
+    assert subcommands(seen) == ["ls-tree", "cat-file"]
+    # the control: one more command, as the old gate ran, would fail the same assertion
+    assert subcommands([*seen, ("hash-object", "--", "x")]) != ["ls-tree", "cat-file"]
     assert not any("--filters" in args or "--textconv" in args for args in seen)
 
 
@@ -1109,6 +1116,11 @@ def _two_siblings(roots, a_text=b"A\n", b_text=b"B\n"):
     return a, b
 
 
+# The two redirect tests below prove the lexical lookup (HEAD is asked about the chosen path, whose
+# committed bytes differ from the target's) and the byte check. Only the same-bytes test isolates
+# the link rule: there the lookup and the bytes both accept, and the link alone refuses.
+
+
 def test_a_linked_folder_cannot_redirect_to_a_committed_sibling(roots):
     a, b = _two_siblings(roots)
     assert read_demo_text(a) == "A\n"  # the control: the plain folder reads its own file
@@ -1135,6 +1147,42 @@ def test_the_question_set_cannot_be_redirected_through_a_linked_demo_folder(root
     shutil.rmtree(roots / "demo")
     _link(roots / "demo", roots / "alt")
     assert refused(read_demo_records) is Reason.DEMO_NOT_COMMITTED  # not alt's committed record
+
+
+@pytest.mark.parametrize(
+    ("mode", "tag", "linked"),
+    [
+        (stat.S_IFLNK, 0, True),  # a symlink by mode
+        (stat.S_IFDIR, 0xA0000003, True),  # a junction (IO_REPARSE_TAG_MOUNT_POINT)
+        (stat.S_IFLNK, 0xA000000C, True),  # a Windows symlink
+        (stat.S_IFREG, 0, False),  # a regular file, and no tag at all (POSIX has none)
+        (stat.S_IFREG, 0x9000001A, False),  # a cloud placeholder: a reparse point, not a link
+    ],
+)
+def test_the_link_rule_is_the_symlink_mode_or_the_name_surrogate_bit(mode, tag, linked):
+    info = types.SimpleNamespace(st_mode=mode, st_reparse_tag=tag)
+    assert sources._linked(info) is linked  # pyright: ignore[reportArgumentType]
+    notag = types.SimpleNamespace(st_mode=mode)  # POSIX stats have no reparse tag at all
+    assert sources._linked(notag) is (mode == stat.S_IFLNK)  # pyright: ignore[reportArgumentType]
+
+
+def test_a_failed_lstat_aborts_without_context(demo, monkeypatch):
+    demo.write()
+    assert demo.read() == demo.expected()  # the control: the unpatched read passes
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.path.normcase(str(path)) == os.path.normcase(str(demo.path)):
+            raise PermissionError("SENTINEL-a18")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    error = caught.value
+    assert error.reason is Reason.SOURCE_UNREADABLE
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel("SENTINEL-a18", exc=error)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a file symlink needs a privilege on Windows")
