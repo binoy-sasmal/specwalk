@@ -10,11 +10,14 @@ import ast
 from pathlib import Path
 
 import pytest
+from test_agents_architecture import _aliases, _resolve
 
 from specwalk.paths import REPO_ROOT
 
 SRC = REPO_ROOT / "src" / "specwalk"
 PACKAGES = ("agents", "llm", "rag")  # the packages whose errors carry fixed codes
+# `load_embedder` is on the CLI's path (audit A06, #156); a module that is missing fails the walk
+MODULES = ("embedding.py",)
 
 
 def raises_in_flight(tree: ast.AST) -> list[int]:
@@ -46,12 +49,10 @@ def raises_in_flight(tree: ast.AST) -> list[int]:
 
 def violations(root: Path) -> list[str]:
     problems = []
-    for package in PACKAGES:
-        for module in sorted((root / package).rglob("*.py")):
-            tree = ast.parse(module.read_text(encoding="utf-8"))
-            problems += [
-                f"{module.relative_to(root).as_posix()}:{n}" for n in raises_in_flight(tree)
-            ]
+    files = [m for package in PACKAGES for m in sorted((root / package).rglob("*.py"))]
+    for module in [*files, *(root / name for name in MODULES)]:
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        problems += [f"{module.relative_to(root).as_posix()}:{n}" for n in raises_in_flight(tree)]
     return problems
 
 
@@ -139,25 +140,38 @@ def test_a_function_defined_in_a_handler_is_its_own_scope():
 def test_the_walk_reaches_every_module_of_the_three_packages(tmp_path):
     for package in PACKAGES:
         (tmp_path / package / "sub").mkdir(parents=True)
+    (tmp_path / "embedding.py").write_text(CLEAN["flag then raise"], encoding="utf-8")
     (tmp_path / "rag" / "sub" / "m.py").write_text(PLANTS["from None"], encoding="utf-8")
     assert violations(tmp_path) == ["rag/sub/m.py:5"]
     (tmp_path / "rag" / "sub" / "m.py").write_text(CLEAN["flag then raise"], encoding="utf-8")
-    assert violations(tmp_path) == []
+    assert violations(tmp_path) == []  # the control: every module clean
+    (tmp_path / "embedding.py").write_text(PLANTS["from None"], encoding="utf-8")
+    assert violations(tmp_path) == ["embedding.py:5"]  # the module outside the packages
+    (tmp_path / "embedding.py").unlink()
+    with pytest.raises(FileNotFoundError):  # a module that went missing can't be skipped
+        violations(tmp_path)
 
 
 # --- the answer channel (ADR 0052, O7 (a)): only the owner's terminal supplies an answer ---
 
 
-def _calls_to_input(tree: ast.AST) -> list[str]:
-    """The enclosing function of each call to the builtin `input`."""
+_INPUTS = frozenset({"input", "builtins.input"})
+_STDIN = frozenset({"sys.stdin", "sys.__stdin__"})
+
+
+def _calls_to_input(tree: ast.Module) -> list[str]:
+    """The enclosing function of each call to the builtin `input`, through the module's imports.
+
+    shortcut: `x = input` then `x()`, `__builtins__["input"]` and `open(0)` are not seen; no code
+    does these, and a reviewer reads any new terminal access."""
+    aliases = _aliases(tree)
     found: list[str] = []
 
     def walk(node: ast.AST, function: str) -> None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             function = node.name
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id == "input":
-                found.append(function)
+        if isinstance(node, ast.Call) and _resolve(node.func, aliases) in _INPUTS:
+            found.append(function)
         for child in ast.iter_child_nodes(node):
             walk(child, function)
 
@@ -165,17 +179,15 @@ def _calls_to_input(tree: ast.AST) -> list[str]:
     return found
 
 
-def _uses_stdin(tree: ast.AST) -> bool:
+def _uses_stdin(tree: ast.Module) -> bool:
+    aliases = _aliases(tree)
     return any(
-        isinstance(n, ast.Attribute)
-        and n.attr == "stdin"
-        and isinstance(n.value, ast.Name)
-        and n.value.id == "sys"
+        isinstance(n, ast.Name | ast.Attribute) and _resolve(n, aliases) in _STDIN
         for n in ast.walk(tree)
     ) or any(
         isinstance(n, ast.ImportFrom)
         and n.module == "sys"
-        and any(a.name == "stdin" for a in n.names)
+        and any(a.name in ("stdin", "__stdin__") for a in n.names)
         for n in ast.walk(tree)
     )
 
@@ -212,3 +224,26 @@ def test_the_answer_channel_check_bites(tmp_path):
     inputs, stdin = answer_channel(tmp_path)
     assert ("engine.py", "ask") in inputs
     assert {"agent.py", "other.py"} <= set(stdin)
+
+
+def test_the_answer_channel_check_resolves_aliases(tmp_path):
+    plants = {
+        "from builtins import input as ask\ndef f():\n    return ask()\n": ("input", "f"),
+        "import builtins as b\ndef f():\n    return b.input()\n": ("input", "f"),
+        "import builtins\ndef f():\n    return builtins.input()\n": ("input", "f"),
+        "import sys as s\nx = s.stdin.read()\n": ("stdin", ""),
+        "from sys import stdin as x\n": ("stdin", ""),
+        "import sys\nx = sys.__stdin__\n": ("stdin", ""),
+    }
+    for source, (kind, function) in plants.items():
+        (tmp_path / "m.py").write_text(source, encoding="utf-8")
+        found = answer_channel(tmp_path)
+        assert found == (([("m.py", function)], []) if kind == "input" else ([], ["m.py"])), source
+    controls = (  # a name that only looks like the terminal
+        "def f(proc):\n    return proc.stdin\n",
+        "from mylib import input as f\ndef g():\n    return f()\n",
+        "def f(input):\n    return input\n",
+    )
+    for source in controls:
+        (tmp_path / "m.py").write_text(source, encoding="utf-8")
+        assert answer_channel(tmp_path) == ([], []), source

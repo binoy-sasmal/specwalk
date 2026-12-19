@@ -6,8 +6,11 @@ import builtins
 import json
 import os
 import pathlib
+import shutil
+import stat
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -469,14 +472,55 @@ def test_a_missing_demo_file_aborts_with_a_fixed_code(roots):
     assert read_demo_text(demo_file(roots))  # the control
 
 
+def demo_reader_references(src: Path, name: str) -> set[str]:
+    """Every module but sources.py that names the reader: an import (an alias keeps the original
+    name), an attribute, a name, a string (`getattr(sources, "...")`) or a star import."""
+    found = set()
+    for path in src.rglob("*.py"):
+        if path.name == "sources.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            named = (
+                (isinstance(node, ast.alias) and node.name == name)
+                or (isinstance(node, ast.Attribute) and node.attr == name)
+                or (isinstance(node, ast.Name) and node.id == name)
+                or (isinstance(node, ast.Constant) and node.value == name)
+                or (
+                    isinstance(node, ast.ImportFrom)
+                    and (node.module or "").endswith("sources")
+                    and any(a.name == "*" for a in node.names)
+                )
+            )
+            if named:
+                found.add(path.relative_to(src).as_posix())
+    return found
+
+
 def test_read_demo_text_is_called_only_from_the_cli():
-    src = REPO_ROOT / "src"
-    callers = {
-        path.relative_to(src).as_posix()
-        for path in src.rglob("*.py")
-        if "read_demo_text(" in path.read_text(encoding="utf-8") and path.name != "sources.py"
+    assert demo_reader_references(REPO_ROOT / "src", "read_demo_text") == {"specwalk/cli.py"}
+
+
+def test_the_demo_reader_check_sees_aliases(tmp_path):
+    (tmp_path / "specwalk").mkdir()
+    (tmp_path / "specwalk" / "cli.py").write_text(
+        "from specwalk.rag import sources\nsources.read_demo_text(p)\n", encoding="utf-8"
+    )
+    find = demo_reader_references
+    assert find(tmp_path, "read_demo_text") == {"specwalk/cli.py"}  # the control: the real shape
+    assert find(tmp_path, "read_demo_records") == set()
+    plants = {
+        "from specwalk.rag.sources import read_demo_text as r\n": "read_demo_text",
+        "from specwalk.rag import sources as s\ns.read_demo_records()\n": "read_demo_records",
+        "import specwalk.rag.sources as g\ng.read_demo_text(p)\n": "read_demo_text",
+        "from specwalk.rag import sources\ngetattr(sources, 'read_demo_text')\n": "read_demo_text",
+        "from specwalk.rag.sources import *\n": "read_demo_text",
+        "from .sources import *\n": "read_demo_records",
     }
-    assert callers == {"specwalk/cli.py"}
+    for source, name in plants.items():
+        (tmp_path / "specwalk" / "other.py").write_text(source, encoding="utf-8")
+        assert find(tmp_path, name) >= {"specwalk/other.py"}, source
+    (tmp_path / "specwalk" / "other.py").write_text("x = 1\n", encoding="utf-8")
+    assert find(tmp_path, "read_demo_text") == {"specwalk/cli.py"}  # the control: a clean module
 
 
 # --- the demo question set: `read_demo_records` reads `demo/questions.jsonl` and nothing else ---
@@ -631,13 +675,7 @@ def test_the_demo_readers_do_not_cross(roots):
 
 
 def test_read_demo_records_is_called_only_from_the_cli():
-    src = REPO_ROOT / "src"
-    callers = {
-        path.relative_to(src).as_posix()
-        for path in src.rglob("*.py")
-        if "read_demo_records(" in path.read_text(encoding="utf-8") and path.name != "sources.py"
-    }
-    assert callers == {"specwalk/cli.py"}
+    assert demo_reader_references(REPO_ROOT / "src", "read_demo_records") == {"specwalk/cli.py"}
 
 
 def test_read_records_keeps_its_refusals_and_aborts(roots):
@@ -741,13 +779,74 @@ def test_a_crlf_save_of_a_committed_lf_file_reads_the_committed_bytes(demo, root
         demo.read()
 
 
-def test_the_demo_file_is_read_from_head_never_from_the_working_tree(demo, monkeypatch):
+def test_a_crlf_save_needs_no_attributes_and_no_git_configuration(demo, roots):
+    demo.write()  # no `.gitattributes`, and `core.autocrlf` is false: the rule is not git's
+    demo.path.write_bytes(demo.content().replace("\n", "\r\n").encode("utf-8"))
+    assert demo.read() == demo.expected()  # the audit A15 rule: CRLF for LF, in code (ADR 0060)
+    demo.path.write_bytes(demo.content(2).replace("\n", "\r\n").encode("utf-8"))
+    with pytest.raises(SourceRefused) as caught:
+        demo.read()
+    assert caught.value.reason is Reason.DEMO_NOT_COMMITTED
+
+
+# (working tree, blob, unedited): the rule is CRLF to LF when the blob holds no CR, else equality
+LINE_ENDINGS = [
+    (b"a\nb\n", b"a\nb\n", True),  # byte-equal
+    (b"a\r\nb\r\n", b"a\nb\n", True),  # a CRLF save
+    (b"a\r\nb\n", b"a\nb\n", True),  # mixed endings
+    (b"a\r\nb", b"a\nb", True),  # no final newline
+    (b"", b"", True),
+    (b"a\r\nb\r\n", b"a\r\nb\r\n", True),  # a CRLF blob, byte-equal
+    (b"a\rb\n", b"a\nb\n", False),  # a lone CR
+    (b"a\n\r", b"a\n", False),  # a trailing lone CR
+    (b"a\r\r\nb\n", b"a\nb\n", False),  # a CR before CRLF
+    (b"a\nb\n", b"a\r\nb\r\n", False),  # a CRLF blob saved as LF
+    (b"a\r\nb\r\n", b"a\r\nb\n", False),  # the blob holds a CR: no normalising
+    (b"\xef\xbb\xbfa\n", b"a\n", False),  # a BOM
+    (b"a\nb\n", b"a\nb", False),  # a newline added
+]
+
+
+@pytest.mark.parametrize(("worktree", "blob", "expected"), LINE_ENDINGS)
+def test_the_line_ending_rule(worktree, blob, expected):
+    assert sources._unedited(worktree, blob) is expected
+
+
+def test_the_returned_bytes_are_heads_not_the_working_trees(demo, monkeypatch):
     demo.write()
-    opened = []
-    monkeypatch.setattr(pathlib.Path, "read_text", lambda *a, **k: opened.append(a) or "x")
-    monkeypatch.setattr(pathlib.Path, "read_bytes", lambda *a, **k: opened.append(a) or b"x")
-    assert demo.read() == demo.expected()
-    assert opened == []  # the bytes came from the object store
+    demo.path.write_bytes(demo.content().replace("\n", "\r\n").encode("utf-8"))  # CRLF: still HEAD
+    reads, real_read_bytes = [], pathlib.Path.read_bytes
+
+    def read_bytes(self, *a, **k):
+        reads.append(self)
+        return real_read_bytes(self, *a, **k)
+
+    def read_text(self, *a, **k):
+        raise AssertionError("the demo text was read from a file")
+
+    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    assert demo.read() == demo.expected()  # the LF text, though the file holds CRLF
+    assert reads == [demo.path]  # the working tree is read once, only to compare with the blob
+
+
+def test_an_unreadable_working_tree_aborts_without_context(demo, monkeypatch):
+    demo.write()
+    assert demo.read() == demo.expected()  # the control: the unpatched read passes
+    real = pathlib.Path.read_bytes
+
+    def read_bytes(self, *a, **k):
+        if self == demo.path:
+            raise PermissionError("SENTINEL-a15-read")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    error = caught.value
+    assert error.reason is Reason.SOURCE_UNREADABLE
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel("SENTINEL-a15-read", exc=error)
 
 
 def test_a_glob_like_demo_path_matches_literally(roots):
@@ -780,26 +879,48 @@ def test_a_tree_entry_that_is_not_a_regular_file_is_refused(roots):
     assert refused(read_demo_text, roots / "demo" / "link.md") is Reason.DEMO_NOT_COMMITTED
 
 
-def test_a_repository_filter_on_the_demo_file_aborts_before_it_can_run(demo, roots):
+def _plant_filter(roots, driver, key, marker):
+    # a command with an effect, in the repository's own configuration (ADR 0060, audit A15)
+    git(roots, "config", key.format(driver=driver), f"echo hit > '{marker.as_posix()}'")
+    (roots / ".gitattributes").write_bytes(f"* filter={driver} diff={driver}\n".encode())
+
+
+def _control_hash_object(roots, rel):
+    return run(roots, "hash-object", "--", rel)
+
+
+def _control_textconv(roots, rel):
+    return run(roots, "cat-file", "--textconv", f"HEAD:{rel}")
+
+
+def _control_status(roots, rel):
+    return run(roots, "status", "--porcelain")
+
+
+# each vector has its own marker and a control that must create it, or the plant isn't live
+VECTORS = {
+    "clean": ("filter.{driver}.clean", _control_hash_object),
+    "process": ("filter.{driver}.process", _control_hash_object),
+    "textconv": ("diff.{driver}.textconv", _control_textconv),
+    "fsmonitor": ("core.fsmonitor", _control_status),
+}
+
+
+@pytest.mark.parametrize("driver", ["x", "unspecified", "unset"])
+@pytest.mark.parametrize("vector", VECTORS)
+def test_a_configured_command_never_runs_even_with_the_attribute_set(
+    demo, roots, tmp_path, vector, driver
+):
     demo.write()
-    marker = roots / "marker.txt"
-    git(
-        roots, "config", "filter.x.clean", "echo hit > marker.txt"
-    )  # a clean command with an effect
-    attributes = roots / ".gitattributes"
-    attributes.write_bytes(b"* filter=x\n")  # not committed: git reads the working tree's file
-    assert run(roots, "hash-object", "--", f"demo/{demo.path.name}").returncode == 0
-    assert marker.exists()  # the control: the plant is live, hashing the file would run it
+    rel, (key, control) = f"demo/{demo.path.name}", VECTORS[vector]
+    marker = tmp_path / f"marker-{vector}"
+    _plant_filter(roots, driver, key, marker)
+    control(roots, rel)
+    assert marker.exists(), "the plant is not live on this platform: drop the vector"  # the control
     marker.unlink()
-    with pytest.raises(SourceAborted) as caught:
-        demo.read()
-    assert caught.value.reason is Reason.DEMO_GIT_FAILED
-    assert caught.value.__context__ is None
-    assert not marker.exists()  # nothing ran
-    attributes.write_bytes(b"* -filter\n")  # `unset` is not a filter: the file reads
-    assert demo.read() == demo.expected() and not marker.exists()
-    attributes.unlink()  # unspecified: the same
-    assert demo.read() == demo.expected() and not marker.exists()
+    # the read used to abort `demo_git_failed`; it now reads HEAD's blob and never runs a command
+    assert demo.read() == demo.expected()
+    assert not marker.exists()
 
 
 def test_a_linked_worktree_reads_through_its_git_file(demo, roots, monkeypatch, tmp_path):
@@ -827,7 +948,7 @@ def test_a_demo_file_outside_the_repository_is_refused(roots, monkeypatch):
     assert refused(read_demo_text, path) is Reason.DEMO_NOT_COMMITTED
 
 
-@pytest.mark.parametrize("step", ["ls-tree", "check-attr", "hash-object", "cat-file"])
+@pytest.mark.parametrize("step", ["ls-tree", "cat-file"])
 @pytest.mark.parametrize("failure", ["status", "missing git"])
 def test_a_git_failure_aborts_demo_git_failed_without_text(demo, monkeypatch, step, failure):
     sentinel = "SENTINEL-a05"
@@ -865,39 +986,6 @@ def test_a_folder_that_is_not_a_repository_aborts_demo_git_failed(demo):
     with pytest.raises(SourceAborted) as caught:
         demo.read()
     assert caught.value.reason is Reason.DEMO_GIT_FAILED
-
-
-def test_an_attribute_answer_of_the_wrong_shape_aborts_demo_git_failed(demo, monkeypatch):
-    demo.write()
-    rel = f"demo/{demo.path.name}".encode()
-    real = sources.git_offline
-    served = []
-
-    def answer(git_dir, *args, **kwargs):
-        if "check-attr" in args:  # exits 0, whatever it prints
-            return served[0]
-        return real(git_dir, *args, **kwargs)
-
-    monkeypatch.setattr(sources, "git_offline", answer)
-    for good in (rel + b"\0filter\0unspecified\0", rel + b"\0filter\0unset\0"):
-        served[:] = [good]
-        assert demo.read() == demo.expected()  # the controls: the strict shape reads
-    for wrong in (
-        b"",  # nothing at all
-        rel + b"\0filter\0unspecified",  # no final terminator
-        rel + b"\0filter\0unspecified\0" + rel + b"\0filter\0unspecified\0",  # an extra record
-        rel + b"\0filter\0unspecified\0\0",  # an extra empty field
-        rel + b"\0text\0unspecified\0",  # another attribute
-        b"demo/other.md\0filter\0unspecified\0",  # another path
-        rel + b"\0filter\0set\0",  # `set` is not a filter name, and not unset
-        rel + b"\0filter\0x\0",  # a named filter
-        b"filter\0unspecified\0",  # a field short
-    ):
-        served[:] = [wrong]
-        with pytest.raises(SourceAborted) as caught:
-            demo.read()
-        assert caught.value.reason is Reason.DEMO_GIT_FAILED
-        assert caught.value.__context__ is None
 
 
 def test_a_listing_of_the_wrong_shape_aborts_demo_git_failed(demo, monkeypatch):
@@ -941,7 +1029,7 @@ def test_a_blob_that_does_not_match_its_id_aborts(demo, monkeypatch):
     assert demo.read() == demo.expected()  # the control
 
 
-def test_the_check_never_writes_the_owners_index(demo, monkeypatch):
+def test_the_check_runs_two_plumbing_commands_and_never_writes_the_owners_index(demo, monkeypatch):
     demo.write()
     os.utime(demo.path, (1_000_000_000, 1_000_000_000))  # stale stat data: `git diff` would refresh
     index = demo.roots / ".git" / "index"
@@ -956,9 +1044,15 @@ def test_the_check_never_writes_the_owners_index(demo, monkeypatch):
     monkeypatch.setattr(sources, "git_offline", spy)
     assert demo.read() == demo.expected()
     assert index.read_bytes() == before  # the gate left the owner's index alone
-    used = {a for args in seen for a in args}
-    assert {"ls-tree", "hash-object", "cat-file"} <= used
-    assert not {"diff", "add", "update-index", "status"} & used
+
+    # a whitelist (ADR 0060): neither command converts, reads the index or runs a configured command
+    def subcommands(calls):
+        return [next(a for a in args if a != "--literal-pathspecs") for args in calls]
+
+    assert subcommands(seen) == ["ls-tree", "cat-file"]
+    # the control: one more command, as the old gate ran, would fail the same assertion
+    assert subcommands([*seen, ("hash-object", "--", "x")]) != ["ls-tree", "cat-file"]
+    assert not any("--filters" in args or "--textconv" in args for args in seen)
 
 
 def test_a_commit_check_refusal_never_shows_the_path(roots):
@@ -1008,3 +1102,98 @@ def test_a_file_that_cannot_be_read_or_decoded_leaves_no_context(roots):
     ok = roots / "synthetic" / "ok.md"
     ok.write_bytes(b"fine\n")
     assert read_text(ok) == "fine\n"  # the control
+
+
+# --- audit A18 (#156, ADR 0060): HEAD is asked about the lexical path, and a link is refused ---
+
+
+def _two_siblings(roots, a_text=b"A\n", b_text=b"B\n"):
+    a, b = roots / "demo" / "a" / "x.md", roots / "demo" / "b" / "x.md"
+    for path, text in ((a, a_text), (b, b_text)):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(text)
+    commit(roots, a, b)
+    return a, b
+
+
+# The two redirect tests below prove the lexical lookup (HEAD is asked about the chosen path, whose
+# committed bytes differ from the target's) and the byte check. Only the same-bytes test isolates
+# the link rule: there the lookup and the bytes both accept, and the link alone refuses.
+
+
+def test_a_linked_folder_cannot_redirect_to_a_committed_sibling(roots):
+    a, b = _two_siblings(roots)
+    assert read_demo_text(a) == "A\n"  # the control: the plain folder reads its own file
+    shutil.rmtree(a.parent)
+    _link(a.parent, b.parent)  # demo/a is now a link to demo/b
+    # on main the read resolved to demo/b/x.md and returned "B\n" for the path the owner chose
+    assert refused(read_demo_text, a) is Reason.DEMO_NOT_COMMITTED
+    assert read_demo_text(b) == "B\n"  # the target itself still reads
+
+
+def test_a_link_is_refused_even_when_the_bytes_match(roots):
+    a, b = _two_siblings(roots, b"same\n", b"same\n")
+    assert read_demo_text(a) == "same\n"
+    shutil.rmtree(a.parent)
+    _link(a.parent, b.parent)  # the lexical lookup alone accepts: HEAD holds demo/a/x.md, equal
+    assert refused(read_demo_text, a) is Reason.DEMO_NOT_COMMITTED  # only the link rule bites
+
+
+def test_the_question_set_cannot_be_redirected_through_a_linked_demo_folder(roots):
+    alt = write_jsonl(roots / "alt" / "questions.jsonl", DEMO)
+    demo_questions(roots, {**DEMO, "question": "Another invented question?"})
+    commit(roots, alt)
+    assert read_demo_records()[0]["question"] == "Another invented question?"  # the control
+    shutil.rmtree(roots / "demo")
+    _link(roots / "demo", roots / "alt")
+    assert refused(read_demo_records) is Reason.DEMO_NOT_COMMITTED  # not alt's committed record
+
+
+@pytest.mark.parametrize(
+    ("mode", "tag", "linked"),
+    [
+        (stat.S_IFLNK, 0, True),  # a symlink by mode
+        (stat.S_IFDIR, 0xA0000003, True),  # a junction (IO_REPARSE_TAG_MOUNT_POINT)
+        (stat.S_IFLNK, 0xA000000C, True),  # a Windows symlink
+        (stat.S_IFREG, 0, False),  # a regular file, and no tag at all (POSIX has none)
+        (stat.S_IFREG, 0x9000001A, False),  # a cloud placeholder: a reparse point, not a link
+    ],
+)
+def test_the_link_rule_is_the_symlink_mode_or_the_name_surrogate_bit(mode, tag, linked):
+    info = types.SimpleNamespace(st_mode=mode, st_reparse_tag=tag)
+    assert sources._linked(info) is linked  # pyright: ignore[reportArgumentType]
+    notag = types.SimpleNamespace(st_mode=mode)  # POSIX stats have no reparse tag at all
+    assert sources._linked(notag) is (mode == stat.S_IFLNK)  # pyright: ignore[reportArgumentType]
+
+
+def test_a_failed_lstat_aborts_without_context(demo, monkeypatch):
+    demo.write()
+    assert demo.read() == demo.expected()  # the control: the unpatched read passes
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.path.normcase(str(path)) == os.path.normcase(str(demo.path)):
+            raise PermissionError("SENTINEL-a18")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    error = caught.value
+    assert error.reason is Reason.SOURCE_UNREADABLE
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel("SENTINEL-a18", exc=error)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a file symlink needs a privilege on Windows")
+def test_a_file_symlink_to_a_committed_sibling_is_refused(roots):
+    sibling = roots / "demo" / "sibling.md"
+    link = roots / "demo" / "x.md"
+    sibling.write_bytes(b"same\n")
+    link.write_bytes(b"same\n")
+    commit(roots, sibling, link)
+    assert read_demo_text(sibling) == read_demo_text(link) == "same\n"  # the control
+    link.unlink()
+    os.symlink(sibling, link)
+    assert refused(read_demo_text, link) is Reason.DEMO_NOT_COMMITTED
+    assert read_demo_text(sibling) == "same\n"

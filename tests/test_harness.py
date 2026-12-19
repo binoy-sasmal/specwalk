@@ -223,8 +223,36 @@ def test_dns_and_connect_are_blocked_before_any_io(isolation_standin):
     assert conftest.NETWORK == ["socket.getaddrinfo", "socket.gethostbyname", "socket.connect"]
 
 
+def test_datagram_sends_and_reverse_lookups_are_blocked_before_any_io(isolation_standin):
+    # audit A19 (#156): an unconnected UDP socket sends without `connect`
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        with pytest.raises(AssertionError, match="network in a test"):
+            udp.sendto(b"x", ("192.0.2.1", 9))
+    finally:
+        udp.close()
+    with pytest.raises(AssertionError, match="network in a test"):
+        socket.gethostbyaddr("192.0.2.1")
+    with pytest.raises(AssertionError, match="network in a test"):
+        socket.getnameinfo(("192.0.2.1", 9), 0)
+    assert conftest.NETWORK == ["socket.sendto", "socket.gethostbyaddr", "socket.getnameinfo"]
+
+
+@pytest.mark.skipif(not hasattr(socket.socket, "sendmsg"), reason="no sendmsg on this platform")
+def test_sendmsg_is_blocked(isolation_standin):
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        with pytest.raises(AssertionError, match="network in a test"):
+            # an address: the event names it; pyright's Windows stubs have no `sendmsg`
+            udp.sendmsg([b"x"], [], 0, ("192.0.2.1", 9))  # pyright: ignore[reportAttributeAccessIssue]
+    finally:
+        udp.close()
+    assert conftest.NETWORK == ["socket.sendmsg"]
+
+
 def test_a_socket_that_never_connects_is_not_a_network_event(isolation_standin):
     socket.socket().close()  # creating and closing one does no network I/O
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close()  # a datagram socket that sends nothing
     assert conftest.NETWORK == []
 
 
@@ -255,7 +283,20 @@ def test_the_same_read_outside_is_allowed(isolation_standin):
     assert conftest.READS == []
 
 
-@pytest.mark.parametrize("name", [".env", ".env.local", "x.key", "x.KEY", "y.age", "a/b/z.age"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".env",
+        ".env.local",
+        ".ENVbackup",
+        ".envrc",
+        ".env_old",
+        "x.key",
+        "x.KEY",
+        "y.age",
+        "a/b/z.age",
+    ],
+)
 def test_key_age_and_env_files_are_protected_wherever_they_are(isolation_standin, name):
     _, outside = isolation_standin
     target = outside / name
@@ -278,6 +319,7 @@ def test_key_age_and_env_files_are_protected_wherever_they_are(isolation_standin
         ("tests/fixtures/synthetic/q.jsonl", False),
         ("datax/a", False),
         ("envfile", False),
+        ("env.local", False),
         ("a.keyring", False),
         ("a.environment", False),
     ],
@@ -298,6 +340,7 @@ def test_the_protected_path_check_ignores_what_it_cannot_judge():
         "Y.Age",
         ".ENV",
         ".Env.Local",
+        ".ENVbackup",
         "SEALED/a",
         "Sealed/a",
         "HOLDOUT",

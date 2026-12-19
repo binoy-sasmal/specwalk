@@ -785,3 +785,71 @@ def test_embedding_check_writes_nothing_and_makes_no_attempt_entry(folder, check
     assert cli.main(["stage-a", "embedding-check"]) == 0
     assert sorted(p.name for p in paths.MANIFESTS_DIR.iterdir()) == before == ["embedding.json"]
     assert capsys.readouterr().out
+
+
+# --- audit A06 (#156, ADR 0060): a loader abort leaves no context holding the input ---
+
+A06 = "SENTINEL-a06e"
+
+
+def _plant_record(folder: ModelFolder) -> bytes:
+    return b'{"model": "' + A06.encode()  # JSONDecodeError.doc would hold all of it
+
+
+def _plant_missing_file(folder: ModelFolder) -> bytes:
+    (folder.dir / "tokenizer.json").unlink()  # FileNotFoundError names the path, which has A06
+    return folder.bytes()
+
+
+def _plant_config(folder: ModelFolder) -> bytes:
+    folder.write("1_Pooling/config.json", b'{"' + A06.encode() + b'": ')
+    return folder.bytes()
+
+
+def _plant_tokenizer(folder: ModelFolder) -> bytes:
+    folder.write("tokenizer.json", b'{"' + A06.encode() + b'": 1}')
+    return folder.bytes()
+
+
+def _plant_deep_record(folder: ModelFolder) -> bytes:
+    return b"[" * 100_000  # a RecursionError, which is not a ValueError
+
+
+def _plant_deep_config(folder: ModelFolder) -> bytes:
+    folder.write("sentence_bert_config.json", b"[" * 100_000)
+    return folder.bytes()
+
+
+A06_PLANTS = {
+    "record": (_plant_record, (UNBOUND, Detail.EMBEDDING_RECORD_MALFORMED)),
+    "missing file": (_plant_missing_file, (UNBOUND, Detail.MODEL_FILE_MISSING)),
+    "config": (_plant_config, (UNEXPECTED, Detail.CONFIG_MALFORMED)),
+    "tokenizer": (_plant_tokenizer, (UNEXPECTED, Detail.CONFIG_MALFORMED)),
+    "deep record": (_plant_deep_record, (UNBOUND, Detail.EMBEDDING_RECORD_MALFORMED)),
+    "deep config": (_plant_deep_config, (UNEXPECTED, Detail.CONFIG_MALFORMED)),
+}
+
+
+@pytest.mark.parametrize("name", A06_PLANTS)
+def test_load_embedder_aborts_leave_no_context(name, tmp_path, monkeypatch):
+    # the sentinel is in the folder's own path, so the missing-file error would carry it
+    monkeypatch.setattr(paths, "MODELS_DIR", tmp_path / A06 / "models")
+    folder = ModelFolder()
+    load_embedder(folder.bytes(), Sessions())  # the control: the unplanted folder loads
+    plant, expected = A06_PLANTS[name]
+    record = plant(folder)
+    with pytest.raises(Aborted) as info:
+        load_embedder(record, Sessions())
+    error = info.value
+    assert code(info) == expected
+    # `__context__ is None` is the check that bites: the handler's exception must not survive
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel(A06, exc=error)
+
+
+def test_a_missing_embedding_check_record_leaves_no_context(folder, checked):
+    (paths.MANIFESTS_DIR / "embedding.json").unlink()  # the control: `checked` installed it
+    with pytest.raises(Aborted) as info:
+        embedding.check_embedding()
+    assert code(info) == (UNBOUND, Detail.EMBEDDING_RECORD_MALFORMED)
+    assert info.value.__context__ is None and info.value.__cause__ is None
