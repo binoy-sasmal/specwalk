@@ -4,11 +4,264 @@
 
 Specwalk is a multi-agent discovery system for AI projects. It interviews stakeholders, checks their claims against the real data, and turns a vague AI request into a data-checked spec, a golden evaluation set and architecture decisions written as testable predictions, then proves those decisions with a downstream RAG build.
 
-**Status:** early development. The evaluation protocol is pre-registered before any held-out data is collected.
+**Status:** v0.1 is a vertical slice: one command, `specwalk discover`, runs the whole path once, from a typed request to a `spec.md`. It is a demo, not the pre-registered evaluation, and it makes no research claim (see [Limitations](#limitations)). The evaluation protocol is pre-registered before any held-out data is collected.
 
 - Plan: [`docs/plan.md`](docs/plan.md)
 - Pre-registration: [`docs/pre-registration.md`](docs/pre-registration.md)
 - Protocol timestamps: GitHub issue #1 (written by CI on every protocol change)
+
+## What v0.1 does
+
+You are the stakeholder. `specwalk discover` reads a request you wrote, then:
+
+1. **Interviews** you in the terminal: an interviewer model asks at most 8 questions, and you type every answer.
+2. **Scouts** the pinned Renovate usage docs: a scout model asks code-run tools (`list_documents`, `search`, `read_block`) for text, then reports findings that cite what the tools returned.
+3. **Experiments**: code measures one retrieval setting on your own question set, an experiment model proposes one typed change (a larger `retrieval_top_k` or a higher `bm25_weight`), code checks and measures it, and the verdict is `improved`, `unchanged` or `worse`.
+4. **Specifies**: a generator model drafts the goal, requirements and open questions, and code renders `runs/<id>/spec.md`, writing every number of the data coverage, experiment and provenance sections itself.
+
+Every model call sends the request, your answers and excerpts of the docs to Groq. Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server and the supervisor are not in v0.1 (ADR 0052 "Deferred", ADR 0056 "Deferred"), and neither is the golden evaluation set. The decisions behind this slice are ADRs 0050, 0052 and 0054 to 0061 in [`docs/adr/`](docs/adr/).
+
+## Setup
+
+You need Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+```powershell
+uv sync
+```
+
+**Model key.** The key is read from the environment only, and must never be written to a file. The registry names the variable, `GROQ_API_KEY`.
+
+```powershell
+$env:GROQ_API_KEY = '<your key>'
+```
+
+With no key, a run aborts with `aborted: provider_key_missing` at its first model call. The engagement already exists and stays resumable, but every attempt spends one call of that role's budget (ADR 0052 Consequences).
+
+**Corpus.** The corpus is the Renovate usage docs (`docs/usage`) at the pinned commit `6f9411c7d48238544861baca9b6b484d73899b39`. It is not in the repository. This command makes a shallow, sparse fetch into the gitignored `corpus/<sha>/`; it needs git and contacts github.com/renovatebot/renovate, so only you run it:
+
+```powershell
+uv run python -m specwalk.rag corpus-build
+```
+
+Without it, `discover` aborts with `aborted: corpus_missing`. A second build refuses with `refused: corpus_exists`.
+
+**Embedder.** The retrieval experiment uses the local model `BAAI/bge-base-en-v1.5` (ONNX). Its files live in the gitignored `models/BAAI/bge-base-en-v1.5/`. The committed record `manifests/embedding.json` pins revision `a5beb1e3e68b9ab74eb54cfd186867f64f240e1a` and every file's SHA-256. Run this once, from the repository root. It contacts Hugging Face, so only you run it. Take the whole snapshot: pass no `allow_patterns`.
+
+```powershell
+uv run python -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-base-en-v1.5', revision='a5beb1e3e68b9ab74eb54cfd186867f64f240e1a', local_dir='models/BAAI/bge-base-en-v1.5')"
+uv run specwalk stage-a embedding-check
+```
+
+The second command is offline: it checks the local files against the record. Missing or changed files give `aborted: embedding_files_unbound:model_file_missing` or `:model_file_differs`.
+
+> **Do not run `specwalk stage-a embedding`.** It is the one-time stage A step: it rewrites `manifests/embedding.json` and `attempts.jsonl`, contacts GitHub and Hugging Face, and refuses a model folder that is not empty.
+
+## Run
+
+```powershell
+uv run specwalk discover demo/request.md
+```
+
+Run it from the repository root, in a real terminal. If stdin or stdout is not a terminal, the run is refused with `refused: stakeholder_not_interactive`. This is a tripwire against an agent acting as the stakeholder, not a proof: the boundary rests on you (ADR 0052, ADR 0057).
+
+**Rules for what you write.**
+- Write the request, the question file and every answer from the Renovate docs only. Never paste or paraphrase a Renovate discussion into an engagement (owner decision O7; ADR 0052, ADR 0057). The gate cannot check this.
+- The request is 1 to 2000 characters, otherwise `refused: request_empty` or `refused: request_too_large`.
+- An answer is 1 to 500 characters. A blank or longer answer is asked for again.
+- The committed demo files are your own words. Nothing checks that they come from the docs.
+
+**The demo gate.** `demo/` is read through the source gate (`rag/sources.py`), which accepts a demo file only as the commit at `HEAD` holds it (ADR 0057, ADR 0060, ADR 0061):
+- The gate returns `HEAD`'s blob, read with `ls-tree` and `cat-file` after a `config` check. It runs no filter or textconv and reads no `.gitattributes`, `core.autocrlf` or `-text`. Commit your edits first, or the run is refused with `refused: demo_not_committed`.
+- Line endings: a save that differs from the blob only in CRLF line endings passes (mixed endings included). Adding or dropping a final newline is an edit. A CRLF blob saved as LF, a lone CR, a BOM or any other changed byte is refused as `demo_not_committed`.
+- A symlink or junction anywhere below the repository root on the path, or a path whose letter case differs from the tracked one (this matters on Windows), is `demo_not_committed`.
+- The path is relative to your current folder, so run from the repository root. From another folder the path reads as `source_unknown` or `source_unreadable`.
+- A partial clone aborts with `aborted: demo_partial_clone`, before any object is read, on every git version. That means a repository with `extensions.partialclone`, any `remote.<name>.promisor` that is not one of git's false spellings (`false`, `no`, `off`, `0`), or any `remote.<name>.partialclonefilter`, whatever its value. Use a full clone: this is a repository fault, not a git fault.
+- A git step that fails (`config`, `ls-tree` or `cat-file`) aborts with `aborted: demo_git_failed`.
+
+**Startup order** (`cli.py`), before any model call:
+1. Terminal check. A new run then reads the request through the demo gate and checks its size; a resume checks the handle instead (`engagement_id_malformed`).
+2. The corpus (`corpus_missing`).
+3. The question file through the demo gate.
+4. The embedder is loaded and checked against `manifests/embedding.json`. Loading does not embed anything.
+5. The question set is mapped to corpus sections. A heading that does not map aborts as `aborted: expected_unmapped:<detail> (demo-qNN)`, with the question's ID and nothing else. Fix the file, commit it and run again.
+6. The model registry, then the engagement starts or resumes.
+
+The `embedding: n/m` lines come later, when the experiment phase measures its baseline (after the scout phase). They can appear in more than one series. With the real embedder the first pass over the corpus takes minutes (unmeasured).
+
+**Phases and budgets.** `interviewing` (at most 8 questions), `scouting`, `experimenting`, `specifying`, then `done`. Calls to a model are charged before they are made, and the limits are enforced in code: 12 interview calls, 12 scout calls, 8 tool calls, 3 experiment calls and 4 spec calls (`state.py`). That is at most 31 charged model calls per engagement. A prompt is capped at 12,000 characters per role.
+
+## Resume
+
+```powershell
+uv run specwalk discover --resume run-eng-<26 hex>
+```
+
+The CLI prints its own hint as `specwalk discover --resume <id>`: add `uv run` in front.
+
+- You can resume after Ctrl-C, after end of input at an answer prompt (`aborted: answer_input_closed`, which prints no hint), after `provider_rate_limited`, or after any other model-call abort. The handle is on the `engagement:` line.
+- A resume runs the startup again (the handle check, the corpus, the question file, the embedder and the question mapping; not the request file) and then checks the log in this order: the fingerprint of the code, corpus, question file and prompt cap; the fold of the log; a replay of every logged tool call; a check of every logged prompt decision; the closed refusal; and the re-measure.
+- A log written by a different build of the code, or under a changed corpus, question file, prompt cap, model registry or embedder (or anything else the fingerprint records), fails with `aborted: engagement_fingerprint_mismatch:<field>`. This applies to closed engagements too. A log whose hash chain or schema is broken fails with `aborted: event_log_corrupt:<detail>`, one that cannot be opened with `aborted: event_log_unreadable`, and a chain-valid log that is inconsistent (a recorded measurement, tool result or decision the code does not reproduce) with `aborted: event_malformed:<detail>`. A well-formed handle with no log is `aborted: engagement_unknown`. After any of these, start a new engagement.
+- A done or stopped engagement whose log is intact is refused with `refused: engagement_closed`. A stop is terminal and writes no spec. A closed resume still loads the embedder, but never embeds the corpus.
+- After the baseline is logged, a resume that is not closed measures the baseline again (and the candidate, if its measurement is logged) before its first step. This embeds the corpus once per resume and prints `embedding: n/m` lines, so a Ctrl-C or a rate limit after the scout phase makes the next resume start with a long pass that looks silent between lines. The cost with the real embedder is minutes and is unmeasured. A resume during the interview or the scout phase does not embed.
+- The re-measure expects the same hits. On other hardware, another ONNX version or other threading, a near-tie can flip, and the resume aborts with `aborted: event_malformed:invalid_value`. That is terminal for the engagement, and a forged log gives the same message. The remedy is a new engagement (ADR 0061).
+- `provider_rate_limited` is resumable, but each one spends one more charged call (ADR 0057).
+
+## Outputs
+
+| Path | What it is |
+|---|---|
+| `runs/<id>/events.sqlite` | The append-only, hash-chained event log of the engagement (ADR 0050). Tamper-evident, not tamper-proof. |
+| `runs/<id>/spec.md` | The spec, rendered by code. Its sections are `Specification`, `Request`, `Interview`, `Goal`, `Requirements`, `Findings` (`Evidence`, `Gaps`, `Contradictions`), `Data coverage`, `Retrieval experiment`, `Open questions`, `Limitations` and `Provenance`. A failed write can leave `spec.md.tmp`, which the next write replaces (ADR 0056). |
+| `data/raw/errors/<uuid>.txt` | An error record, written only for `aborted: unexpected_error`. It holds exception type names and frame names, no text. |
+
+`runs/` is gitignored. The log and the spec hold your request, your answers and model text (ADR 0056 "Exposure"), so review them before you share them.
+
+The first live run's `spec.md`, transcript and hashes will be committed under `docs/demo-run/<date>/` in a later change. `events.sqlite` will stay out, because its tool results hold excerpts of third-party docs; its sha256 will be recorded instead.
+
+## Console and exit codes
+
+On stdout:
+
+| Line | Meaning |
+|---|---|
+| `engagement: run-eng-<26 hex>` | The handle, printed once startup is done. |
+| `embedding: n/m` | Progress of an embedding pass (see Run and Resume). |
+| `[n/8] <question>` then `> ` | The interviewer's question. Your answer is the line you type. |
+| `answer must be 1 to 500 characters` | The answer was blank or too long, and is asked again. |
+| `result: <done\|stopped> (<reason>), questions asked: N, tool calls: N, findings: N` | How the engagement ended. |
+| `experiment: <intervention> <old> -> <new>; hits a/t -> b/t (<verdict>)` | Printed when the experiment was measured. The verdict is `improved`, `unchanged` or `worse`. |
+| `spec: runs/<id>/spec.md sha256=<hex>` | Printed when the spec was written. |
+
+On stderr:
+
+| Line | Meaning |
+|---|---|
+| `refused: <code>` | A rule judged complete data and said no. |
+| `aborted: <code>[:detail]` (plus ` (demo-qNN)` for a question) | The data or environment was incomplete or malformed. |
+| `aborted: provider_rate_limited; resume with: specwalk discover --resume <id>` | The only abort that prints a hint. |
+| `aborted: unexpected_error (error record: <file>)` | An error with no code. The record is under `data/raw/errors/`. |
+| `interrupted; resume with: specwalk discover --resume <id>` | Ctrl-C. No hint if the handle was not valid yet. |
+| `rate limited; waiting N s` | A 429 that asked for a wait of up to 90 s. A longer one aborts. |
+| `aborted: event_malformed:invalid_value` | On a resume: a recorded measurement or decision differs from what the code rebuilds. Terminal. |
+
+**Exit code:** 0 only when the engagement is `done` (reason `spec_written`). Everything else returns 1: a stop (`budget_exhausted`, `malformed_limit`, `no_output` or `prompt_too_large`), a refusal, an abort and Ctrl-C.
+
+**Refused and aborted.** *Refused* means a rule judged complete data and said no. *Aborted* means the data or environment was incomplete or malformed (CLAUDE.md decision rule 1; GLOSSARY "Refused" and "Aborted"). Codes you are likely to meet:
+
+| Code | Kind | Where it comes from |
+|---|---|---|
+| `stakeholder_not_interactive`, `request_empty`, `request_too_large` | refused | Run |
+| `demo_not_committed`, `source_unknown` | refused | The demo gate |
+| `demo_git_failed`, `demo_partial_clone`, `source_unreadable` | aborted | The demo gate |
+| `corpus_missing` | aborted | The corpus |
+| `embedding_files_unbound:model_file_missing`, `:model_file_differs` | aborted | The embedder |
+| `expected_unmapped:<detail> (demo-qNN)` | aborted | The question mapping |
+| `provider_key_missing`, `provider_rate_limited`, `provider_request_rejected` | aborted | The model call |
+| `answer_input_closed` | aborted | The answer prompt |
+| `engagement_closed` | refused | Resume |
+| `engagement_fingerprint_mismatch:<field>`, `event_malformed:<detail>`, `event_log_corrupt:<detail>`, `event_log_unreadable`, `engagement_unknown` | aborted | Resume |
+
+This is not the full list. The enums are the source: `src/specwalk/agents/errors.py`, `src/specwalk/llm/base.py`, `src/specwalk/rag/sources.py`, `src/specwalk/rag/config.py` and `src/specwalk/attempts.py`.
+
+## Architecture
+
+The run, from the terminal to `spec.md`:
+
+```mermaid
+flowchart TD
+    owner["Owner at a terminal: request path and every answer"]
+    cli["specwalk discover: terminal check, then startup"]
+    gate["Source gate: rag/sources.py"]
+    demo["demo request and question file: HEAD blob only, partial clone refused"]
+    corpus["corpus/SHA: pinned commit, read from git objects"]
+    emb["Local ONNX embedder, checked against manifests/embedding.json"]
+    bench["Bench: owner questions mapped to corpus sections"]
+    tools["Scout tools in code: list_documents, search over BM25, read_block"]
+    engine["Engine: one step at a time, folds the log"]
+    gw["Gateway: call budgets, 12000 character prompt cap, strict JSON parse, contamination guard"]
+    groq["Groq openai/gpt-oss-120b, four roles"]
+    log[("runs/ID/events.sqlite: append-only, hash-chained")]
+    spec["runs/ID/spec.md via Log.write_spec"]
+
+    owner --> cli
+    cli --> gate
+    gate --> demo
+    gate --> corpus
+    cli --> emb
+    demo --> bench
+    corpus --> bench
+    emb --> bench
+    corpus --> tools
+    cli --> engine
+
+    subgraph phases ["Engine phases"]
+        interviewing["interviewing"]
+        awaiting["awaiting_answer"]
+        scouting["scouting"]
+        experimenting["experimenting"]
+        specifying["specifying"]
+        done["done"]
+        stopped["stopped: terminal, no spec"]
+        interviewing -->|"question asked"| awaiting
+        awaiting -->|"answer recorded"| interviewing
+        interviewing --> scouting
+        scouting --> experimenting
+        experimenting --> specifying
+        specifying --> done
+        interviewing -.-> stopped
+        scouting -.-> stopped
+        experimenting -.-> stopped
+        specifying -.-> stopped
+    end
+
+    engine --> interviewing
+    owner -->|"answer, 1 to 500 characters"| awaiting
+    engine -->|"model call"| gw
+    gw --> groq
+    scouting <-->|"code runs the tool, provenance check"| tools
+    bench -->|"baseline and candidate measure, no model call"| experimenting
+    engine -->|"every event"| log
+    log -->|"folded on every resume"| engine
+    specifying --> spec
+```
+
+The checks a resume runs, in order (ADR 0059, ADR 0061):
+
+```mermaid
+flowchart LR
+    r1["Envelope fingerprint"] --> r2["Fold of the log"]
+    r2 --> r3["Tool replay"]
+    r3 --> r4["Prompt decision check"]
+    r4 --> r5{"Closed?"}
+    r5 -->|"yes"| refused["refused: engagement_closed"]
+    r5 -->|"no"| r6["Re-measure: baseline, then candidate"]
+    bench2["Bench: embedder and questions"] --> r6
+    r6 --> step["First step of the engagement"]
+```
+
+- The source gate is the one place a demo file or the corpus is read. It refuses `data/`, `sealed/`, `holdout/`, key files and anything else it does not know (ADR 0041, ADR 0052).
+- Models propose, and code decides. Budgets, the prompt cap, the phase order, provenance and the verdict are enforced in code, not by prompts. A scout finding may cite only a locator that a tool call returned.
+- Text from documents is untrusted data: it is quoted, escaped and labelled, never followed as an instruction.
+- The `resolving` phase of ADR 0050 is not run in v0.1.
+- Every run records a fingerprint: the corpus, chunker, tools, role bindings, prompt templates, embedder and question set. A resume under a different one aborts.
+
+## Limitations
+
+1. **No research claim.** v0.1 demo, not the section 11 evaluation. It makes no research claim: there is no holdout, no baseline comparison, and the spec calls are not generator runs for section 11 (ADR 0055 Context, ADR 0056 Context and "The role", ADR 0052 Consequences "Deferred").
+2. **A demo-only question set.** The experiment's questions are written by the owner from the docs. A hit means the expected section is among the top blocks retrieved, which is the owner's judgement and not checked. It is one change with no significance test, and `larger_top_k` cannot come out worse. Only the question count and a hash are recorded (ADR 0055 "Independent source" and "Known limits").
+3. **Free-tier limits (unverified).** As the owner read them on Groq's rate-limits page on 2026-12-14 for `openai/gpt-oss-120b`: 10 requests a minute, 100 requests a day, 8K tokens a minute and 200K tokens a day (the owner's comment on #148). They were not re-checked, and they change, so check them before a run.
+   - At most 31 model calls are charged per run, so 100 requests a day allows about 3 worst-case runs. A typical run is about 60k tokens, so 200K a day is also about 3. The worst case in ADR 0058 is about 161k tokens, which is one run a day.
+   - Retries are requests too: a call makes up to 4 attempts, and each counts against the daily cap.
+   - Unverified: if 8K tokens a minute holds, two calls in a row can pass it, and the scout makes up to 12 calls with tool runs between. So waits (`rate limited; waiting N s`) are likely while scouting. A wait of up to 90 s is waited out. Four failed attempts in a row end the call, and the engagement stops as `stopped (no_output)`, which is terminal. A wait hint of over 90 s aborts as `provider_rate_limited`, which is resumable but charged (ADR 0057). A request answered 413 aborts as `provider_request_rejected`.
+4. **Prompt caps bound size, not throughput.** A prompt is capped at 12,000 characters per role. The 3:1 character-to-token ratio is unverified, and code-heavy or non-ASCII text costs more tokens, so the caps do not bound actual token use. The scout shows full text for only its last 2 tool results. The generator's findings are hidden from the tail to fit the cap, so at maximum inputs about one finding fits, and a draft that cites a hidden finding is refused (`finding_unknown`). If every input is at its maximum, a residual scout stop `prompt_too_large` is possible and terminal (ADR 0058 "A12" and its follow-on bullets, ADR 0059).
+5. **A different build cannot resume an old log.** A log written by a different build of the code fails resume with `engagement_fingerprint_mismatch:<field>`, closed engagements included. A recorded float or boolean where the code now has an integer differs too. Start a new engagement (ADR 0057, ADR 0058 Consequences, ADR 0061).
+6. **A stop is final.** A stop such as `no_output` (a transient outage, see 3) ends the engagement, and a stopped engagement has no spec: the run's calls are lost (ADR 0052, ADR 0056).
+7. **Model text is unchecked.** The goal, requirements, open questions and the scout's claims are model text. Only the finding IDs a requirement cites are checked to exist. Only the numbers in Data coverage, Retrieval experiment and Provenance are written by code, and the digit rule on model prose can refuse a draft that is fine (ADR 0056, ADR 0058 "A10").
+8. **A resume embeds the corpus again.** The cost is minutes with the real embedder and is unmeasured. A near-tie can flip on other hardware and end an honest resume as `event_malformed:invalid_value` (ADR 0055, ADR 0061).
+9. **Provenance of owner text rests on the owner.** The terminal check is a tripwire, not a proof. The demo files are committed, which fixes what was read but not where it came from (ADR 0057 O7 (a)).
+10. **Groq's finish-reason list is unverified offline.** The first live call checks it. An unknown value aborts as `provider_response_malformed` (ADR 0057).
+11. **Test isolation is not a sandbox.** The guards that keep tests off `data/` and the network cover this process's Python calls. Native I/O, subprocesses and lexical-path limits remain (ADR 0060 "A11").
+12. **A native embedder failure can end as `unexpected_error`.** If the ONNX session fails to build or run, the run can end as `aborted: unexpected_error (error record: <file>)`. The record holds type and frame names only, and the cost of embedding the whole corpus is unmeasured. The engagement has its handle by then, so it can be resumed, and the resume re-measures (tracked in #150).
 
 ## Licence
 
