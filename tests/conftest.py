@@ -71,7 +71,17 @@ sys.addaudithook(_write_guard)  # once per session: an audit hook can't be remov
 # so a write probe under data/ still gets the write guard's message and `READS` stays empty.
 NETWORK: list[str] = []  # network events a test caused, even if the code swallowed the error
 READS: list[str] = []  # protected paths a test opened or listed, likewise
-_NETWORK_EVENTS = frozenset({"socket.getaddrinfo", "socket.connect", "socket.gethostbyname"})
+_NETWORK_EVENTS = frozenset(
+    {
+        "socket.getaddrinfo",
+        "socket.connect",
+        "socket.gethostbyname",
+        "socket.sendto",  # an unconnected datagram socket sends without `connect`
+        "socket.sendmsg",
+        "socket.gethostbyaddr",
+        "socket.getnameinfo",
+    }
+)
 _PROTECTED_DIRS = ("data", "models", "sealed", "holdout")
 
 
@@ -91,8 +101,9 @@ _PROTECTED_PREFIXES = tuple(
 
 
 def _protected(path: object) -> bool:
-    """A path under a protected folder of any checkout, or named like a key, an age file or an env
-    file. Pure string arithmetic on the path as given (no I/O inside an audit hook).
+    """A path under a protected folder of any checkout, or named like a key, an age file or by the
+    case-folded prefix `.env` (so a backup or a suffix counts too: audit A19, ADR 0060). Pure
+    string arithmetic on the path as given (no I/O inside an audit hook).
 
     shortcut: lexical, so a symlink or junction can get past it; it sees this process's Python
     `open`, `listdir` and `scandir` only (not git or other subprocesses, not `stat` or `exists`,
@@ -102,7 +113,7 @@ def _protected(path: object) -> bool:
         return False
     full = os.path.normcase(os.path.abspath(os.fsdecode(path))).lower()  # folded on every platform
     name = os.path.basename(full)
-    if name.endswith((".key", ".age")) or name == ".env" or name.startswith(".env."):
+    if name.endswith((".key", ".age")) or name.startswith(".env"):  # the whole `.env*` prefix
         return True
     return (full + os.sep).startswith(_PROTECTED_PREFIXES)
 
@@ -111,7 +122,8 @@ def _isolation_guard(event: str, args: tuple) -> None:
     """Fails any network use and any read of a protected path, before the system call.
 
     shortcut: asyncio's loopback `socketpair` on Windows connects, so it would trip the network
-    guard; nothing uses asyncio today, so let loopback pass if that changes.
+    guard; nothing uses asyncio today, so let loopback pass if that changes. `socket.bind` and
+    `socket.sendfile` are not listed: bind is not outbound, and sendfile needs a connected socket.
     """
     if event in _NETWORK_EVENTS:
         NETWORK.append(event)

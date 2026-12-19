@@ -52,8 +52,10 @@ class Reason(StrEnum):
     MALFORMED_RECORD = (
         "record_malformed"  # not JSON, not a dict, or a marker or ID missing/mistyped
     )
-    DEMO_NOT_COMMITTED = "demo_not_committed"  # an existing demo file that is not HEAD's, as is
-    DEMO_GIT_FAILED = "demo_git_failed"  # a git step of the demo check failed or answered oddly
+    # an existing demo file HEAD doesn't hold as is at this exact path: not tracked there, edited
+    # beyond a CRLF save, or reached through a link
+    DEMO_NOT_COMMITTED = "demo_not_committed"
+    DEMO_GIT_FAILED = "demo_git_failed"  # `ls-tree` or `cat-file` of the demo check failed
     NOT_UTF8 = "source_not_utf8"  # a synthetic file; a corpus blob is CORPUS_NOT_UTF8
     NOT_A_COMMIT_ID = "corpus_not_a_commit_id"
     CORPUS_EXISTS = "corpus_exists"
@@ -165,11 +167,29 @@ def _run_git(git_dir: Path, *args: str, stdin: bytes | None = None) -> tuple[byt
     return out, code
 
 
-def _committed_text(real: Path) -> str:
-    """The text of an existing demo file as HEAD holds it (ADR 0057): a regular file tracked at
-    this exact path, equal to HEAD by git's own comparison. The bytes returned are HEAD's blob,
-    checked against its ID, never the working tree's. A path that is missing or not a file stays
-    `source_unreadable`; an existing file HEAD doesn't hold as it is is `demo_not_committed`."""
+def _unedited(worktree: bytes, blob: bytes) -> bool:
+    """Whether the working tree's bytes are HEAD's blob or only a CRLF save of it (ADR 0060).
+    A blob without a CR may come back with every CRLF; a lone CR, a BOM or any other byte may not.
+    A blob with a CR must match exactly. This only decides whether the file counts as an edit:
+    the text returned is always the blob."""
+    return worktree == blob or (b"\r" not in blob and worktree.replace(b"\r\n", b"\n") == blob)
+
+
+def _linked(info: os.stat_result) -> bool:
+    """A symlink, or a Windows junction or other name-surrogate reparse point (not a cloud
+    placeholder, which names no other place)."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
+
+
+def _committed_text(lexical: Path, real: Path) -> str:
+    """The text of an existing demo file as HEAD holds it (ADR 0057, ADR 0060): a regular file
+    tracked at this exact lexical path, with no link on the way from the repository root, whose
+    working-tree bytes are HEAD's blob or a CRLF save of it. The bytes returned are HEAD's blob,
+    checked against its ID, never the working tree's. Only `ls-tree` and `cat-file` run: neither
+    converts a file, reads the index or runs a command the repository configures. A path that is
+    missing or not a file stays `source_unreadable`; an existing file HEAD doesn't hold as it is
+    is `demo_not_committed`. `real` is the resolved path `_admit` checked: it proves the file
+    exists, and never names the HEAD entry."""
     info = None
     try:
         info = os.stat(real)
@@ -177,10 +197,21 @@ def _committed_text(real: Path) -> str:
         pass
     if info is None or not stat.S_ISREG(info.st_mode):
         raise SourceAborted(Reason.SOURCE_UNREADABLE)
-    repo = _real(DEMO_REPO)
-    if not real.is_relative_to(repo):
+    repo = Path(os.path.abspath(DEMO_REPO))  # not resolved: HEAD is asked about the path chosen
+    if not lexical.is_relative_to(repo):
         raise SourceRefused(Reason.DEMO_NOT_COMMITTED)
-    rel, git_dir = real.relative_to(repo).as_posix(), repo / ".git"
+    relative = lexical.relative_to(repo)
+    linked, unreadable = False, False
+    for depth in range(1, len(relative.parts) + 1):  # each folder below the root, then the file
+        try:
+            linked = linked or _linked(os.lstat(repo.joinpath(*relative.parts[:depth])))
+        except OSError:  # the message would name the path
+            unreadable = True
+    if unreadable:
+        raise SourceAborted(Reason.SOURCE_UNREADABLE)
+    if linked:  # a link could point at another committed file: HEAD would vouch for that one
+        raise SourceRefused(Reason.DEMO_NOT_COMMITTED)
+    rel, git_dir = relative.as_posix(), repo / ".git"
     # `--literal-pathspecs`: a `*` or `[` in the owner's file name is a name, not a pattern
     listing, code = _run_git(
         git_dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD", "--", rel
@@ -201,29 +232,18 @@ def _committed_text(real: Path) -> str:
     mode, kind, oid, tracked = parsed
     if mode not in ("100644", "100755") or kind != "blob" or tracked != rel:
         raise SourceRefused(Reason.DEMO_NOT_COMMITTED)  # a symlink, a folder or another path
-    # `hash-object` runs a clean or process filter the repository configures for this path, which
-    # is a command: refuse to hash a file that has one, and never pass `--no-filters` (it would
-    # also skip the line-ending rules the CRLF case needs)
-    attr, code = _run_git(git_dir, "-C", str(repo), "check-attr", "-z", "filter", "--", rel)
-    fields = attr.split(
-        b"\0"
-    )  # exactly `<path> NUL filter NUL <value> NUL`: four fields, the last empty
-    if code or len(fields) != 4 or fields[3] != b"" or fields[:2] != [rel.encode(), b"filter"]:
-        raise SourceAborted(Reason.DEMO_GIT_FAILED)
-    if fields[2] not in (b"unspecified", b"unset"):
-        raise SourceAborted(Reason.DEMO_GIT_FAILED)
-    # The working tree's file, hashed as `git add` would (its filters and line-ending rules), is
-    # HEAD's blob or it is an edit. Plumbing, because `git diff` refreshes and writes the owner's
-    # index even with `--no-optional-locks`.
-    # `-C`: run in the work tree, so git reads this repository's own config for the conversion
-    hashed, code = _run_git(git_dir, "-C", str(repo), "hash-object", "--", rel)
-    if code:
-        raise SourceAborted(Reason.DEMO_GIT_FAILED)
-    if hashed.strip() != oid.encode():
-        raise SourceRefused(Reason.DEMO_NOT_COMMITTED)
     blob, code = _run_git(git_dir, "cat-file", "blob", oid)
     if code or hashlib.sha1(b"blob %d\0" % len(blob) + blob).hexdigest() != oid:  # noqa: S324
         raise SourceAborted(Reason.DEMO_GIT_FAILED)  # the ID binds the bytes
+    worktree, unreadable = b"", False
+    try:
+        worktree = lexical.read_bytes()
+    except OSError:  # the message would name the path
+        unreadable = True
+    if unreadable:
+        raise SourceAborted(Reason.SOURCE_UNREADABLE)
+    if not _unedited(worktree, blob):
+        raise SourceRefused(Reason.DEMO_NOT_COMMITTED)
     text = None
     try:
         text = blob.decode("utf-8")
@@ -249,7 +269,7 @@ def read_demo_text(path: str | os.PathLike) -> str:
     _, real = _admit(path, ((None, DEMO_DIR),))
     if real.suffix.lower() != ".md":
         raise SourceRefused(Reason.UNKNOWN)
-    return _committed_text(real)
+    return _committed_text(Path(os.path.abspath(path)), real)
 
 
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -302,8 +322,11 @@ def read_demo_records() -> list[dict]:
     `demo-qNN` ID. No path argument, so no other demo file can be read this way; it goes through
     the same forbidden-folder, key-file, hard-link, committed-at-HEAD and UTF-8 checks as
     `read_demo_text`."""
-    _, real = _admit(DEMO_DIR / DEMO_QUESTIONS, ((None, DEMO_DIR),))
-    return _jsonl(_committed_text(real), "demo", _DEMO_ID, Reason.NOT_DEMO)
+    path = DEMO_DIR / DEMO_QUESTIONS
+    _, real = _admit(path, ((None, DEMO_DIR),))
+    return _jsonl(
+        _committed_text(Path(os.path.abspath(path)), real), "demo", _DEMO_ID, Reason.NOT_DEMO
+    )
 
 
 def git_env() -> dict[str, str]:

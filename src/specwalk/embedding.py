@@ -146,10 +146,13 @@ def _external_data(key: str) -> bool:
 def _parse_record(record: bytes, names: Sequence[str]) -> tuple[str, dict[str, str]]:
     """(revision, SHA-256 by file name) from the embedding record; every other shape aborts."""
     malformed = _unbound(Detail.EMBEDDING_RECORD_MALFORMED)
+    doc, bad = None, False
     try:
         doc = json.loads(record, object_pairs_hook=_unique_pairs)
-    except ValueError:
-        raise malformed from None
+    except (ValueError, RecursionError):  # JSONDecodeError quotes the record
+        bad = True
+    if bad:  # raised outside the handler, so `__context__` can't keep the original
+        raise malformed
     if not (isinstance(doc, dict) and isinstance(doc.get("model"), str)):
         raise malformed
     if doc["model"] != MODEL:
@@ -179,10 +182,13 @@ def _read_verified(digests: dict[str, str]) -> dict[str, bytes]:
     folder = paths.MODELS_DIR / MODEL  # read at call time: tests redirect it
     files = {}
     for name, digest in digests.items():
+        data, missing = b"", False
         try:
             data = (folder / name).read_bytes()
-        except OSError:
-            raise _unbound(Detail.MODEL_FILE_MISSING) from None
+        except OSError:  # the message names the path
+            missing = True
+        if missing:
+            raise _unbound(Detail.MODEL_FILE_MISSING)
         if hashlib.sha256(data).hexdigest() != digest:
             raise _unbound(Detail.MODEL_FILE_DIFFERS)
         files[name] = data
@@ -190,10 +196,13 @@ def _read_verified(digests: dict[str, str]) -> dict[str, bytes]:
 
 
 def _config(data: bytes) -> dict:
+    doc, bad = None, False
     try:
         doc = json.loads(data, object_pairs_hook=_unique_pairs)
-    except ValueError:
-        raise _unexpected(Detail.CONFIG_MALFORMED) from None
+    except (ValueError, RecursionError):  # JSONDecodeError quotes the file
+        bad = True
+    if bad:
+        raise _unexpected(Detail.CONFIG_MALFORMED)
     if not isinstance(doc, dict):
         raise _unexpected(Detail.CONFIG_MALFORMED)
     return doc
@@ -223,10 +232,14 @@ def _check_configs(files: dict[str, bytes]) -> tuple[Any, int]:
         raise _unexpected(Detail.PROMPT_PRESENT)
     from tokenizers import Tokenizer  # lazy: other commands don't pay the import
 
+    tokenizer: Any = None
+    bad = False
     try:
         tokenizer = Tokenizer.from_str(files[TOKENIZER].decode("utf-8"))
-    except Exception:
-        raise _unexpected(Detail.CONFIG_MALFORMED) from None
+    except Exception:  # the message may quote the file
+        bad = True
+    if bad:
+        raise _unexpected(Detail.CONFIG_MALFORMED)
     # explicit, not whatever tokenizer.json carries
     tokenizer.enable_truncation(max_length=MAX_TOKENS, direction="right")
     tokenizer.no_padding()
@@ -407,10 +420,13 @@ def check_embedding(session_factory: Callable[[bytes], Any] | None = None) -> in
     manifests/embedding.json (not gate-verified bytes), prints the model's own pooling and
     truncation facts, then loads the embedder, so every assertion runs, and embeds a fixed string.
     Writes nothing and makes no network call; the owner runs it, never an agent."""
+    record, missing = b"", False
     try:
         record = (paths.MANIFESTS_DIR / "embedding.json").read_bytes()
     except OSError:
-        raise _unbound(Detail.EMBEDDING_RECORD_MALFORMED) from None
+        missing = True
+    if missing:
+        raise _unbound(Detail.EMBEDDING_RECORD_MALFORMED)
     revision, digests = _parse_record(record, CHECKED)
     files = _read_verified(digests)
     session = (session_factory or _onnx_session)(files[ONNX])
