@@ -207,7 +207,7 @@ def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]
         )
         return Actor.INTERVIEWER, interviewer.messages(view), frozenset()
     if stage == "scouting":
-        results = scout.View(
+        seen = scout.View(
             request=state.started.request,
             transcript=state.transcript,
             results=tuple(_replay(call, tools) for call in state.tool_calls),
@@ -216,7 +216,7 @@ def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]
         )
         return (
             Actor.SCOUT,
-            scout.messages(results, MAX_PROMPT_CHARS[Actor.SCOUT.value]),
+            scout.messages(seen, MAX_PROMPT_CHARS[Actor.SCOUT.value]),
             frozenset(),
         )
     if stage == "experimenting":

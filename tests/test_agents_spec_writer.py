@@ -226,11 +226,29 @@ def test_at_maximum_inputs_the_prompt_fits_and_is_not_stopped():
     assert spec_writer.OMITTED_NOTE in prompt[1]["content"]
     none = findings_view(0, request=request, pairs=pairs)  # even with no finding at all
     assert size(none, CAP) <= CAP
-    # ADR 0059: a draft citing a hidden finding is refused and retried with FINDING_NOTE; even
-    # then the prompt with no finding shown (11 381 characters here) is under the cap
-    retry = none._replace(rejection="finding_unknown")
-    assert spec_writer.FINDING_NOTE in spec_writer.messages(retry, CAP)[1]["content"]
-    assert size(retry, CAP) <= CAP
+
+
+FLOORS = {"finding_unknown": 11_407, "proposal_malformed": 11_423}  # of 12 000
+
+
+@pytest.mark.parametrize("rejection", ["finding_unknown", "proposal_malformed"])
+def test_the_worst_case_retry_prompt_fits_with_every_finding_hidden(rejection):
+    """ADR 0059: a draft citing a hidden finding is refused and retried with a note. At the
+    default budget (8 questions), every input at its maximum and 20 findings reported, the
+    prompt with every finding hidden (`OMITTED_NOTE` in place of `(none)`) is the floor the
+    degrading rule falls to, and it fits under the longest note. The prompt the engine builds is
+    never larger than that floor or over the cap."""
+    pairs = tuple(("q" * 500, "a" * state.ANSWER_MAX) for _ in range(8))
+    view = findings_view(20, request="r" * state.REQUEST_MAX, pairs=pairs)._replace(
+        rejection=rejection
+    )
+    floor = spec_writer._messages(view, 0)  # every finding hidden
+    assert spec_writer.OMITTED_NOTE in floor[1]["content"]
+    assert spec_writer.note(rejection) in floor[1]["content"]
+    assert prompt_chars(floor) <= CAP and fits("generator", floor)
+    assert prompt_chars(floor) == FLOORS[rejection]  # measured: the figures ADR 0059 gives
+    prompt = spec_writer.messages(view, CAP)
+    assert prompt_chars(prompt) <= CAP and fits("generator", prompt)
 
 
 def test_a_prompt_that_cannot_fit_with_no_findings_is_returned_over_the_cap():

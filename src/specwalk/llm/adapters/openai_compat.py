@@ -107,8 +107,8 @@ def _finite(constant: str) -> object:
 def _parse(data: bytes) -> Completion:
     """Exactly one choice, no repeated key anywhere, no `NaN` or `Infinity` anywhere (audit A20),
     and a finish reason from the closed set. A reply that fits none of that is not read as if it
-    did (audit A04). Provider metadata (`id`,
-    `usage`, `x_groq`, `message.reasoning`) is allowed and never kept."""
+    did (audit A04). Provider metadata (`id`, `usage`, `x_groq`, `message.reasoning`) is allowed
+    and never kept."""
     text, finish, ok = "", "", False
     try:
         choices = json.loads(data, object_pairs_hook=_unique, parse_constant=_finite)["choices"]
