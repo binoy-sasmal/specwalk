@@ -4,6 +4,8 @@
 
 *Update 2026-12-10: plan v4.0 replaces evalgate-rag with Specwalk's own RAG module (ADR 0040), allows agent and RAG code to be built before the seal on synthetic data only (ADR 0041), and cuts the first release to P0 → P0.5 → P1a → P3 (ADR 0042). Where this handoff differs from the plan, the plan wins.*
 
+*Update 2026-12-19: the v0.1 vertical slice (`specwalk discover`) is built under ADRs 0050, 0052 and 0054–0061; the README says how to run it and what it does not claim.*
+
 ## What Specwalk is
 
 A multi-agent discovery system for the phase before an AI system is built: it interviews stakeholders, checks their claims against the real data, and produces a spec, a golden eval set (development + sealed acceptance) and architecture decisions written as falsifiable predictions. A downstream RAG build, Specwalk's own RAG module, tests those decisions. Goal: an FDE / applied-AI-engineer portfolio project that is also usable by others through an Agent Skill backed by an MCP server.
