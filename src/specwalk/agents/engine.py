@@ -13,7 +13,8 @@ Every resume checks, before any step is taken (ADR 0058, ADR 0059): the fingerpr
 the start envelope every log version shares; then the log folds; then the logged tool calls are
 replayed through the tools against their recorded digests; then every logged prompt decision is
 checked against the prompt rebuilt from the log (a charge fitted its cap, a size stop did not, a
-draft cites only what its prompt showed); and only then is a closed engagement refused."""
+draft cites only what its prompt showed); then a closed engagement is refused; and last, before the
+first step, every recorded measurement is measured again against the bench (ADR 0061)."""
 
 import hashlib
 from collections.abc import Callable
@@ -116,8 +117,9 @@ def run(
     gateway: Gateway, engagement_id: str, ask: Ask, *, corpus: Corpus, bench: diagnostics.Bench
 ) -> Result:
     """Run or resume an engagement until it is done or stopped. A closed one is refused, after
-    the log passes every check a resume makes (ADR 0059): a `prompt_too_large` stop is always
-    terminal, so its check could never run if the refusal came first."""
+    the log passes the checks of ADR 0059: a `prompt_too_large` stop is always terminal, so its
+    check could never run if the refusal came first. The measurements are measured again only
+    for an engagement that will take a step: a closed one has nothing left to guard (ADR 0061)."""
     log = open_log(engagement_id, "rw")
     try:
         events = log.events()
@@ -131,6 +133,7 @@ def run(
         _check_decisions(events, tools)
         if state.phase in CLOSED:
             raise AgentRefused(Reason.ENGAGEMENT_CLOSED)
+        _check_measurements(state, bench)
         while state.phase not in CLOSED:
             STEPS[state.phase](gateway, log, state, ask, tools, bench)
             state = fold(log.events())
@@ -189,6 +192,27 @@ def _check_decisions(events: list, tools: ScoutTools) -> None:
             }
             ok = cited <= shown
         if not ok:
+            raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+
+
+def _check_measurements(state: State, bench: diagnostics.Bench) -> None:
+    """Every recorded measurement against the bench, measured again (ADR 0061, audit A21): the
+    fold checks a hit count's bounds, never that it was measured. The configs are the live step's
+    own (the bench's baseline, `typed_change` for the candidate); hits, total and the retrieval
+    fingerprint, which binds the config, must all agree, or the log is not one the engine wrote
+    on this bench. Nothing is sent to a model, and nothing is written."""
+    base, proposed, measured = state.baseline, state.proposed, state.measured
+    if base is None:  # nothing recorded yet: the fold allows no candidate without a baseline
+        return
+    recorded = [(base, bench.baseline)]
+    if proposed is not None and measured is not None:
+        change = diagnostics.typed_change(base.config, proposed.intervention, proposed.value)
+        if change.config is None:  # the log holds a change the rule refuses
+            raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+        recorded.append((measured.candidate, change.config))
+    for logged, run_config in recorded:
+        found = diagnostics.measure(bench, run_config)
+        if (logged.hits, logged.total, logged.fingerprint) != tuple(found):
             raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
 
 

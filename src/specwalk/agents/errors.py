@@ -44,7 +44,8 @@ class Reason(StrEnum):
     ENGAGEMENT_ID_MALFORMED = "engagement_id_malformed"
     PROPOSAL_MALFORMED = "proposal_malformed"  # model output isn't JSON or fails its schema
     # a stored payload, kind or sequence fails the fold, or a logged decision (a charge, a size
-    # stop, a draft's citations) contradicts the prompt the engine rebuilds on resume (ADR 0059)
+    # stop, a draft's citations) contradicts the prompt the engine rebuilds on resume (ADR 0059), or
+    # a recorded measurement differs from the bench's measure of it (ADR 0061)
     EVENT_MALFORMED = "event_malformed"
     ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"  # a resume under changes
     ANSWER_MALFORMED = "answer_malformed"  # the stakeholder's answer isn't 1..500 characters

@@ -28,13 +28,26 @@ from support_agents import (
     question,
     scripted,
 )
-from test_agents_engine import STARTED, H, begun, begun_small, charge, done, ev, fold, spent, stop
+from test_agents_engine import (
+    STARTED,
+    H,
+    begun,
+    begun_small,
+    charge,
+    done,
+    ev,
+    fold,
+    forge,
+    head_of,
+    spent,
+    stop,
+)
 from test_agents_scouting import SCOUT_DONE, found, scharge
 
 from specwalk.agents import engine, experiment, fingerprint, interviewer, state
-from specwalk.agents.errors import AgentAborted
+from specwalk.agents.errors import AgentAborted, AgentRefused, Reason
 from specwalk.agents.log import open_log
-from specwalk.agents.state import Budget
+from specwalk.agents.state import Budget, ExperimentMeasured, Measured
 from specwalk.rag import config, diagnostics, run
 from specwalk.rag.diagnostics import BASELINE, make_bench
 from specwalk.rag.retrieve import FakeEmbedder
@@ -257,6 +270,157 @@ def test_a_crash_after_the_baseline_resumes_with_a_call_not_a_second_baseline(mo
     assert go(gateway, eid).phase == "done" and kinds(eid).count("baseline_measured") == 1
 
 
+# --- audit A21 (ADR 0061): a resume measures again what the log says was measured ---
+# Each plant interrupts a run at the recorded measurement, appends the event the engine would not
+# have written (a chain-valid, fold-legal one with a false number), and resumes. The control is the
+# same append with the true numbers. The negative control removes the check: the false baseline
+# then publishes the audit's false `improved`. There is no `total` plant: the fold already pins it.
+
+PLANT_FINGERPRINT = "b" * 64
+CANDIDATE_AT = "experimenting:measured"
+BASELINE_AT = "experimenting:baseline"
+
+
+class CountingFake(FakeEmbedder):
+    """A fake embedder that records every text it is sent."""
+
+    def __init__(self):
+        super().__init__()
+        self.sent: list[str] = []
+
+    def embed(self, texts):
+        self.sent.extend(texts)
+        return super().embed(texts)
+
+
+def crash_at(monkeypatch, gateway, eid, event_id, bench):
+    """Run until the engine is about to record `event_id`, then Ctrl-C: the log stops before it."""
+    real = engine.record
+
+    def dying(log, got, actor, kind, payload, respondent_id=None):
+        if got == event_id:
+            raise KeyboardInterrupt
+        return real(log, got, actor, kind, payload, respondent_id)
+
+    monkeypatch.setattr(engine, "record", dying)
+    assert isinstance(raised(go, gateway, eid, bench), KeyboardInterrupt)
+    monkeypatch.setattr(engine, "record", real)
+
+
+def true_measures(bench):
+    """What the bench measures for its baseline and for the one change of EXPERIMENT."""
+    base = diagnostics.measure(bench, bench.baseline)
+    change = diagnostics.typed_change(bench.baseline, "larger_top_k", 8).config
+    assert change is not None
+    return base, change, diagnostics.measure(bench, change)
+
+
+def forged(plant: str, bench, *, true: bool) -> tuple:
+    """The event of `plant` for `forge`: the true numbers, or if not `true` the one false field."""
+    base, change, cand = true_measures(bench)
+    lie = not true
+    if plant.startswith("baseline"):
+        hits = base.hits - 1 if lie and plant == "baseline hits" else base.hits
+        sha = PLANT_FINGERPRINT if lie and plant == "baseline fingerprint" else base.fingerprint
+        payload = Measured(config=bench.baseline, hits=hits, total=base.total, fingerprint=sha)
+        return BASELINE_AT, "engine", "baseline_measured", payload
+    hits = cand.hits - 1 if lie and plant == "candidate hits" else cand.hits
+    sha = PLANT_FINGERPRINT if lie and plant == "candidate fingerprint" else cand.fingerprint
+    measured = Measured(config=change, hits=hits, total=cand.total, fingerprint=sha)
+    payload = ExperimentMeasured(candidate=measured, verdict=state.verdict(base.hits, hits))
+    return CANDIDATE_AT, "engine", "experiment_measured", payload
+
+
+LOW_BENCH = make_bench(CORPUS, QUESTIONS, FakeEmbedder(), LOW)
+MEASURE_PLANTS = {  # plant: (the bench, the event the run is interrupted at)
+    "baseline hits": (BENCH, BASELINE_AT),
+    "baseline fingerprint": (BENCH, BASELINE_AT),
+    "candidate hits": (LOW_BENCH, CANDIDATE_AT),
+    "candidate fingerprint": (BENCH, CANDIDATE_AT),
+}
+
+
+def interrupted(monkeypatch, plant: str):
+    bench, event_id = MEASURE_PLANTS[plant]
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT, bench=bench)
+    crash_at(monkeypatch, gateway, eid, event_id, bench)
+    return eid, gateway, adapter, bench
+
+
+@pytest.mark.parametrize("plant", MEASURE_PLANTS)
+def test_resume_remeasures_each_logged_measurement(monkeypatch, plant):
+    eid, gateway, adapter, bench = interrupted(monkeypatch, plant)
+    base, _, cand = true_measures(bench)
+    assert base.hits >= 1 and cand.hits >= 1  # so that `true - 1` is a legal count
+    if plant == "baseline hits":
+        assert (base.hits, cand.hits) == (3, 3)  # the truth is `unchanged`
+    forge(eid, forged(plant, bench, true=False))
+    before, calls = head_of(eid), len(adapter.calls)
+    error = raised(go, gateway, eid, bench)
+    assert str(error) == "event_malformed:invalid_value"
+    assert len(adapter.calls) == calls and head_of(eid) == before
+    assert not (run.run_folder(eid) / "spec.md").exists()
+
+
+@pytest.mark.parametrize("plant", MEASURE_PLANTS)
+def test_the_same_forge_with_the_true_numbers_resumes(monkeypatch, plant):  # the control
+    eid, gateway, adapter, bench = interrupted(monkeypatch, plant)
+    forge(eid, forged(plant, bench, true=True))
+    assert go(gateway, eid, bench).phase == "done"
+    assert (run.run_folder(eid) / "spec.md").exists()
+
+
+def test_without_the_remeasure_a_false_baseline_writes_improved(monkeypatch):
+    # the negative control: the audit's reproduction, a baseline of 2 where the bench measures 3
+    eid, gateway, _, bench = interrupted(monkeypatch, "baseline hits")
+    forge(eid, forged("baseline hits", bench, true=False))
+    monkeypatch.setattr(engine, "_check_measurements", lambda state, bench: None)
+    result = go(gateway, eid, bench)
+    assert result.phase == "done" and result.experiment is not None
+    assert result.experiment[3:] == (2, 3, 3, "improved")  # the truth is `unchanged` (3 to 3)
+
+
+def test_a_closed_engagement_is_refused_without_measuring_again(monkeypatch):
+    # closed: nothing runs next and its spec exists, so a false number there is not re-measured
+    eid, gateway, _, bench = interrupted(monkeypatch, "baseline fingerprint")
+    forge(eid, forged("baseline fingerprint", bench, true=False))
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_check_measurements", lambda state, bench: None)
+        assert go(gateway, eid, bench).phase == "done"
+    spec = (run.run_folder(eid) / "spec.md").read_bytes()
+    counting = CountingFake()
+    fresh = make_bench(CORPUS, QUESTIONS, counting, BASELINE)
+    error = raised(go, gateway, eid, fresh)
+    assert isinstance(error, AgentRefused) and error.reason is Reason.ENGAGEMENT_CLOSED
+    assert counting.sent == [] and (run.run_folder(eid) / "spec.md").read_bytes() == spec
+
+
+def test_an_interrupted_candidate_resumes_remeasuring_the_baseline_and_embedding_once(
+    monkeypatch,
+):
+    # the unchanged control (audit A21): a valid resume still reaches `done`, and pays one corpus
+    # embedding for it (a fresh bench stands for a new process: its memo is empty)
+    first = make_bench(CORPUS, QUESTIONS, CountingFake(), BASELINE)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT, bench=first)
+    crash_at(monkeypatch, gateway, eid, CANDIDATE_AT, first)
+    calls = len(adapter.calls)
+    counting = CountingFake()
+    second = make_bench(CORPUS, QUESTIONS, counting, BASELINE)
+    real, seen = diagnostics.measure, []
+
+    def spy(bench, run_config):
+        seen.append(run_config)
+        return real(bench, run_config)
+
+    monkeypatch.setattr(diagnostics, "measure", spy)
+    assert go(gateway, eid, second).phase == "done"
+    change = diagnostics.typed_change(BASELINE, "larger_top_k", 8).config
+    assert seen == [BASELINE, change]  # the baseline measured again, then the candidate (live)
+    assert counting.sent and len(counting.sent) == len(set(counting.sent))  # each text, once
+    assert len(adapter.calls) == calls + 1  # the spec's call only
+    assert kinds(eid).count("baseline_measured") == 1
+
+
 def other_bench(**change) -> diagnostics.Bench:
     return make_bench(
         change.get("corpus", CORPUS),
@@ -353,6 +517,47 @@ def test_the_fingerprint_fields_are_in_adr_0050_order():
     assert set(current) == set(fingerprint.FIELDS)
     assert current["dev_questions"] == {"sha256": BENCH.questions_sha256, "count": 3}
     assert current["embedder"] == BENCH.embedder.identity
+
+
+# --- audit A22 (ADR 0061): a field is compared as canonical JSON, not with Python's `==` ---
+
+SAME_TO_PYTHON = [  # (recorded, current): equal to `==`, different as JSON
+    (3.0, 3),
+    (3, 3.0),
+    (True, 1),
+    (1, True),
+    (False, 0),
+    ({"count": 3.0}, {"count": 3}),
+]
+
+
+@pytest.mark.parametrize(("recorded", "now"), SAME_TO_PYTHON)
+def test_the_fingerprint_check_compares_canonical_json(recorded, now):
+    assert recorded == now  # the negative control: `==` calls the pair the same, and passes it
+    full = {field: 1 for field in fingerprint.FIELDS}
+    error = raised(
+        fingerprint.check, {**full, "dev_questions": recorded}, {**full, "dev_questions": now}
+    )
+    assert str(error) == "engagement_fingerprint_mismatch:dev_questions"
+
+
+def test_the_fingerprint_check_ignores_key_order_and_accepts_the_same_value():
+    one, other = {"a": 1, "b": [1, 2]}, {"b": [1, 2], "a": 1}
+    full = {field: 1 for field in fingerprint.FIELDS}
+    for value, now in ((one, other), (3, 3)):
+        fingerprint.check({**full, "dev_questions": value}, {**full, "dev_questions": now})
+
+
+def test_the_first_differing_field_is_still_named_first():
+    current = {field: 1 for field in fingerprint.FIELDS}
+    cases = [  # a type-only difference (1.0 for 1) and a value one (2), in both orders
+        ({"corpus": 1.0, "embedder": 2}, "corpus"),
+        ({"corpus": 2, "embedder": 1.0}, "corpus"),
+        ({"embedder": 1.0}, "embedder"),  # corpus equal: the type-only one is named
+    ]
+    for recorded, field in cases:
+        error = raised(fingerprint.check, {**current, **recorded}, current)
+        assert str(error) == f"engagement_fingerprint_mismatch:{field}"
 
 
 # --- the fold's own checks ---

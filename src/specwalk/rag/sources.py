@@ -32,6 +32,10 @@ CORPUS_VARIANT = "usage-md"
 DEMO_QUESTIONS = "questions.jsonl"  # the one file `read_demo_records` can read
 _SYNTHETIC_ID = re.compile(r"syn-[a-z0-9-]+")
 _DEMO_ID = re.compile(r"demo-q[0-9]{2}")
+# A partial clone's settings: a promisor remote, or the older repository extension. Duplicated from
+# `worktree.py`, which would pull the attempt log into `rag/` (ADR 0061).
+_PARTIAL_CLONE = r"^remote\..*\.promisor$|^extensions\.partialclone$"
+_FALSE = (b"false", b"no", b"off", b"0")  # git's spellings of a false boolean
 
 
 class Source(StrEnum):
@@ -55,7 +59,10 @@ class Reason(StrEnum):
     # an existing demo file HEAD doesn't hold as is at this exact path: not tracked there, edited
     # beyond a CRLF save, or reached through a link
     DEMO_NOT_COMMITTED = "demo_not_committed"
-    DEMO_GIT_FAILED = "demo_git_failed"  # `ls-tree` or `cat-file` of the demo check failed
+    DEMO_GIT_FAILED = "demo_git_failed"  # `config`, `ls-tree` or `cat-file` of the check failed
+    # the demo repository is a partial clone or has a promisor remote: its object store can't
+    # vouch for HEAD offline, and git before 2.45 would fetch a missing object (ADR 0061)
+    DEMO_PARTIAL_CLONE = "demo_partial_clone"
     NOT_UTF8 = "source_not_utf8"  # a synthetic file; a corpus blob is CORPUS_NOT_UTF8
     NOT_A_COMMIT_ID = "corpus_not_a_commit_id"
     CORPUS_EXISTS = "corpus_exists"
@@ -181,12 +188,25 @@ def _linked(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
+def _partial(settings: bytes) -> bool:
+    """Whether `git config -z --get-regexp` output (`key\\nvalue\\0` entries) names a partial clone.
+    `extensions.partialclone` counts whatever its value; a promisor remote counts unless its value
+    is one of git's false spellings, so a bare key (no value) and an empty one count too. Alternates
+    don't make a promisor: only the repository's own configuration does."""
+    for entry in filter(None, settings.split(b"\0")):
+        key, _, value = entry.partition(b"\n")
+        if key == b"extensions.partialclone" or value.strip().lower() not in _FALSE:
+            return True
+    return False
+
+
 def _committed_text(lexical: Path, real: Path) -> str:
     """The text of an existing demo file as HEAD holds it (ADR 0057, ADR 0060): a regular file
     tracked at this exact lexical path, with no link on the way from the repository root, whose
     working-tree bytes are HEAD's blob or a CRLF save of it. The bytes returned are HEAD's blob,
-    checked against its ID, never the working tree's. Only `ls-tree` and `cat-file` run: neither
-    converts a file, reads the index or runs a command the repository configures. A path that is
+    checked against its ID, never the working tree's. Only `config`, `ls-tree` and `cat-file` run:
+    none converts a file, reads the index or runs a command the repository configures. `config`
+    comes first and refuses a partial clone, whose `cat-file` could fetch (ADR 0061). A path that is
     missing or not a file stays `source_unreadable`; an existing file HEAD doesn't hold as it is
     is `demo_not_committed`. `real` is the resolved path `_admit` checked: it proves the file
     exists, and never names the HEAD entry."""
@@ -212,6 +232,13 @@ def _committed_text(lexical: Path, real: Path) -> str:
     if linked:  # a link could point at another committed file: HEAD would vouch for that one
         raise SourceRefused(Reason.DEMO_NOT_COMMITTED)
     rel, git_dir = relative.as_posix(), repo / ".git"
+    # shortcut: the settings could change between this read and `cat-file`; that needs a second
+    # writer to the owner's own repository, which is outside the threat model (ADR 0061)
+    settings, code = _run_git(git_dir, "config", "-z", "--get-regexp", _PARTIAL_CLONE)
+    if code not in (0, 1):  # 1 is "no such key": the usual, healthy answer
+        raise SourceAborted(Reason.DEMO_GIT_FAILED)
+    if _partial(settings):
+        raise SourceAborted(Reason.DEMO_PARTIAL_CLONE)
     # `--literal-pathspecs`: a `*` or `[` in the owner's file name is a name, not a pattern
     listing, code = _run_git(
         git_dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD", "--", rel
@@ -338,7 +365,8 @@ def git_env() -> dict[str, str]:
 def git_offline(git_dir: Path, *args: str, stdin: bytes | None = None) -> bytes:
     """Raw stdout of git on exactly `git_dir`, never a parent repository, and never fetching.
 
-    Git before 2.45 ignores GIT_NO_LAZY_FETCH, so `read_corpus` also refuses any remote.
+    Git before 2.45 ignores GIT_NO_LAZY_FETCH, so `read_corpus` also refuses any remote, and
+    `_committed_text` refuses a partial clone.
     """
     env = {**git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}  # no lazy fetch
     result = subprocess.run(
