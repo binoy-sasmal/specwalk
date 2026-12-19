@@ -32,9 +32,10 @@ CORPUS_VARIANT = "usage-md"
 DEMO_QUESTIONS = "questions.jsonl"  # the one file `read_demo_records` can read
 _SYNTHETIC_ID = re.compile(r"syn-[a-z0-9-]+")
 _DEMO_ID = re.compile(r"demo-q[0-9]{2}")
-# A partial clone's settings: a promisor remote, or the older repository extension. Duplicated from
-# `worktree.py`, which would pull the attempt log into `rag/` (ADR 0061).
-_PARTIAL_CLONE = r"^remote\..*\.promisor$|^extensions\.partialclone$"
+# A partial clone's settings: a promisor remote, a remote's partial-clone filter (git 2.44 makes
+# that a promisor on its own), or the older repository extension. Duplicated from `worktree.py`,
+# which would pull the attempt log into `rag/` (ADR 0061).
+_PARTIAL_CLONE = r"^remote\..*\.(promisor|partialclonefilter)$|^extensions\.partialclone$"
 _FALSE = (b"false", b"no", b"off", b"0")  # git's spellings of a false boolean
 
 
@@ -190,12 +191,13 @@ def _linked(info: os.stat_result) -> bool:
 
 def _partial(settings: bytes) -> bool:
     """Whether `git config -z --get-regexp` output (`key\\nvalue\\0` entries) names a partial clone.
-    `extensions.partialclone` counts whatever its value; a promisor remote counts unless its value
-    is one of git's false spellings, so a bare key (no value) and an empty one count too. Alternates
-    don't make a promisor: only the repository's own configuration does."""
+    `extensions.partialclone` and any `remote.*.partialclonefilter` count whatever their value; a
+    promisor remote counts unless its value is one of git's false spellings, so a bare key (no
+    value) and an empty one count too. Alternates don't make a promisor: only the repository's own
+    configuration does."""
     for entry in filter(None, settings.split(b"\0")):
         key, _, value = entry.partition(b"\n")
-        if key == b"extensions.partialclone" or value.strip().lower() not in _FALSE:
+        if not key.endswith(b".promisor") or value.strip().lower() not in _FALSE:
             return True
     return False
 

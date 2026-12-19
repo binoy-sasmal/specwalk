@@ -205,7 +205,7 @@ The append-only SQLite file `runs/<engagement_id>/events.sqlite`: every event an
 `specwalk discover <request.md>` starts an engagement and interviews the owner in the terminal; `--resume <id>` continues it. It refuses unless stdin and stdout are terminals (ADR 0052).
 
 **Demo request**:
-The markdown file the owner writes under `demo/` from the docs only, read by `sources.read_demo_text` and nothing else. `demo/` is a source-gate root that `Source` and the other readers don't know (ADR 0052). It is accepted only as committed at HEAD at that exact path with no link, byte for byte or differing only by CRLF line endings (ADR 0060): an existing file that isn't is refused `demo_not_committed`.
+The markdown file the owner writes under `demo/` from the docs only, read by `sources.read_demo_text` and nothing else. `demo/` is a source-gate root that `Source` and the other readers don't know (ADR 0052). It is accepted only as committed at HEAD at that exact path with no link, byte for byte or differing only by CRLF line endings (ADR 0060): an existing file that isn't is refused `demo_not_committed`. A demo repository that is a partial clone, by `extensions.partialclone`, a `remote.*.promisor` not set false, or any `remote.*.partialclonefilter` whatever its value, is refused `demo_partial_clone` before any object is read (ADR 0061).
 
 **Pending question**:
 A `question_asked` event with no `answer_recorded` yet. After a crash or Ctrl-C it is shown again from the log, with no model call (ADR 0052).
