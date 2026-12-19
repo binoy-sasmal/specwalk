@@ -948,7 +948,7 @@ def test_a_demo_file_outside_the_repository_is_refused(roots, monkeypatch):
     assert refused(read_demo_text, path) is Reason.DEMO_NOT_COMMITTED
 
 
-@pytest.mark.parametrize("step", ["ls-tree", "cat-file"])
+@pytest.mark.parametrize("step", ["config", "ls-tree", "cat-file"])
 @pytest.mark.parametrize("failure", ["status", "missing git"])
 def test_a_git_failure_aborts_demo_git_failed_without_text(demo, monkeypatch, step, failure):
     sentinel = "SENTINEL-a05"
@@ -1029,7 +1029,9 @@ def test_a_blob_that_does_not_match_its_id_aborts(demo, monkeypatch):
     assert demo.read() == demo.expected()  # the control
 
 
-def test_the_check_runs_two_plumbing_commands_and_never_writes_the_owners_index(demo, monkeypatch):
+def test_the_check_runs_three_plumbing_commands_and_never_writes_the_owners_index(
+    demo, monkeypatch
+):
     demo.write()
     os.utime(demo.path, (1_000_000_000, 1_000_000_000))  # stale stat data: `git diff` would refresh
     index = demo.roots / ".git" / "index"
@@ -1045,14 +1047,132 @@ def test_the_check_runs_two_plumbing_commands_and_never_writes_the_owners_index(
     assert demo.read() == demo.expected()
     assert index.read_bytes() == before  # the gate left the owner's index alone
 
-    # a whitelist (ADR 0060): neither command converts, reads the index or runs a configured command
+    # a whitelist (ADR 0060, ADR 0061): no command converts, reads the index or runs a configured
+    # command; `config` only reads the settings that would make `cat-file` fetch
     def subcommands(calls):
         return [next(a for a in args if a != "--literal-pathspecs") for args in calls]
 
-    assert subcommands(seen) == ["ls-tree", "cat-file"]
+    assert subcommands(seen) == ["config", "ls-tree", "cat-file"]
+    assert seen[0] == ("config", "-z", "--get-regexp", sources._PARTIAL_CLONE)
     # the control: one more command, as the old gate ran, would fail the same assertion
-    assert subcommands([*seen, ("hash-object", "--", "x")]) != ["ls-tree", "cat-file"]
+    more = [*seen, ("hash-object", "--", "x")]
+    assert subcommands(more) != ["config", "ls-tree", "cat-file"]
     assert not any("--filters" in args or "--textconv" in args for args in seen)
+
+
+# --- audit A23 (ADR 0061): a partial clone can fetch a missing blob, so it is refused first ---
+
+
+def abort_reason(error_of_read):
+    """The reason of the abort a read raised, after checking it is clean."""
+    assert isinstance(error_of_read, SourceAborted)
+    assert error_of_read.__context__ is None and error_of_read.args == (error_of_read.reason.value,)
+    return error_of_read.reason
+
+
+def missing_objects(repo) -> int:
+    done = run(repo, "rev-list", "--objects", "--missing=print", "--all")
+    assert done.returncode == 0
+    return sum(1 for line in done.stdout.decode().splitlines() if line.startswith("?"))
+
+
+def test_a_partial_clone_is_refused_before_any_object_is_read(roots, tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    (source / "demo").mkdir(parents=True)
+    text = b"An invented request.\n"
+    (source / "demo" / "x.md").write_bytes(text)
+    commit(source, source / "demo" / "x.md")
+    git(source, "config", "uploadpack.allowFilter", "true")
+    git(source, "config", "uploadpack.allowAnySHA1InWant", "true")
+    clone = tmp_path / "clone"
+    allow = ("-c", "protocol.file.allow=always")  # file transport only: nothing leaves the machine
+    git(
+        tmp_path,
+        *allow,
+        "clone",
+        "-q",
+        "--filter=blob:none",
+        "--no-checkout",
+        source.as_uri(),
+        "clone",
+    )
+    (clone / "demo").mkdir()
+    (clone / "demo" / "x.md").write_bytes(text)  # the working tree holds the blob's bytes
+    monkeypatch.setattr(sources, "DEMO_REPO", clone)
+    monkeypatch.setattr(sources, "DEMO_DIR", clone / "demo")
+    before = missing_objects(clone)
+    assert before > 0  # the committed blob is not in the clone
+    assert missing_objects(clone) == before  # counting fetches nothing
+    seen = []
+    real = sources.git_offline
+
+    def spy(git_dir, *args, **kwargs):
+        seen.append(args)
+        return real(git_dir, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "git_offline", spy)
+    with pytest.raises(SourceAborted) as caught:
+        read_demo_text(clone / "demo" / "x.md")
+    assert abort_reason(caught.value) is Reason.DEMO_PARTIAL_CLONE
+    # the primary assertion: only `config` ran. Git from 2.45 would also fail `cat-file` here, with
+    # the count unchanged; git before 2.45 would fetch, so the count matters on the installed one
+    assert [args[0] for args in seen] == ["config"]
+    assert missing_objects(clone) == before
+    # the liveness control, last: a raw `cat-file` without the guard fetches the blob, so the
+    # plant above could have fetched
+    monkeypatch.setattr(sources, "git_offline", real)
+    oid = git(clone, "ls-tree", "HEAD", "--", "demo/x.md").split()[2]
+    assert git(clone, *allow, "cat-file", "blob", oid) == text.decode().strip()
+    assert missing_objects(clone) == before - 1
+
+
+def plant_setting(roots, name):
+    if name == "promisor":
+        git(roots, "config", "remote.origin.promisor", "true")
+    elif name == "extension":
+        git(roots, "config", "core.repositoryformatversion", "1")
+        git(roots, "config", "extensions.partialClone", "origin")
+    elif name == "bare":  # a key with no value is a boolean true to git
+        with open(roots / ".git" / "config", "ab") as handle:
+            handle.write(b'[remote "origin"]\n\tpromisor\n')
+    elif name == "empty value":  # git reads an empty value as false: refused all the same
+        git(roots, "config", "remote.origin.promisor", "")
+    else:  # any remote's name, and git's "yes"
+        git(roots, "config", "remote.a.b.promisor", "yes")
+
+
+@pytest.mark.parametrize("name", ["promisor", "extension", "bare", "empty value", "other remote"])
+def test_a_partial_clone_setting_alone_is_refused(demo, roots, name):
+    demo.write()
+    assert demo.read() == demo.expected()  # the control: before the setting
+    plant_setting(roots, name)
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    assert abort_reason(caught.value) is Reason.DEMO_PARTIAL_CLONE
+
+
+@pytest.mark.parametrize("value", ["false", "no", "off", "0", "FALSE", " off "])
+def test_a_promisor_remote_set_false_reads(demo, roots, value):
+    demo.write()
+    git(roots, "config", "remote.origin.promisor", value)
+    assert demo.read() == demo.expected()  # git's false spellings are honoured
+    git(roots, "config", "remote.origin.promisor", "true")
+    with pytest.raises(SourceAborted):
+        demo.read()  # the control: the same key, true
+
+
+def test_a_partial_clone_setting_in_any_scope_is_refused(demo, roots, tmp_path, monkeypatch):
+    demo.write()
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_bytes(b'[remote "origin"]\n\tpromisor = true\n')
+    with monkeypatch.context() as home_set:
+        for key in ("HOME", "USERPROFILE"):
+            home_set.setenv(key, str(home))
+        with pytest.raises(SourceAborted) as caught:
+            demo.read()
+    assert caught.value.reason is Reason.DEMO_PARTIAL_CLONE
+    assert demo.read() == demo.expected()  # the control: the real global configuration reads
 
 
 def test_a_commit_check_refusal_never_shows_the_path(roots):

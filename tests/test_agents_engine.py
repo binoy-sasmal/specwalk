@@ -1247,3 +1247,30 @@ def test_a_closed_engagement_under_changed_code_reports_the_mismatch(monkeypatch
     monkeypatch.setattr(interviewer, "TEMPLATE", changed)
     error = raised(go, gateway, eid, Stakeholder())  # on main this was `engagement_closed`
     assert str(error) == "engagement_fingerprint_mismatch:templates"
+
+
+def test_a_float_for_an_int_in_the_recorded_fingerprint_aborts_with_no_call(monkeypatch):
+    # audit A22: `3.0 == 3` in Python, so a start recording a float count passed the check and
+    # the fold, and spent every call of the engagement before the spec's own model refused it
+    adapter = scripted(DONE, REPORT, EXPERIMENT, DRAFT)
+    gateway = make_gateway(monkeypatch, adapter)
+    current = fingerprint.current(gateway.bindings(), ScoutTools.build(CORPUS), BENCH)
+
+    def log_of(recorded) -> str:
+        first = (
+            "engagement:started",
+            Actor.ENGINE,
+            "engagement_started",
+            started_payload(recorded),
+        )
+        eid = new_engagement_id()
+        open_log(eid, "rwc", first=first).close()
+        return eid
+
+    float_count = {**current, "dev_questions": {**current["dev_questions"], "count": 3.0}}
+    assert float_count["dev_questions"] == current["dev_questions"]  # Python calls them equal
+    eid = log_of(float_count)
+    error = raised(go, gateway, eid, Stakeholder())
+    assert shows(error, "engagement_fingerprint_mismatch:dev_questions")
+    assert adapter.calls == [] and head_of(eid) == 1
+    assert go(gateway, log_of(current), Stakeholder()).phase == "done"  # the control

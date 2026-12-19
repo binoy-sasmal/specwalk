@@ -92,8 +92,9 @@ class _Memo:
     of the experiment share a chunk size, so without it the corpus would be embedded twice.
     Nothing is kept from a call that failed.
 
-    shortcut: the memo is per process, so a resume embeds the corpus again; persist it only if a
-    live resume proves too slow."""
+    shortcut: the memo is per process, so a resume embeds the corpus once to measure again
+    (ADR 0061). Persisting it would make that re-measure trust stored vectors: not without a
+    new ADR."""
 
     def __init__(self, embedder: Embedder, on_progress: Callable[[int, int], None] | None = None):
         self.embedder = embedder

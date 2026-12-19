@@ -11,7 +11,7 @@ it changes the fingerprint."""
 from typing import Any
 
 from specwalk.agents import experiment, interviewer, scout, spec_md, spec_writer
-from specwalk.agents.errors import AgentAborted, Reason
+from specwalk.agents.errors import AgentAborted, Reason, canonical_json
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.rag import diagnostics, prompts
 
@@ -78,8 +78,12 @@ def current(
 
 
 def check(recorded: dict[str, Any], current: dict[str, Any]) -> None:
-    """Aborts naming the first field that differs; a field missing from `recorded` differs."""
-    missing = object()
+    """Aborts naming the first field that differs; a field missing from `recorded` differs. Fields
+    are compared as canonical JSON, not with `==`: `3.0` and `3`, or `True` and `1`, are equal to
+    Python and different to the log (ADR 0061, audit A22). `open_log` admits only canonical JSON,
+    so `recorded` always encodes; `current` could fail only through a code bug."""
     for field in FIELDS:
-        if recorded.get(field, missing) != current[field]:
+        if field not in recorded or canonical_json(recorded[field]) != canonical_json(
+            current[field]
+        ):
             raise AgentAborted(Reason.ENGAGEMENT_FINGERPRINT_MISMATCH, field)
