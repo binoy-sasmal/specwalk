@@ -29,7 +29,8 @@ A plan, one plan review and the orchestrator's binding amendment settled the des
 - Engagements logged under ADR 0058 stay resumable, unless they hold a blank `question_asked` or a draft citing a finding its prompt hid. No fingerprint or template changed.
 - The error a closed engagement gives under changed or forged conditions changes (see the order above); `engagement_closed` is still the answer for an intact one.
 - No new reason enum member or detail. Reason comments widen: `event_malformed` also covers "a logged decision contradicts the engine's rebuild"; `finding_unknown` has the narrower meaning above.
-- Out of scope, filed separately: a parity test for the blank rule across `scout.Claim` and `state.Finding`, and `spec_writer.Draft` and `Requirement` and their `state` twins (they agree today). The scout may still cite locators from older results: ADR 0058 allows that by design.
+- A new route to a generator stop: a draft citing a hidden finding is refused, and the retry's prompt carries `FINDING_NOTE`, so near the cap even the prompt with no finding shown can be over it and the engagement stops `prompt_too_large` (a test found this on a synthetic two-finding log with the cap one character under the full prompt). At the owner's gates it cannot happen: at the maximum request (2 000), 8 question and answer pairs of 500 and 500, no finding shown and the `finding_unknown` note, the prompt is 11 381 characters, under 12 000 (a test builds it).
+- Out of scope, filed separately (#158): a parity test for the blank rule across `scout.Claim` and `state.Finding`, and `spec_writer.Draft` and `Requirement` and their `state` twins (they agree today). The scout may still cite locators from older results: ADR 0058 allows that by design.
 - Pre-registration section 16: no row (v0.1 is not an evaluation run).
 
 ## Decisions to confirm
