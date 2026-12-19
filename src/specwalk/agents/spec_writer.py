@@ -156,12 +156,16 @@ def _messages(view: View, shown: int) -> list[dict[str, str]]:
     ]
 
 
+def shown(view: View, cap: int) -> int:
+    """How many findings, from the head of the report, the prompt shows: all, else one fewer,
+    and so on, the first count that fits `cap` characters. With none shown and still over, 0:
+    the gateway refuses that prompt. The citation check uses this count (ADR 0059, audit A16)."""
+    for count in range(len(view.findings), 0, -1):
+        if sum(len(m["content"]) for m in _messages(view, count)) <= cap:
+            return count
+    return 0
+
+
 def messages(view: View, cap: int) -> list[dict[str, str]]:
-    """The prompt with every finding, else one fewer from the tail of the report, and so on, the
-    first that fits `cap` characters. With none shown and still over, it is returned as it is,
-    and the gateway refuses it. The fold's citation check and `spec.md` use the whole report."""
-    for shown in range(len(view.findings), 0, -1):
-        prompt = _messages(view, shown)
-        if sum(len(m["content"]) for m in prompt) <= cap:
-            return prompt
-    return _messages(view, 0)
+    """The prompt with the first `shown(view, cap)` findings. `spec.md` lists the whole report."""
+    return _messages(view, shown(view, cap))

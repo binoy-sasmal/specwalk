@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import assert_no_sentinel
+from pydantic import BaseModel
 from support_agents import (
     ASK,
     BAD,
@@ -31,7 +32,7 @@ from specwalk.agents import engine, fingerprint, interviewer, scout, state
 from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason
 from specwalk.agents.gateway import Gateway
-from specwalk.agents.log import Actor, open_log
+from specwalk.agents.log import Actor, new_engagement_id, open_log
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import RESPONDENT, Budget
 from specwalk.llm import registry
@@ -559,7 +560,11 @@ def test_fold_aborts_on_a_planted_sequence(plant):
 
 
 # --- audit A01: the fold enforces what the engine enforces ---
-# each pair is (plant, control): the control is legal, and the plant differs by the one defect
+# each pair is (plant, control): the control is legal, and the plant differs by the one defect.
+# The fold does not judge the size of a prompt: a `prompt_too_large` stop or a charge is legal
+# here whatever the prompt was. The engine's resume checks judge the size, against the prompt
+# rebuilt from the log (ADR 0059, audit A14): the tests under "audit A14" below, and the ones
+# for the scout, the experiment and the generator.
 
 I = "interviewer"  # noqa: E741  (the actor, as a one-letter name for the tables)
 S0 = "interviewer:interviewing:0"
@@ -602,6 +607,8 @@ A01 = {
         [begun(), stop("no_output", None)],
         [begun(), charge(0), stop("no_output", None)],
     ),
+    # size-blind controls: the fold does not ask whether the prompt fitted, the engine's resume
+    # check does (audit A14; the tests below)
     "a prompt_too_large stop with a call open": (
         [begun(), charge(0), stop("prompt_too_large", None)],
         [begun(), stop("prompt_too_large", None)],
@@ -629,6 +636,7 @@ def test_the_boundary_controls_are_the_ones_the_engine_reaches():
     assert fold(INT_SPENT[:-1]).charges == 2  # charge number `limit`
     assert fold([*INT_SPENT, stop()]).reason == "budget_exhausted"
     assert fold([*THREE_REJECTED, stop("malformed_limit", None)]).reason == "malformed_limit"
+    # size-blind: the fold takes this stop whatever the prompt was; the engine tests below judge it
     assert fold([begun(), stop("prompt_too_large", None)]).reason == "prompt_too_large"
     assert fold([begun(), charge(0), stop("no_output", None)]).reason == "no_output"
     assert fold([SQ2, charge(0), asked(0, 1), answer(1), charge(1)]).questions_asked == 1
@@ -983,3 +991,259 @@ def test_the_cap_and_the_history_rule_are_fingerprinted(monkeypatch):
     )
     monkeypatch.setattr(scout, "OLDER_NOTE", "(older result: not shown)")
     assert go(gateway, eid, Stakeholder("a")).phase == "done"
+
+
+# --- audit A14: a resume checks every logged prompt decision against the rebuilt prompt ---
+# (ADR 0059). The cap is fingerprinted, so it can't change between a start and its resume: each
+# plant starts under its cap, forges the event the engine would not have written, and resumes.
+# The control is the same forged log under the cap one character the other way.
+
+
+def forge(eid, *items):
+    """Append events the engine's own code would not write, to a real log. The log's chain
+    accepts them: only the engine's resume checks can tell. Items are (id, actor, kind, payload)."""
+    log = open_log(eid, "rw")
+    try:
+        for event_id, actor, kind, payload in items:
+            gateway_module.record(log, event_id, Actor(actor), kind, payload)
+    finally:
+        log.close()
+
+
+def charge_of(actor, phase, n=0, k=0):
+    step = f"{actor}:{phase}:{n}"
+    return (
+        f"{step}:call:{k}",
+        actor,
+        "model_call_charged",
+        state.ModelCallCharged(step_id=step, k=k),
+    )
+
+
+def stop_of():
+    payload = state.EngagementStopped(reason="prompt_too_large", counter=None)
+    return "engagement:stopped", "engine", "engagement_stopped", payload
+
+
+def interrupts(monkeypatch, phase, when=lambda s: True):
+    """The step of `phase` raises Ctrl-C as soon as `when(state)` holds, before any call: the log
+    is left at that state with nothing open. Returns the real step, to put back."""
+    real = engine.STEPS[phase]
+
+    def step(gateway, log, current, ask, tools, bench):
+        if when(current):
+            raise KeyboardInterrupt
+        return real(gateway, log, current, ask, tools, bench)
+
+    monkeypatch.setitem(engine.STEPS, phase, step)
+    return real
+
+
+def head_of(eid):
+    return len(events_of(eid))
+
+
+def shows(error, text):
+    return isinstance(error, AgentAborted) and str(error) == text
+
+
+def closed(error):
+    return isinstance(error, AgentRefused) and error.reason is Reason.ENGAGEMENT_CLOSED
+
+
+def test_a_blank_question_does_not_fold():
+    payload = {**asked().payload, "question": " \t "}
+    blank = ev("interviewer", "question_asked", payload, asked().event_id)
+    assert shows(raised(fold, [begun(), charge(), blank]), "event_malformed:invalid_value")
+    assert fold([begun(), charge(), asked()]).phase == "awaiting_answer"  # the control: "Q?"
+
+
+@pytest.mark.parametrize("text", ["Q?", "x" * 500, "", " ", "\t\n ", "x" * 501])
+def test_the_question_rule_is_one_definition(text):
+    """The interviewer's schema and the logged payload accept exactly the same questions. On main
+    the blank ones (" ", "\\t\\n ") were taken by the log and refused by the schema."""
+
+    def accepts(make) -> bool:
+        try:
+            make()
+        except ValueError:  # a pydantic ValidationError is one
+            return False
+        return True
+
+    proposed = accepts(lambda: interviewer.Proposal(action="ask", question=text))
+    logged = accepts(lambda: state.QuestionAsked(question_id="q1", question=text, output_sha256=H))
+    assert proposed == logged == (bool(text.strip()) and len(text) <= 500)
+
+
+def cap_of(monkeypatch, role, cap):
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, role, cap)
+
+
+def test_resume_checks_that_a_logged_charge_fitted(monkeypatch):
+    size = first_prompt_size()
+    cap_of(monkeypatch, "interviewer", size)  # the control: the prompt is exactly the cap
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    forge(eid, charge_of("interviewer", "interviewing"))
+    assert go(gateway, eid, Stakeholder()).phase == "done"  # the open call is repeated
+    assert len(adapter.calls) >= 1
+    cap_of(monkeypatch, "interviewer", size - 1)  # the plant: the same prompt, one over
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    forge(eid, charge_of("interviewer", "interviewing"))
+    before = head_of(eid)
+    assert shows(raised(go, gateway, eid, Stakeholder()), "event_malformed:invalid_value")
+    assert adapter.calls == [] and head_of(eid) == before
+
+
+def test_resume_checks_that_a_logged_prompt_too_large_stop_did_not_fit(monkeypatch):
+    size = first_prompt_size()
+    cap_of(monkeypatch, "interviewer", size - 1)  # the control: the prompt really was over
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    forge(eid, stop_of())
+    assert closed(raised(go, gateway, eid, Stakeholder())) and adapter.calls == []
+    cap_of(monkeypatch, "interviewer", size)  # the plant: it fitted, so the stop was never made
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    forge(eid, stop_of())
+    # on main this was `engagement_closed`: the closed refusal now comes after the checks
+    assert shows(raised(go, gateway, eid, Stakeholder()), "event_malformed:invalid_value")
+    assert adapter.calls == []
+
+
+def stop_after(monkeypatch, phase, when, script, ask, role, cap):
+    """A real run under `cap`, left at the state `when` names, then a forged size stop and a
+    resume: returns the resume's error."""
+    cap_of(monkeypatch, role, cap)
+    eid, gateway, _ = begin(monkeypatch, *script)
+    real = interrupts(monkeypatch, phase, when)
+    assert isinstance(raised(go, gateway, eid, ask()), KeyboardInterrupt)
+    monkeypatch.setitem(engine.STEPS, phase, real)
+    forge(eid, stop_of())
+    return raised(go, gateway, eid, ask())
+
+
+def test_the_later_interview_prompt_is_rebuilt_with_its_answer_and_its_rejection(monkeypatch):
+    script = (ASK, BAD, DONE, REPORT)  # the third call comes after an answer and a rejection
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert go(gateway, eid, Stakeholder("one")).phase == "done"
+    text = adapter.calls[2][1]["content"]
+    assert "A1: one" in text and interviewer.INVALID_NOTE in text  # what the rebuild must have
+    size = gateway_module.prompt_chars(adapter.calls[2])
+    args = (monkeypatch, "interviewing", lambda s: s.rejections == 1, script)
+    control = stop_after(*args, lambda: Stakeholder("one"), "interviewer", size - 1)
+    assert closed(control)
+    plant = stop_after(*args, lambda: Stakeholder("one"), "interviewer", size)
+    assert shows(plant, "event_malformed:invalid_value")
+
+
+def test_the_experiment_prompt_is_rebuilt_from_the_baseline(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    assert go(gateway, eid, Stakeholder()).phase == "done"
+    size = gateway_module.prompt_chars(adapter.calls[2])  # interview, scout, then the experiment's
+    args = (monkeypatch, "experimenting", lambda s: s.baseline is not None, (DONE, REPORT))
+    control = stop_after(*args, Stakeholder, "experiment", size - 1)
+    assert closed(control)
+    plant = stop_after(*args, Stakeholder, "experiment", size)
+    assert shows(plant, "event_malformed:invalid_value")
+
+
+# --- audit A17: the fingerprint is checked from a start envelope every log version shares ---
+
+
+class OldToolCalled(BaseModel):
+    """A tool call as ADR 0054 logged it, before `result_sha256` (ADR 0058)."""
+
+    tool_id: str
+    tool: str
+    argument: str | None
+    returned: list[str]
+    output_sha256: str
+
+
+def started_payload(recorded) -> state.EngagementStarted:
+    return state.EngagementStarted(
+        request=REQUEST,
+        request_sha256=state.request_sha256(REQUEST),
+        budget=Budget(),
+        malformed_limit=state.MALFORMED_LIMIT,
+        fingerprint=recorded,
+    )
+
+
+def old_log(monkeypatch, drop_cap: bool):
+    """A log that has already called a tool, in the old payload shape. Its start records the
+    fingerprint of the code before ADR 0058 (no prompt cap in the roles) if `drop_cap`, else the
+    current one. Built through the log's own first-event transaction."""
+    adapter = scripted(DONE, REPORT)
+    gateway = make_gateway(monkeypatch, adapter)
+    recorded = fingerprint.current(gateway.bindings(), ScoutTools.build(CORPUS), BENCH)
+    if drop_cap:
+        for binding in recorded["roles"].values():
+            del binding["max_prompt_chars"]
+    first = ("engagement:started", Actor.ENGINE, "engagement_started", started_payload(recorded))
+    eid = new_engagement_id()
+    open_log(eid, "rwc", first=first).close()
+    interviewer_done = state.PhaseDone(phase="interviewing", reason="interviewer_done")
+    old_call = OldToolCalled(
+        tool_id="t1", tool="list_documents", argument=None, returned=[], output_sha256=H
+    )
+    forge(
+        eid,
+        charge_of("interviewer", "interviewing"),
+        (f"{STEP}:proposal", "interviewer", "phase_done", interviewer_done),
+        charge_of("scout", "scouting"),
+        ("scout:scouting:0:proposal", "scout", "tool_called", old_call),
+    )
+    return eid, gateway, adapter
+
+
+def test_an_old_format_log_reports_the_fingerprint_mismatch_before_the_fold(monkeypatch):
+    # the control: the same events under the current fingerprint don't fold, so the fold still
+    # refuses the old shape; it is the order that makes the mismatch the one reported
+    eid, gateway, adapter = old_log(monkeypatch, drop_cap=False)
+    assert shows(raised(go, gateway, eid, Stakeholder()), "event_malformed:missing_field")
+    eid, gateway, adapter = old_log(monkeypatch, drop_cap=True)
+    before = head_of(eid)
+    error = raised(go, gateway, eid, Stakeholder())
+    assert shows(error, "engagement_fingerprint_mismatch:roles")
+    assert adapter.calls == [] and head_of(eid) == before
+
+
+class NoFingerprint(BaseModel):
+    request: str
+
+
+class ListFingerprint(BaseModel):
+    fingerprint: list[int]
+
+
+def test_a_start_without_its_envelope_aborts_before_the_fold(monkeypatch):
+    adapter = scripted(DONE, REPORT, EXPERIMENT, DRAFT)
+    gateway = make_gateway(monkeypatch, adapter)
+    good = started_payload({})
+    other = state.PhaseDone(phase="interviewing", reason="interviewer_done")
+    engine_actor, started = Actor.ENGINE, "engagement_started"
+    firsts = {
+        "an empty log": None,
+        "no fingerprint": ("engagement:started", engine_actor, started, NoFingerprint(request="r")),
+        "a list": ("engagement:started", engine_actor, started, ListFingerprint(fingerprint=[1])),
+        "another kind": ("engagement:started", engine_actor, "phase_done", other),
+        "another event ID": ("engagement:begun", engine_actor, started, good),
+        "another actor": ("engagement:started", Actor.INTERVIEWER, started, good),
+    }
+    for name, first in firsts.items():
+        eid = new_engagement_id()
+        open_log(eid, "rwc", first=first).close()
+        error = raised(go, gateway, eid, Stakeholder())
+        assert shows(error, "event_malformed:invalid_value"), name
+    assert adapter.calls == []
+    eid = start(gateway, REQUEST)  # the control: a real start resumes
+    assert go(gateway, eid, Stakeholder()).phase == "done"
+
+
+def test_a_closed_engagement_under_changed_code_reports_the_mismatch(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT)
+    assert go(gateway, eid, Stakeholder()).phase == "done"
+    assert closed(raised(go, gateway, eid, Stakeholder()))  # the control: the same code
+    changed = (interviewer.TEMPLATE[0] + " ", interviewer.TEMPLATE[1])
+    monkeypatch.setattr(interviewer, "TEMPLATE", changed)
+    error = raised(go, gateway, eid, Stakeholder())  # on main this was `engagement_closed`
+    assert str(error) == "engagement_fingerprint_mismatch:templates"

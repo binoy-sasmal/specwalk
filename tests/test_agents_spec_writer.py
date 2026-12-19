@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from specwalk.agents import spec_writer, state
-from specwalk.agents.gateway import Proposed, Rejected, parse
+from specwalk.agents.gateway import MAX_PROMPT_CHARS, Proposed, Rejected, fits, parse, prompt_chars
 
 H = "a" * 64
 CAP = 12_000  # the shipped cap per role (gateway.MAX_PROMPT_CHARS)
@@ -234,3 +234,27 @@ def test_a_prompt_that_cannot_fit_with_no_findings_is_returned_over_the_cap():
     text = prompt[1]["content"]
     assert spec_writer.OMITTED_NOTE in text and "[f1] evidence" not in text
     assert sum(len(m["content"]) for m in prompt) > 100  # the gateway refuses it
+
+
+def test_shown_is_the_count_messages_shows():
+    """ADR 0059: the citation check and the prompt are one computation."""
+    view = findings_view(4)
+    full = size(view, 10**9)
+    for cap, count in ((full, 4), (full - 1, 3), (100, 0)):
+        assert spec_writer.shown(view, cap) == count
+        assert spec_writer.messages(view, cap) == spec_writer._messages(view, count)
+    empty = findings_view(0)
+    assert spec_writer.shown(empty, 10**9) == 0 == len(empty.findings)  # nothing to show
+
+
+def test_shown_and_the_gateways_fits_agree_at_the_role_cap():
+    cap = MAX_PROMPT_CHARS["generator"]
+    pairs = tuple(("q" * 500, "a" * state.ANSWER_MAX) for _ in range(8))
+    big = findings_view(20, request="r" * state.REQUEST_MAX, pairs=pairs)
+    assert spec_writer.shown(big, cap) > 0  # some are shown, and the prompt fits the cap
+    prompt = spec_writer.messages(big, cap)
+    assert prompt_chars(prompt) <= cap and fits("generator", prompt)
+    hopeless = findings_view(3, request="r" * 20_000)  # past the owner's gate: shown is 0
+    prompt = spec_writer.messages(hopeless, cap)
+    assert spec_writer.shown(hopeless, cap) == 0
+    assert prompt_chars(prompt) > cap and not fits("generator", prompt)  # the gateway refuses it

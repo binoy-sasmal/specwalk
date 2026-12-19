@@ -35,11 +35,17 @@ from test_agents_engine import (
     begun,
     begun_small,
     charge,
+    charge_of,
+    closed,
     done,
     ev,
     fold,
+    forge,
+    interrupts,
+    shows,
     spent,
     stop,
+    stop_of,
 )
 
 from specwalk.agents import engine, interviewer, scout, scout_tools, spec_writer, state
@@ -1029,3 +1035,65 @@ def test_the_interviewer_at_maximum_inputs_fits_its_cap():
         gateway_module.prompt_chars(interviewer.messages(eight))
         <= (gateway_module.MAX_PROMPT_CHARS["interviewer"])
     )  # the budget's 8 questions: a ninth is never asked
+
+
+# --- audit A14 for the scout: a resume rebuilds the prompt, tool results included (ADR 0059) ---
+
+
+def scout_stop_resume(monkeypatch, cap):
+    """The interview done by a real run and a forged size stop after it: the scout's prompt then
+    holds no tool result."""
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", cap)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
+    interview_done = state.PhaseDone(phase="interviewing", reason="interviewer_done")
+    forge(
+        eid,
+        charge_of("interviewer", "interviewing"),
+        ("interviewer:interviewing:0:proposal", "interviewer", "phase_done", interview_done),
+        stop_of(),
+    )
+    return raised(go, gateway, eid), adapter
+
+
+def test_resume_checks_a_scout_prompt_too_large_stop_with_no_results(monkeypatch):
+    size = scout_first_prompt_size()
+    control, adapter = scout_stop_resume(monkeypatch, size - 1)  # it really was over the cap
+    assert closed(control) and adapter.calls == []
+    plant, adapter = scout_stop_resume(monkeypatch, size)  # it fitted: never the engine's stop
+    assert shows(plant, "event_malformed:invalid_value") and adapter.calls == []
+
+
+SCRIPT = [DONE, LIST, SEARCH, read_block(R0), REPORT]
+
+
+def three_calls_then_a_forged_charge(monkeypatch, cap):
+    """A real run under the scout `cap`, left after the third tool call with nothing open, then
+    the fourth scout charge forged: its prompt carries three results, as degraded as `cap` makes
+    them."""
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", cap)
+    eid, gateway, adapter = begin(monkeypatch, *SCRIPT)
+    real = interrupts(monkeypatch, "scouting", lambda s: len(s.tool_calls) == 3)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    monkeypatch.setitem(engine.STEPS, "scouting", real)
+    forge(eid, charge_of("scout", "scouting", n=3))
+    return eid, gateway, adapter
+
+
+def test_resume_checks_a_charge_whose_history_the_cap_degraded(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, *SCRIPT)
+    go(gateway, eid)
+    state_ = fold(events_of(eid))
+    results = tuple(engine._replay(c, TOOLS) for c in state_.tool_calls)
+    assert len(results) == 3
+    view = scout.View(REQUEST, (), results, 5, None)
+    sizes = [sum(len(m["content"]) for m in scout._messages(view, n)) for n in (0, 1, 2)]
+    assert sizes[0] < sizes[1] < sizes[2]
+    floor = sizes[0]  # the cap that leaves every result as a header: the history degraded twice
+    eid, gateway, adapter = three_calls_then_a_forged_charge(monkeypatch, floor)
+    assert go(gateway, eid).phase == "done"  # the control: the fourth prompt is exactly the cap
+    assert adapter.calls[-3][1]["content"].count(scout.OLDER_NOTE) == 3
+    assert closed(raised(go, gateway, eid))  # a real log passes every resume check
+    eid, gateway, adapter = three_calls_then_a_forged_charge(monkeypatch, floor - 1)
+    calls = len(adapter.calls)
+    assert shows(raised(go, gateway, eid), "event_malformed:invalid_value")
+    assert len(adapter.calls) == calls  # the same prompt, one character over: nothing is sent

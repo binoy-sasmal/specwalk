@@ -9,8 +9,11 @@ decides: the tools run here, the budget is checked here, every locator and searc
 names must have been returned or made by an earlier tool call, and a proposed change is checked
 against the catalogue before code measures it.
 
-Every resume replays the logged tool calls through the tools and checks each result against its
-recorded digest, before any step is taken (ADR 0058)."""
+Every resume checks, before any step is taken (ADR 0058, ADR 0059): the fingerprint, read from
+the start envelope every log version shares; then the log folds; then the logged tool calls are
+replayed through the tools against their recorded digests; then every logged prompt decision is
+checked against the prompt rebuilt from the log (a charge fitted its cap, a size stop did not, a
+draft cites only what its prompt showed); and only then is a closed engagement refused."""
 
 import hashlib
 from collections.abc import Callable
@@ -24,6 +27,7 @@ from specwalk.agents.gateway import (
     Gateway,
     Proposed,
     Rejected,
+    fits,
     record,
 )
 from specwalk.agents.log import Actor, Log, new_engagement_id, open_log
@@ -111,17 +115,22 @@ def start(
 def run(
     gateway: Gateway, engagement_id: str, ask: Ask, *, corpus: Corpus, bench: diagnostics.Bench
 ) -> Result:
-    """Run or resume an engagement until it is done or stopped. A closed one is refused."""
+    """Run or resume an engagement until it is done or stopped. A closed one is refused, after
+    the log passes every check a resume makes (ADR 0059): a `prompt_too_large` stop is always
+    terminal, so its check could never run if the refusal came first."""
     log = open_log(engagement_id, "rw")
     try:
-        state = fold(log.events())
-        if state.phase in CLOSED:
-            raise AgentRefused(Reason.ENGAGEMENT_CLOSED)
+        events = log.events()
         tools = ScoutTools.build(corpus)  # once: the tools are pure, and keep their results
         current = fingerprint.current(gateway.bindings(), tools, bench)
-        fingerprint.check(state.started.fingerprint, current)
+        # the raw envelope, before any payload model: a log from older code reports its mismatch
+        fingerprint.check(_recorded_fingerprint(events), current)
+        state = fold(events)
         for call in state.tool_calls:  # in any phase: nothing rests on a result that changed
             _replay(call, tools)
+        _check_decisions(events, tools)
+        if state.phase in CLOSED:
+            raise AgentRefused(Reason.ENGAGEMENT_CLOSED)
         while state.phase not in CLOSED:
             STEPS[state.phase](gateway, log, state, ask, tools, bench)
             state = fold(log.events())
@@ -137,6 +146,104 @@ def run(
         )
     finally:
         log.close()
+
+
+def _recorded_fingerprint(events: list) -> dict:
+    """The fingerprint the start event recorded, read from the raw envelope every log version
+    shares (actor, kind, event ID and `payload["fingerprint"]`), not through the current payload
+    models: so an old log reports the mismatch, not `missing_field` (ADR 0059, audit A17). The
+    events are chain-verified by `open_log`; anything else wrong with the start is the fold's."""
+    first = events[0] if events else None
+    envelope = first is not None and (str(first.actor), first.kind, first.event_id) == (
+        "engine",
+        "engagement_started",
+        "engagement:started",
+    )
+    recorded = first.payload.get("fingerprint") if envelope and first is not None else None
+    if not isinstance(recorded, dict):
+        raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+    return recorded
+
+
+def _check_decisions(events: list, tools: ScoutTools) -> None:
+    """Every logged prompt decision against the prompt rebuilt from the log before it (ADR 0059,
+    audit A14 and A16): a charge only if its prompt fitted the cap, a `prompt_too_large` stop only
+    if it did not, a draft only if it cites findings its prompt showed. The fold is size-blind;
+    this is the check that makes a resumed log one the engine could have written."""
+    for index, event in enumerate(events):
+        stopped = (
+            event.kind == "engagement_stopped" and event.payload["reason"] == "prompt_too_large"
+        )
+        if event.kind not in ("model_call_charged", "spec_drafted") and not stopped:
+            continue
+        # shortcut: quadratic prefix folds; the call budgets bound a log to about 150 events;
+        # switch to a states() generator if budgets grow
+        actor, prompt, shown = _prompt(fold(events[:index]), tools)
+        if event.kind == "model_call_charged":
+            ok = fits(actor.value, prompt)
+        elif stopped:
+            ok = not fits(actor.value, prompt)
+        else:
+            cited = {
+                i for requirement in event.payload["requirements"] for i in requirement["findings"]
+            }
+            ok = cited <= shown
+        if not ok:
+            raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+
+
+def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]], frozenset[str]]:
+    """The next model call of a proposer phase: its actor, its messages and the finding IDs they
+    show (none outside specifying). The one builder for the live step and the resume check, so
+    they cannot drift."""
+    budget = state.started.budget
+    stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
+    if stage == "interviewing":
+        view = interviewer.View(
+            request=state.started.request,
+            transcript=state.transcript,
+            left=budget.stakeholder_questions - state.questions_asked,
+            rejections=state.rejections,
+        )
+        return Actor.INTERVIEWER, interviewer.messages(view), frozenset()
+    if stage == "scouting":
+        results = scout.View(
+            request=state.started.request,
+            transcript=state.transcript,
+            results=tuple(_replay(call, tools) for call in state.tool_calls),
+            tools_left=budget.tool_calls - len(state.tool_calls),
+            rejection=state.last_rejection,
+        )
+        return (
+            Actor.SCOUT,
+            scout.messages(results, MAX_PROMPT_CHARS[Actor.SCOUT.value]),
+            frozenset(),
+        )
+    if stage == "experimenting":
+        base = state.baseline
+        if base is None:  # the fold has ruled this out: a call needs the baseline first
+            raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+        asked = experiment.View(
+            top_k=base.config.retrieval_top_k,
+            bm25_weight=base.config.bm25_weight,
+            dense_weight=base.config.dense_weight,
+            hits=base.hits,
+            total=base.total,
+            top_k_cap=int(config.CAPS["retrieval_top_k"]),
+            bm25_cap=float(config.CAPS["bm25_weight"]),
+            rejection=state.last_rejection,
+        )
+        return Actor.EXPERIMENT, experiment.messages(asked), frozenset()
+    report = data_report(state, tools)  # also checks every seen locator against the index
+    written = spec_writer.View(
+        request=state.started.request,
+        transcript=state.transcript,
+        findings=tuple((f.id, f.finding.kind, f.finding.claim) for f in report.findings),
+        rejection=state.last_rejection,
+    )
+    cap = MAX_PROMPT_CHARS[Actor.GENERATOR.value]
+    ids = frozenset(ident for ident, _, _ in written.findings[: spec_writer.shown(written, cap)])
+    return Actor.GENERATOR, spec_writer.messages(written, cap), ids
 
 
 def _stop(log: Log, reason: str, counter: str | None = None) -> None:
@@ -173,17 +280,12 @@ def _interview(
         record(log, "interviewing:done", Actor.ENGINE, "phase_done", done)
         return
     step = step_id("interviewer", "interviewing", state.outcomes)
-    view = interviewer.View(
-        request=state.started.request,
-        transcript=state.transcript,
-        left=budget.stakeholder_questions - state.questions_asked,
-        rejections=state.rejections,
-    )
+    _, prompt, _ = _prompt(state, tools)
     outcome = gateway.propose(
         log,
         Actor.INTERVIEWER,
         step,
-        interviewer.messages(view),
+        prompt,
         interviewer.Proposal,
         state,
         budget.interview_calls,
@@ -265,14 +367,7 @@ def _scout(
     if state.rejections >= state.started.malformed_limit:
         return _stop(log, "malformed_limit")
     step = step_id("scout", "scouting", state.outcomes)
-    view = scout.View(
-        request=state.started.request,
-        transcript=state.transcript,
-        results=tuple(_replay(call, tools) for call in state.tool_calls),
-        tools_left=budget.tool_calls - len(state.tool_calls),
-        rejection=state.last_rejection,
-    )
-    prompt = scout.messages(view, MAX_PROMPT_CHARS[Actor.SCOUT.value])
+    _, prompt, _ = _prompt(state, tools)
     outcome = gateway.propose(
         log, Actor.SCOUT, step, prompt, scout.Proposal, state, budget.scout_calls
     )
@@ -414,21 +509,12 @@ def _experiment(
     if state.rejections >= state.started.malformed_limit:
         return _stop(log, "malformed_limit")
     step = step_id("experiment", "experimenting", state.outcomes)
-    view = experiment.View(
-        top_k=base.config.retrieval_top_k,
-        bm25_weight=base.config.bm25_weight,
-        dense_weight=base.config.dense_weight,
-        hits=base.hits,
-        total=base.total,
-        top_k_cap=int(config.CAPS["retrieval_top_k"]),
-        bm25_cap=float(config.CAPS["bm25_weight"]),
-        rejection=state.last_rejection,
-    )
+    _, prompt, _ = _prompt(state, tools)
     outcome = gateway.propose(
         log,
         Actor.EXPERIMENT,
         step,
-        experiment.messages(view),
+        prompt,
         experiment.Proposal,
         state,
         budget.experiment_calls,
@@ -475,17 +561,12 @@ def _specify(
     if state.rejections >= state.started.malformed_limit:
         return _stop(log, "malformed_limit")
     step = step_id("generator", "specifying", state.outcomes)
-    view = spec_writer.View(
-        request=state.started.request,
-        transcript=state.transcript,
-        findings=tuple((f.id, f.finding.kind, f.finding.claim) for f in report.findings),
-        rejection=state.last_rejection,
-    )
+    _, prompt, shown = _prompt(state, tools)
     outcome = gateway.propose(
         log,
         Actor.GENERATOR,
         step,
-        spec_writer.messages(view, MAX_PROMPT_CHARS[Actor.GENERATOR.value]),
+        prompt,
         spec_writer.Draft,
         state,
         state.started.budget.spec_calls,
@@ -500,7 +581,7 @@ def _specify(
     elif isinstance(outcome, Proposed):
         draft, sha = outcome.proposal, outcome.output_sha256
         cited = {ident for requirement in draft.requirements for ident in requirement.findings}
-        if not cited <= {f.id for f in report.findings}:
+        if not cited <= shown:  # a finding its prompt hid is as unknown as one the report lacks
             return _reject(log, actor, step, "finding_unknown", None, sha)
         payload = {**draft.model_dump(mode="json"), "output_sha256": sha}
         drafted = validated(SpecDrafted, payload, Reason.EVENT_MALFORMED, error=AgentAborted)

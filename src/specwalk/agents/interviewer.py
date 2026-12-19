@@ -3,11 +3,11 @@
 A proposer: it builds the prompt and names the schema, and never parses, calls or records. The
 gateway parses the model's output against `Proposal`; code decides what happens next."""
 
-from typing import Annotated, Literal, NamedTuple
+from typing import Literal, NamedTuple
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, model_validator
 
-from specwalk.agents.errors import STRICT
+from specwalk.agents.errors import STRICT, Question
 
 SYSTEM = (
     "You interview one stakeholder to understand a vague request for an AI feature, so that a "
@@ -39,11 +39,11 @@ class Proposal(BaseModel):
     model_config = STRICT
 
     action: Literal["ask", "done"]
-    question: Annotated[str, Field(min_length=1, max_length=500)] | None = None
+    question: Question | None = None
 
     @model_validator(mode="after")
     def _shape(self) -> "Proposal":
-        if self.action == "ask" and (self.question is None or not self.question.strip()):
+        if self.action == "ask" and self.question is None:
             raise ValueError("ask needs a question")
         if self.action == "done" and self.question is not None:
             raise ValueError("done takes no question")

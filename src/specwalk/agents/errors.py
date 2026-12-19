@@ -1,22 +1,38 @@
 """Reason codes and errors of the agents package (ADR 0050).
 
 Every message is a fixed `code` or `code:detail` from a closed map, never a path, an answer, a
-model output or corpus text. Raise outside any `except`, so nothing hangs off `__context__`."""
+model output or corpus text. Raise outside any `except`, so nothing hangs off `__context__`.
+It also holds the payload types a proposer and `state.py` share, which neither may import from
+the other (the architecture test): one definition, so the two can't drift (ADR 0059)."""
 
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import Annotated
+
+from pydantic import AfterValidator, Field
 
 from specwalk.rag.config import STRICT, canonical_json, validated
 
 __all__ = [
     "DETAILS",
     "STRICT",
+    "Question",
     "AgentAborted",
     "AgentRefused",
     "Reason",
     "canonical_json",
     "validated",
 ]
+
+
+def _nonblank(text: str) -> str:
+    if not text.strip():
+        raise ValueError("blank")
+    return text
+
+
+# the interviewer's question, as proposed and as logged: 1 to 500 characters, not blank
+Question = Annotated[str, Field(min_length=1, max_length=500), AfterValidator(_nonblank)]
 
 
 class Reason(StrEnum):
@@ -27,7 +43,9 @@ class Reason(StrEnum):
     ENGAGEMENT_UNKNOWN = "engagement_unknown"  # a well-formed handle with no log
     ENGAGEMENT_ID_MALFORMED = "engagement_id_malformed"
     PROPOSAL_MALFORMED = "proposal_malformed"  # model output isn't JSON or fails its schema
-    EVENT_MALFORMED = "event_malformed"  # a stored payload, kind or sequence fails the fold
+    # a stored payload, kind or sequence fails the fold, or a logged decision (a charge, a size
+    # stop, a draft's citations) contradicts the prompt the engine rebuilds on resume (ADR 0059)
+    EVENT_MALFORMED = "event_malformed"
     ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"  # a resume under changes
     ANSWER_MALFORMED = "answer_malformed"  # the stakeholder's answer isn't 1..500 characters
     MODEL_CALL_UNEXPECTED = "model_call_unexpected"  # a non-LLM exception in the call window
@@ -47,7 +65,9 @@ class Reason(StrEnum):
     INTERVENTION_UNSUPPORTED = "intervention_unsupported"  # a catalogue row that can't run in v0.1
     EXPERIMENT_INVALID = "experiment_invalid"  # a runnable row, a value that breaks its rule
     # refused, recorded as `proposal_rejected` and never raised (ADR 0056)
-    FINDING_UNKNOWN = "finding_unknown"  # a spec draft cites a finding ID the report lacks
+    # a spec draft cites a finding ID its prompt did not show (ADR 0059; ADR 0056: one the
+    # report lacks, which is a subset)
+    FINDING_UNKNOWN = "finding_unknown"
 
 
 _SHAPE = frozenset({"unknown_field", "missing_field", "invalid_value"})
