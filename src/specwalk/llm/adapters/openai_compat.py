@@ -100,13 +100,18 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return dict(pairs)
 
 
+def _finite(constant: str) -> object:
+    raise ValueError("not JSON")  # NaN, Infinity or -Infinity: the caller maps it to a fixed code
+
+
 def _parse(data: bytes) -> Completion:
-    """Exactly one choice, no repeated key anywhere, and a finish reason from the closed set. A
-    reply that fits none of that is not read as if it did (audit A04). Provider metadata (`id`,
-    `usage`, `x_groq`, `message.reasoning`) is allowed and never kept."""
+    """Exactly one choice, no repeated key anywhere, no `NaN` or `Infinity` anywhere (audit A20),
+    and a finish reason from the closed set. A reply that fits none of that is not read as if it
+    did (audit A04). Provider metadata (`id`, `usage`, `x_groq`, `message.reasoning`) is allowed
+    and never kept."""
     text, finish, ok = "", "", False
     try:
-        choices = json.loads(data, object_pairs_hook=_unique)["choices"]
+        choices = json.loads(data, object_pairs_hook=_unique, parse_constant=_finite)["choices"]
         if isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict):
             message, finish = choices[0]["message"], choices[0]["finish_reason"]
             content = message["content"]  # a TypeError if the message is not a mapping

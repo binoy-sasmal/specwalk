@@ -196,7 +196,7 @@ _Avoid_: Session, run (a run is a RAG run)
 `runs/<engagement_id>/spec.md`, written by `Log.write_spec` once an engagement's experiment is measured. Code writes every number, locator, fingerprint and hash of it from the log; the generator model writes only the goal, the requirements and the open questions, which are labelled as not checked. It is not the section 11 evaluation and makes no research claim (ADR 0056).
 
 **Spec draft**:
-The `spec_drafted` event: the generator's goal, requirements (each citing finding IDs `f1`.. of the data report) and open questions, as STRICT JSON. Its prose holds no number (a digit is allowed only right after a letter or `_`), and a cited ID the report lacks is refused (`finding_unknown`). Replay re-renders `spec.md` from it with no model call (ADR 0056).
+The `spec_drafted` event: the generator's goal, requirements (each citing finding IDs `f1`.. of the data report) and open questions, as STRICT JSON. Its prose holds no number (a digit is allowed only right after a letter or `_`), and a cited ID its prompt did not show (the report lacks it, or the prompt hid it to fit the cap) is refused (`finding_unknown`; a resume checks a logged draft the same way, ADR 0059). Replay re-renders `spec.md` from it with no model call (ADR 0056).
 
 **Event log**:
 The append-only SQLite file `runs/<engagement_id>/events.sqlite`: every event an engagement recorded, each with a sequence number, a unique event ID, the head it was proposed against and a place in a hash chain. State is a pure fold of it. SQLite triggers refuse UPDATE and DELETE (ADR 0050).
@@ -391,4 +391,7 @@ What an in-memory retrieval measurement was made with: corpus, parser, chunker, 
 The SHA-256, in `tool_called.result_sha256`, of the canonical JSON of the raw locators and capped texts a scout tool gave (ADR 0058). It binds a logged call to the text the model was shown. Every resume replays each logged call and aborts `event_malformed:invalid_value` if the locators or the digest differ. The tool's name and argument are bound by the event, not by the digest.
 
 **Prompt cap**:
-The most characters one request to a role's model may hold (12 000, `gateway.MAX_PROMPT_CHARS`), checked before the call is charged and fingerprinted in `roles` (ADR 0058). It bounds one request, not throughput, and counts characters as a proxy for tokens at roughly 3 to 1. The scout drops the text of older results to fit it; a prompt still over it is `engagement_stopped{prompt_too_large}`.
+The most characters one request to a role's model may hold (12 000, `gateway.MAX_PROMPT_CHARS`), checked before the call is charged and fingerprinted in `roles` (ADR 0058). It bounds one request, not throughput, and counts characters as a proxy for tokens at roughly 3 to 1. The scout drops the text of older results to fit it; a prompt still over it is `engagement_stopped{prompt_too_large}`. Every resume rebuilds the prompt of each logged charge and size stop and checks it both ways: a charge fitted, a stop did not (ADR 0059).
+
+**Start envelope**:
+What every version of an event log shares about its first event: actor `engine`, kind `engagement_started`, event ID `engagement:started` and a `fingerprint` that is a dict in the payload. A resume reads only these, from the raw event, to check the fingerprint before the fold applies the current payload models, so a log from older code reports what changed and not `missing_field` (ADR 0059).

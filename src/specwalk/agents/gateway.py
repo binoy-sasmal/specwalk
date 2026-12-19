@@ -47,6 +47,12 @@ def prompt_chars(messages: list[dict[str, str]]) -> int:
     return sum(len(m["content"]) for m in messages)
 
 
+def fits(role: str, messages: list[dict[str, str]]) -> bool:
+    """The prompt is within its role's cap. The one test: `propose` before a charge, and the
+    engine on resume, for every logged charge and size stop (ADR 0059)."""
+    return prompt_chars(messages) <= MAX_PROMPT_CHARS[role]
+
+
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -137,13 +143,14 @@ class Gateway:
         """Charge, call, parse. A call already charged without an outcome is a replay: it is
         repeated without a budget or size check or a new charge (ADR 0050, the uncounted call).
         A prompt over its role's cap is refused before the charge: it is built from the log and
-        the cap, so a replay of a charged call already passed."""
+        the cap, so a replayed open call already passed, and the engine verifies that on resume
+        by rebuilding the prompt of every logged charge (ADR 0059)."""
         k = state.aborts
         call_id = f"{step}:call:{k}"
         if not state.open_call:
             if state.charges >= limit:
                 return BUDGET_EXHAUSTED
-            if prompt_chars(messages) > MAX_PROMPT_CHARS[actor.value]:
+            if not fits(actor.value, messages):
                 return PROMPT_TOO_LARGE
             record(log, call_id, actor, "model_call_charged", ModelCallCharged(step_id=step, k=k))
         completion, failure, caught = None, None, None

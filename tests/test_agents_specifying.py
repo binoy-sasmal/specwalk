@@ -29,13 +29,29 @@ from support_agents import (
     scripted,
     search,
 )
-from test_agents_engine import STARTED, H, begun_small, charge, done, ev, fold, spent, stop
+from test_agents_engine import (
+    STARTED,
+    H,
+    begun_small,
+    charge,
+    charge_of,
+    done,
+    ev,
+    fold,
+    forge,
+    interrupts,
+    shows,
+    spent,
+    stop,
+)
 from test_agents_experimenting import BASELINE_EVENT, measured, xcharge, xpropose
 from test_agents_scouting import FINDINGS, R0, SCOUT_DONE, evidence, found, gap, scharge, tool
 
-from specwalk.agents import engine, fingerprint, spec_md, spec_writer
+from specwalk.agents import engine, fingerprint, spec_md, spec_writer, state
+from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted
 from specwalk.agents.log import Log, open_log
+from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import Budget
 from specwalk.llm.base import LlmAborted, ProviderUnavailable
 from specwalk.llm.base import Reason as LlmReason
@@ -620,3 +636,76 @@ def test_the_residual_zero_findings_stop_stays_coded(monkeypatch):
     assert (result.phase, result.reason) == ("stopped", "prompt_too_large")
     assert events_of(eid)[-1].payload == {"reason": "prompt_too_large", "counter": None}
     assert len(adapter.calls) == 4  # interview, search, report, experiment: never the spec's
+
+
+# --- audit A16: a draft cites only the findings its prompt showed (ADR 0059) ---
+
+
+def full_prompt_size(monkeypatch, script=TWO) -> int:
+    eid, gateway, adapter = begin(monkeypatch, *script, EXPERIMENT, DRAFT)
+    assert go(gateway, eid).phase == "done"
+    return gateway_module.prompt_chars(adapter.calls[-1])
+
+
+# a long second claim: hiding f2 frees more room than the retry's note takes
+WORDY = {**gap("t1"), "claim": "nothing said " * 20}
+LONG_TWO = [DONE, search("quietHours"), report(evidence(R0, claim="a claim"), WORDY)]
+
+
+def test_a_draft_citing_a_hidden_finding_is_refused(monkeypatch):
+    size = full_prompt_size(monkeypatch, LONG_TWO)  # both findings fit exactly: the control's cap
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "generator", size)
+    eid, gateway, _ = begin(monkeypatch, *LONG_TWO, EXPERIMENT, draft("f2"))
+    assert go(gateway, eid).phase == "done" and "proposal_rejected" not in kinds(eid)
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "generator", size - 1)  # f2 is hidden
+    eid, gateway, adapter = begin(monkeypatch, *LONG_TWO, EXPERIMENT, draft("f2"), draft("f1"))
+    assert go(gateway, eid).phase == "done"
+    assert spec_writer.OMITTED_NOTE in adapter.calls[-2][1]["content"]  # the first draft's prompt
+    (refused,) = [e for e in events_of(eid) if e.kind == "proposal_rejected"]
+    assert refused.payload["code"] == "finding_unknown" and refused.payload["detail"] is None
+    assert "- f2 (gap): searches t1" in spec_path(eid).read_text(encoding="utf-8")  # still listed
+
+
+def forged_draft(eid, *cites):
+    requirement = state.Requirement(text="Offer a starter set.", findings=list(cites))
+    drafted = state.SpecDrafted(
+        goal="Suggest defaults.", requirements=[requirement], open_questions=[], output_sha256=H
+    )
+    forge(eid, ("generator:specifying:0:proposal", "generator", "spec_drafted", drafted))
+
+
+def test_resume_refuses_a_logged_draft_citing_a_hidden_finding(monkeypatch):
+    size = full_prompt_size(monkeypatch)
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "generator", size - 1)  # f2 is hidden
+    for cite, expected in (("f1", "done"), ("f2", "malformed")):  # the control, then the plant
+        eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, KeyboardInterrupt())
+        assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)  # the call is left open
+        forged_draft(eid, cite)
+        calls, before = len(adapter.calls), len(events_of(eid))
+        if expected == "done":
+            assert go(gateway, eid).phase == "done" and spec_path(eid).exists()
+        else:
+            error = raised(go, gateway, eid)
+            assert shows(error, "event_malformed:invalid_value")
+            assert not spec_path(eid).exists() and len(events_of(eid)) == before
+        assert len(adapter.calls) == calls  # the draft was logged: no call either way
+
+
+def test_resume_checks_a_generator_charge_against_the_cap_with_no_finding_shown(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    assert go(gateway, eid).phase == "done"
+    reported = engine.data_report(fold(events_of(eid)[:-3]), ScoutTools.build(CORPUS))
+    findings = tuple((f.id, f.finding.kind, f.finding.claim) for f in reported.findings)
+    view = spec_writer.View(request=REQUEST, transcript=(), findings=findings, rejection=None)
+    zero = gateway_module.prompt_chars(spec_writer._messages(view, 0))
+    for cap, expected in ((zero, "done"), (zero - 1, "malformed")):  # the control, then the plant
+        monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "generator", cap)
+        eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+        real = interrupts(monkeypatch, "specifying")  # left after experiment_measured, none open
+        assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+        monkeypatch.setitem(engine.STEPS, "specifying", real)
+        forge(eid, charge_of("generator", "specifying"))
+        if expected == "done":
+            assert go(gateway, eid).phase == "done"
+        else:
+            assert shows(raised(go, gateway, eid), "event_malformed:invalid_value")

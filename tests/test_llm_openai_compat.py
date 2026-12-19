@@ -278,6 +278,23 @@ def test_malformed_responses_abort_without_quoting(monkeypatch, data):
     assert_no_sentinel("SENTINEL-weird", exc=caught.value)
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_a_non_finite_constant_anywhere_aborts(monkeypatch, constant):
+    """Audit A20: Python's decoder takes these non-JSON literals unless told not to, here in
+    provider metadata the parser never reads."""
+
+    def body(value: str) -> bytes:
+        return ('{"choices": [' + json.dumps(CHOICE) + '], "usage": {"x": ' + value + "}}").encode()
+
+    stub(monkeypatch, data=body("0"))
+    assert complete().text == "the answer"  # the control: the same body, a finite number
+    stub(monkeypatch, data=body(constant))
+    with pytest.raises(LlmAborted) as caught:
+        complete()
+    assert caught.value.reason is Reason.PROVIDER_RESPONSE_MALFORMED
+    assert_no_sentinel(constant, exc=caught.value)
+
+
 @pytest.mark.parametrize(
     "bad", ["SENTINEL-key\n", "SENTINEL key", "SENTINEL-k\u00e9y", "SENTINEL\r\nX: y"]
 )

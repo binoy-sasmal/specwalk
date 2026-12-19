@@ -6,7 +6,13 @@
 model, an event the phase doesn't allow, a broken sequence, base or respondent, a call or a stop
 the engine would not have made, a broken ID or step sequence, a citation no earlier tool call
 made, or an empty log is `event_malformed:<detail>`. The fold has no corpus: that a logged
-locator exists in the index, and that its result is the one logged, is the engine's replay check."""
+locator exists in the index, and that its result is the one logged, is the engine's replay check.
+
+The fold is size-blind: it does not judge the size of a prompt or what a prompt showed. That a
+logged charge fitted its cap, that a logged `prompt_too_large` stop did not, and that a draft
+cites only the findings its prompt showed are the engine's resume checks (ADR 0059, audit A14
+and A16), which rebuild the prompt. In `src` only the engine calls `fold`; any other reader gets
+no size check."""
 
 import hashlib
 import re
@@ -23,7 +29,7 @@ from pydantic import (
     model_validator,
 )
 
-from specwalk.agents.errors import DETAILS, STRICT, AgentAborted, Reason, validated
+from specwalk.agents.errors import DETAILS, STRICT, AgentAborted, Question, Reason, validated
 from specwalk.rag import config
 from specwalk.rag.config import RagConfig
 
@@ -139,7 +145,7 @@ class QuestionAsked(BaseModel):
     model_config = STRICT
 
     question_id: _ID
-    question: Annotated[str, Field(min_length=1, max_length=500)]
+    question: Question  # the interviewer's rule, one definition (ADR 0059, audit A14)
     output_sha256: _Hash
 
 
@@ -548,7 +554,8 @@ def _would_call(state: State) -> bool:
 
 
 def _may_charge(state: State) -> bool:
-    """The engine would charge a call now (ADR 0058, audit A01)."""
+    """The engine would charge a call now (ADR 0058, audit A01), whatever the size of its prompt:
+    the fold is size-blind, and the engine's resume check judges the prompt (ADR 0059)."""
     stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
     limit = getattr(state.started.budget, COUNTER[stage])
     return _would_call(state) and state.charges < limit
@@ -558,7 +565,7 @@ def fold(events: Iterable[Any]) -> State:
     """The state after `events`, or `event_malformed:<detail>`. Besides the phase rules, each
     event must carry the next `seq`, a `base_seq` one below it, and its own respondent: the
     terminal for an answer, none for anything else. The log's own check says the same on open;
-    the fold doesn't trust it (audit A01)."""
+    the fold doesn't trust it (audit A01). It is size-blind (see the module docstring)."""
     state: State | None = None
     for event in events:
         model = PAYLOADS.get(event.kind)

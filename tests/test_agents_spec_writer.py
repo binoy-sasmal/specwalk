@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from specwalk.agents import spec_writer, state
-from specwalk.agents.gateway import Proposed, Rejected, parse
+from specwalk.agents.gateway import MAX_PROMPT_CHARS, Proposed, Rejected, fits, parse, prompt_chars
 
 H = "a" * 64
 CAP = 12_000  # the shipped cap per role (gateway.MAX_PROMPT_CHARS)
@@ -228,9 +228,56 @@ def test_at_maximum_inputs_the_prompt_fits_and_is_not_stopped():
     assert size(none, CAP) <= CAP
 
 
+FLOORS = {"finding_unknown": 11_407, "proposal_malformed": 11_423}  # of 12 000
+
+
+@pytest.mark.parametrize("rejection", ["finding_unknown", "proposal_malformed"])
+def test_the_worst_case_retry_prompt_fits_with_every_finding_hidden(rejection):
+    """ADR 0059: a draft citing a hidden finding is refused and retried with a note. At the
+    default budget (8 questions), every input at its maximum and 20 findings reported, the
+    prompt with every finding hidden (`OMITTED_NOTE` in place of `(none)`) is the floor the
+    degrading rule falls to, and it fits under the longest note. The prompt the engine builds is
+    never larger than that floor or over the cap."""
+    pairs = tuple(("q" * 500, "a" * state.ANSWER_MAX) for _ in range(8))
+    view = findings_view(20, request="r" * state.REQUEST_MAX, pairs=pairs)._replace(
+        rejection=rejection
+    )
+    floor = spec_writer._messages(view, 0)  # every finding hidden
+    assert spec_writer.OMITTED_NOTE in floor[1]["content"]
+    assert spec_writer.note(rejection) in floor[1]["content"]
+    assert prompt_chars(floor) <= CAP and fits("generator", floor)
+    assert prompt_chars(floor) == FLOORS[rejection]  # measured: the figures ADR 0059 gives
+    prompt = spec_writer.messages(view, CAP)
+    assert prompt_chars(prompt) <= CAP and fits("generator", prompt)
+
+
 def test_a_prompt_that_cannot_fit_with_no_findings_is_returned_over_the_cap():
     view = findings_view(3, request="r" * 5_000)  # more than the owner's gate allows
     prompt = spec_writer.messages(view, 100)
     text = prompt[1]["content"]
     assert spec_writer.OMITTED_NOTE in text and "[f1] evidence" not in text
     assert sum(len(m["content"]) for m in prompt) > 100  # the gateway refuses it
+
+
+def test_shown_is_the_count_messages_shows():
+    """ADR 0059: the citation check and the prompt are one computation."""
+    view = findings_view(4)
+    full = size(view, 10**9)
+    for cap, count in ((full, 4), (full - 1, 3), (100, 0)):
+        assert spec_writer.shown(view, cap) == count
+        assert spec_writer.messages(view, cap) == spec_writer._messages(view, count)
+    empty = findings_view(0)
+    assert spec_writer.shown(empty, 10**9) == 0 == len(empty.findings)  # nothing to show
+
+
+def test_shown_and_the_gateways_fits_agree_at_the_role_cap():
+    cap = MAX_PROMPT_CHARS["generator"]
+    pairs = tuple(("q" * 500, "a" * state.ANSWER_MAX) for _ in range(8))
+    big = findings_view(20, request="r" * state.REQUEST_MAX, pairs=pairs)
+    assert spec_writer.shown(big, cap) > 0  # some are shown, and the prompt fits the cap
+    prompt = spec_writer.messages(big, cap)
+    assert prompt_chars(prompt) <= cap and fits("generator", prompt)
+    hopeless = findings_view(3, request="r" * 20_000)  # past the owner's gate: shown is 0
+    prompt = spec_writer.messages(hopeless, cap)
+    assert spec_writer.shown(hopeless, cap) == 0
+    assert prompt_chars(prompt) > cap and not fits("generator", prompt)  # the gateway refuses it
