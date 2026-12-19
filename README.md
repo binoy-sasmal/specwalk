@@ -19,7 +19,7 @@ You are the stakeholder. `specwalk discover` reads a request you wrote, then:
 3. **Experiments**: code measures one retrieval setting on your own question set, an experiment model proposes one typed change (a larger `retrieval_top_k` or a higher `bm25_weight`), code checks and measures it, and the verdict is `improved`, `unchanged` or `worse`.
 4. **Specifies**: a generator model drafts the goal, requirements and open questions, and code renders `runs/<id>/spec.md`, writing every number of the data coverage, experiment and provenance sections itself.
 
-Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server, the supervisor and the golden evaluation set are not in v0.1 (ADR 0052 "Deferred", ADR 0056 "Deferred"). The decisions behind this slice are ADRs 0050, 0052 and 0054 to 0061 in [`docs/adr/`](docs/adr/).
+Every model call sends the request, your answers and excerpts of the docs to Groq. Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server and the supervisor are not in v0.1 (ADR 0052 "Deferred", ADR 0056 "Deferred"), and neither is the golden evaluation set. The decisions behind this slice are ADRs 0050, 0052 and 0054 to 0061 in [`docs/adr/`](docs/adr/).
 
 ## Setup
 
@@ -52,7 +52,7 @@ uv run python -c "from huggingface_hub import snapshot_download; snapshot_downlo
 uv run specwalk stage-a embedding-check
 ```
 
-The second command is offline: it checks the local files against the record. (The single quotes inside double quotes work in PowerShell and bash, not in `cmd.exe`.) Missing or changed files give `aborted: embedding_files_unbound:model_file_missing` or `:model_file_differs`.
+The second command is offline: it checks the local files against the record. Missing or changed files give `aborted: embedding_files_unbound:model_file_missing` or `:model_file_differs`.
 
 > **Do not run `specwalk stage-a embedding`.** It is the one-time stage A step: it rewrites `manifests/embedding.json` and `attempts.jsonl`, contacts GitHub and Hugging Face, and refuses a model folder that is not empty.
 
@@ -72,7 +72,7 @@ Run it from the repository root, in a real terminal. If stdin or stdout is not a
 
 **The demo gate.** `demo/` is read through the source gate (`rag/sources.py`), which accepts a demo file only as the commit at `HEAD` holds it (ADR 0057, ADR 0060, ADR 0061):
 - The gate returns `HEAD`'s blob, read with `ls-tree` and `cat-file` after a `config` check. It runs no filter or textconv and reads no `.gitattributes`, `core.autocrlf` or `-text`. Commit your edits first, or the run is refused with `refused: demo_not_committed`.
-- Line endings: a CRLF, mixed-ending or no-final-newline save of an LF blob passes. A CRLF blob saved as LF, a lone CR, a BOM or any other changed byte is refused as `demo_not_committed`.
+- Line endings: a save that differs from the blob only in CRLF line endings passes (mixed endings included). Adding or dropping a final newline is an edit. A CRLF blob saved as LF, a lone CR, a BOM or any other changed byte is refused as `demo_not_committed`.
 - A symlink or junction anywhere below the repository root on the path, or a path whose letter case differs from the tracked one (this matters on Windows), is `demo_not_committed`.
 - The path is relative to your current folder, so run from the repository root. From another folder the path reads as `source_unknown` or `source_unreadable`.
 - A partial clone aborts with `aborted: demo_partial_clone`, before any object is read, on every git version. That means a repository with `extensions.partialclone`, any `remote.<name>.promisor` that is not one of git's false spellings (`false`, `no`, `off`, `0`), or any `remote.<name>.partialclonefilter`, whatever its value. Use a full clone: this is a repository fault, not a git fault.
@@ -100,9 +100,9 @@ The CLI prints its own hint as `specwalk discover --resume <id>`: add `uv run` i
 
 - You can resume after Ctrl-C, after end of input at an answer prompt (`aborted: answer_input_closed`, which prints no hint), after `provider_rate_limited`, or after any other model-call abort. The handle is on the `engagement:` line.
 - A resume runs the startup again (the handle check, the corpus, the question file, the embedder and the question mapping; not the request file) and then checks the log in this order: the fingerprint of the code, corpus, question file and prompt cap; the fold of the log; a replay of every logged tool call; a check of every logged prompt decision; the closed refusal; and the re-measure.
-- A log written by a different build of the code, or under a changed corpus, question file or prompt cap, fails with `aborted: engagement_fingerprint_mismatch:<field>`. This applies to closed engagements too. A log whose hash chain or schema is broken fails with `aborted: event_log_corrupt:<detail>`, one that cannot be opened with `aborted: event_log_unreadable`, and a chain-valid log that is inconsistent (a recorded measurement, tool result or decision the code does not reproduce) with `aborted: event_malformed:<detail>`. A well-formed handle with no log is `aborted: engagement_unknown`. After any of these, start a new engagement.
+- A log written by a different build of the code, or under a changed corpus, question file, prompt cap, model registry or embedder (or anything else the fingerprint records), fails with `aborted: engagement_fingerprint_mismatch:<field>`. This applies to closed engagements too. A log whose hash chain or schema is broken fails with `aborted: event_log_corrupt:<detail>`, one that cannot be opened with `aborted: event_log_unreadable`, and a chain-valid log that is inconsistent (a recorded measurement, tool result or decision the code does not reproduce) with `aborted: event_malformed:<detail>`. A well-formed handle with no log is `aborted: engagement_unknown`. After any of these, start a new engagement.
 - A done or stopped engagement whose log is intact is refused with `refused: engagement_closed`. A stop is terminal and writes no spec. A closed resume still loads the embedder, but never embeds the corpus.
-- After the baseline is logged, a resume that is not closed measures the baseline again (and the candidate, if one is logged) before its first step. This embeds the corpus once per resume and prints `embedding: n/m` lines, so a Ctrl-C or a rate limit after the scout phase makes the next resume start with a long pass that looks silent between lines. The cost with the real embedder is minutes and is unmeasured. A resume during the interview or the scout phase does not embed.
+- After the baseline is logged, a resume that is not closed measures the baseline again (and the candidate, if its measurement is logged) before its first step. This embeds the corpus once per resume and prints `embedding: n/m` lines, so a Ctrl-C or a rate limit after the scout phase makes the next resume start with a long pass that looks silent between lines. The cost with the real embedder is minutes and is unmeasured. A resume during the interview or the scout phase does not embed.
 - The re-measure expects the same hits. On other hardware, another ONNX version or other threading, a near-tie can flip, and the resume aborts with `aborted: event_malformed:invalid_value`. That is terminal for the engagement, and a forged log gives the same message. The remedy is a new engagement (ADR 0061).
 - `provider_rate_limited` is resumable, but each one spends one more charged call (ADR 0057).
 
