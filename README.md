@@ -79,7 +79,7 @@ Run it from the repository root, in a real terminal. If stdin or stdout is not a
 - A git step that fails (`config`, `ls-tree` or `cat-file`) aborts with `aborted: demo_git_failed`.
 
 **Startup order** (`cli.py`), before any model call:
-1. Terminal check, then the request gate (a new run only: the demo gate, then size and blank checks).
+1. Terminal check. A new run then reads the request through the demo gate and checks its size; a resume checks the handle instead (`engagement_id_malformed`).
 2. The corpus (`corpus_missing`).
 3. The question file through the demo gate.
 4. The embedder is loaded and checked against `manifests/embedding.json`. Loading does not embed anything.
@@ -99,8 +99,8 @@ uv run specwalk discover --resume run-eng-<26 hex>
 The CLI prints its own hint as `specwalk discover --resume <id>`: add `uv run` in front.
 
 - You can resume after Ctrl-C, after end of input at an answer prompt (`aborted: answer_input_closed`, which prints no hint), after `provider_rate_limited`, or after any other model-call abort. The handle is on the `engagement:` line.
-- A resume runs the whole startup again (the demo files, the corpus, the embedder and the question mapping) and then checks the log in this order: the fingerprint of the code, corpus, question file and prompt cap; the fold of the log; a replay of every logged tool call; a check of every logged prompt decision; the closed refusal; and the re-measure.
-- A log written by a different build of the code, or under a changed corpus, question file or prompt cap, fails with `aborted: engagement_fingerprint_mismatch:<field>`. This applies to closed engagements too. A corrupt or forged log fails with `aborted: event_malformed:<detail>`. In both cases, start a new engagement.
+- A resume runs the startup again (the handle check, the corpus, the question file, the embedder and the question mapping; not the request file) and then checks the log in this order: the fingerprint of the code, corpus, question file and prompt cap; the fold of the log; a replay of every logged tool call; a check of every logged prompt decision; the closed refusal; and the re-measure.
+- A log written by a different build of the code, or under a changed corpus, question file or prompt cap, fails with `aborted: engagement_fingerprint_mismatch:<field>`. This applies to closed engagements too. A log whose hash chain or schema is broken fails with `aborted: event_log_corrupt:<detail>`, one that cannot be opened with `aborted: event_log_unreadable`, and a chain-valid log that is inconsistent (a recorded measurement, tool result or decision the code does not reproduce) with `aborted: event_malformed:<detail>`. A well-formed handle with no log is `aborted: engagement_unknown`. After any of these, start a new engagement.
 - A done or stopped engagement whose log is intact is refused with `refused: engagement_closed`. A stop is terminal and writes no spec. A closed resume still loads the embedder, but never embeds the corpus.
 - After the baseline is logged, a resume that is not closed measures the baseline again (and the candidate, if one is logged) before its first step. This embeds the corpus once per resume and prints `embedding: n/m` lines, so a Ctrl-C or a rate limit after the scout phase makes the next resume start with a long pass that looks silent between lines. The cost with the real embedder is minutes and is unmeasured. A resume during the interview or the scout phase does not embed.
 - The re-measure expects the same hits. On other hardware, another ONNX version or other threading, a near-tie can flip, and the resume aborts with `aborted: event_malformed:invalid_value`. That is terminal for the engagement, and a forged log gives the same message. The remedy is a new engagement (ADR 0061).
@@ -159,7 +159,7 @@ On stderr:
 | `provider_key_missing`, `provider_rate_limited`, `provider_request_rejected` | aborted | The model call |
 | `answer_input_closed` | aborted | The answer prompt |
 | `engagement_closed` | refused | Resume |
-| `engagement_fingerprint_mismatch:<field>`, `event_malformed:<detail>` | aborted | Resume |
+| `engagement_fingerprint_mismatch:<field>`, `event_malformed:<detail>`, `event_log_corrupt:<detail>`, `event_log_unreadable`, `engagement_unknown` | aborted | Resume |
 
 This is not the full list. The enums are the source: `src/specwalk/agents/errors.py`, `src/specwalk/llm/base.py`, `src/specwalk/rag/sources.py`, `src/specwalk/rag/config.py` and `src/specwalk/attempts.py`.
 
@@ -235,6 +235,7 @@ flowchart LR
     r4 --> r5{"Closed?"}
     r5 -->|"yes"| refused["refused: engagement_closed"]
     r5 -->|"no"| r6["Re-measure: baseline, then candidate"]
+    bench2["Bench: embedder and questions"] --> r6
     r6 --> step["First step of the engagement"]
 ```
 
@@ -242,7 +243,7 @@ flowchart LR
 - Models propose, and code decides. Budgets, the prompt cap, the phase order, provenance and the verdict are enforced in code, not by prompts. A scout finding may cite only a locator that a tool call returned.
 - Text from documents is untrusted data: it is quoted, escaped and labelled, never followed as an instruction.
 - The `resolving` phase of ADR 0050 is not run in v0.1.
-- Every run records a fingerprint: the corpus, chunker, tools, role bindings, prompt templates, embedder and question set. A resume under a different one is refused.
+- Every run records a fingerprint: the corpus, chunker, tools, role bindings, prompt templates, embedder and question set. A resume under a different one aborts.
 
 ## Limitations
 
@@ -260,7 +261,7 @@ flowchart LR
 9. **Provenance of owner text rests on the owner.** The terminal check is a tripwire, not a proof. The demo files are committed, which fixes what was read but not where it came from (ADR 0057 O7 (a)).
 10. **Groq's finish-reason list is unverified offline.** The first live call checks it. An unknown value aborts as `provider_response_malformed` (ADR 0057).
 11. **Test isolation is not a sandbox.** The guards that keep tests off `data/` and the network cover this process's Python calls. Native I/O, subprocesses and lexical-path limits remain (ADR 0060 "A11").
-12. **A native embedder failure can end as `unexpected_error`.** If the ONNX session fails to build or run, the run can end as `aborted: unexpected_error (error record: <file>)`. The record holds type and frame names only. The engagement has its handle by then, so it can be resumed, and the resume re-measures (tracked in #150).
+12. **A native embedder failure can end as `unexpected_error`.** If the ONNX session fails to build or run, the run can end as `aborted: unexpected_error (error record: <file>)`. The record holds type and frame names only, and the cost of embedding the whole corpus is unmeasured. The engagement has its handle by then, so it can be resumed, and the resume re-measures (tracked in #150).
 
 ## Licence
 
