@@ -1076,7 +1076,18 @@ def missing_objects(repo) -> int:
     return sum(1 for line in done.stdout.decode().splitlines() if line.startswith("?"))
 
 
-def test_a_partial_clone_is_refused_before_any_object_is_read(roots, tmp_path, monkeypatch):
+# What the partial clone's config keeps after the edit: `clone` made `promisor=true` and
+# `partialclonefilter=blob:none`. Audit A24: git 2.44 treats the filter alone as a promisor.
+_LIVE_EDITS = {
+    "as cloned": [],
+    "promisor unset": [("--unset", "remote.origin.promisor")],
+    "promisor false": [("remote.origin.promisor", "false")],
+    "filter 0": [("--unset", "remote.origin.promisor"), ("remote.origin.partialclonefilter", "0")],
+}
+
+
+@pytest.mark.parametrize("edit", _LIVE_EDITS)
+def test_a_partial_clone_is_refused_before_any_object_is_read(roots, tmp_path, monkeypatch, edit):
     source = tmp_path / "source"
     (source / "demo").mkdir(parents=True)
     text = b"An invented request.\n"
@@ -1100,6 +1111,8 @@ def test_a_partial_clone_is_refused_before_any_object_is_read(roots, tmp_path, m
     (clone / "demo" / "x.md").write_bytes(text)  # the working tree holds the blob's bytes
     monkeypatch.setattr(sources, "DEMO_REPO", clone)
     monkeypatch.setattr(sources, "DEMO_DIR", clone / "demo")
+    for args in _LIVE_EDITS[edit]:
+        git(clone, "config", *args)
     before = missing_objects(clone)
     assert before > 0  # the committed blob is not in the clone
     assert missing_objects(clone) == before  # counting fetches nothing
@@ -1159,6 +1172,21 @@ def test_a_promisor_remote_set_false_reads(demo, roots, value):
     git(roots, "config", "remote.origin.promisor", "true")
     with pytest.raises(SourceAborted):
         demo.read()  # the control: the same key, true
+
+
+@pytest.mark.parametrize("value", ["blob:none", "0", "", "false"])
+@pytest.mark.parametrize("promisor", [None, "false"])
+def test_a_partial_clone_filter_alone_is_refused(demo, roots, promisor, value):
+    demo.write()
+    if promisor:
+        git(roots, "config", "remote.origin.promisor", promisor)
+    git(roots, "config", "remote.origin.partialclonefilter", value)
+    with pytest.raises(SourceAborted) as caught:
+        demo.read()
+    assert abort_reason(caught.value) is Reason.DEMO_PARTIAL_CLONE
+    # the control: promisor=false with the filter gone is the existing behaviour, a plain read
+    git(roots, "config", "--unset", "remote.origin.partialclonefilter")
+    assert demo.read() == demo.expected()
 
 
 def test_a_partial_clone_setting_in_any_scope_is_refused(demo, roots, tmp_path, monkeypatch):
