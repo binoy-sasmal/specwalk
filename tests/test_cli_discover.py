@@ -338,6 +338,7 @@ FAMILIES = [
     ),  # fmt: skip
     (SourceRefused(SourceReason.UNKNOWN), "refused: source_unknown"),
     (SourceAborted(SourceReason.NOT_UTF8), "aborted: source_not_utf8"),
+    (SourceAborted(SourceReason.DEMO_PARTIAL_CLONE), "aborted: demo_partial_clone"),
     (LlmRefused(LlmReason.PROVIDER_URL_REFUSED), "refused: provider_url_refused"),
     (LlmAborted(LlmReason.PROVIDER_KEY_MISSING), "aborted: provider_key_missing"),
 ]

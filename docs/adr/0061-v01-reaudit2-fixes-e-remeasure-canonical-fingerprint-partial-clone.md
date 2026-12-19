@@ -42,7 +42,7 @@ A plan, a plan review and the orchestrator's binding amendment settled the desig
 4. `fingerprint.check` has no exception handler.
 5. A23 is a config check, not a git version gate.
 6. The partial-clone abort has its own reason, `demo_partial_clone`.
-7. `remote.*.promisor` honours git's false spellings; `extensions.partialClone` refuses whatever its value; a bare key refuses. The regex is duplicated from `worktree.py`.
+7. `remote.*.promisor` honours git's false spellings; `extensions.partialClone` refuses whatever its value; a bare key refuses; any remote name matches, dotted ones included. The regex is duplicated from `worktree.py`.
 8. The settings-change race is a `shortcut:`, not a fix.
 9. Tests of the existing `test_ctrl_c_during_the_measurement_resumes_without_a_model_call` and `test_a_crash_after_the_baseline_resumes_with_a_call_not_a_second_baseline` are unedited: neither counts `measure` calls. The new test of the interrupted candidate pins the re-measure.
 
@@ -50,4 +50,4 @@ A plan, a plan review and the orchestrator's binding amendment settled the desig
 
 - **A21:** the bench (the corpus, the owner's committed question file and the embedder), measured again and never read from the log.
 - **A22:** the JSON encoding itself: two values are the same field only if they encode to the same bytes.
-- **A23:** git's own configuration files, read by `git config`, plus a live partial-clone fixture over file transport only, whose missing-object count (`rev-list --objects --missing=print`) is read before and after, and whose liveness control, a raw `cat-file` without the guard, fetches the blob and lowers the count by one. Without the new check the fixture test fails on git 2.44.0 for Windows: the read succeeds and the blob is fetched.
+- **A23:** git's own configuration files, read by `git config`, plus a live partial-clone fixture over file transport only, whose missing-object count (`rev-list --objects --missing=print`) is read before and after, and whose liveness control, a raw `cat-file` without the guard, fetches the blob and lowers the count by one. Without the new check the fixture test fails on git 2.44.0 for Windows because the read succeeds (`DID NOT RAISE`); that the read fetches the blob is the audit's reproduction, and the liveness control shows a raw `cat-file` does.
