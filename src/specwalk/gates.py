@@ -41,6 +41,6 @@ def require_judgeability(judgeable: Sequence[bool]) -> None:
 
 
 def require_holdout_minimum(primary: int) -> None:
-    """The refusal carries no count: it stays sealed until labels are locked (section 9)."""
+    """No count is recorded: before labels are locked, section 9 allows only pass or fail."""
     if primary < HOLDOUT_MINIMUM:
         raise Refused(Reason.HOLDOUT_MINIMUM_NOT_MET)

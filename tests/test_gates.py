@@ -203,11 +203,9 @@ def _sentinel_groups(n: int):
         lambda: develop(_sentinel_groups(39), [], 40),
         lambda: develop(_sentinel_groups(39), _sentinel_groups(1), 39),
         lambda: develop([*_sentinel_groups(39), []], [], 39),
-        lambda: gates.require_judgeability([SENTINEL] * 20),
+        lambda: gates.require_judgeability([SENTINEL] * 20),  # pyright: ignore[reportArgumentType]
         lambda: gates.require_judgeability([False] * 20),
-        lambda: gates.require_holdout_minimum(
-            gates.primary_groups(_sentinel_groups(24), [], 24)
-        ),
+        lambda: gates.require_holdout_minimum(gates.primary_groups(_sentinel_groups(24), [], 24)),
     ],
     ids=["refused", "missing", "repeated", "empty", "judgements", "judged", "holdout"],
 )

@@ -567,7 +567,7 @@ def attempt(
         )
 
 
-# Never the holdout minimum: its count stays sealed until labels are locked (section 9).
+# Never the holdout minimum: before labels are locked, section 9 allows only its pass or fail.
 _REFUSALS_WITH_COUNTS = frozenset(
     {
         Reason.LISTING_RECONCILIATION,

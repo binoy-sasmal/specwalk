@@ -19,8 +19,9 @@ The plan and the orchestrator's amendment on #174 (ADR 0053), 2026-12-25 (`gates
 - **A group is primary** if its representative is (§7.7), so one primary member is enough.
 - **Refused:** `development_minimum_not_met`, `judgeability_gate_not_met`, `holdout_minimum_not_met`. Zero primary groups from complete data is refused too.
 - **Aborted:** `gate_input_invalid`, before any minimum is judged. `gate_cases_differ`: a group is empty, or the kept and taken-out groups do not hold exactly `cases` members with `cases` distinct IDs. `judgements_invalid`: not exactly 20 booleans, even if 10 are already true.
-- **`cases` comes from an independent source**, never from the list being checked. For the development side it is the text manifest: `eligible - reserved` for the pool, `reserved` for the reserve. The holdout command takes it from its own collection counts.
+- **`cases` comes from an independent source**, never from the list being checked. For the development side it is the text manifest: `eligible - reserved` for the pool, `reserved` for the reserve. The holdout command must name its own independent source; that is not decided here.
 - **Logged counts:** the two development-side refusals keep the run's counts; a holdout refusal records none.
+- **Not decided here:** when the counts of a failed holdout gate are published. It is an owner decision.
 - **The draw of the 20 is not decided here.** §8 says "the representatives of **20** non-reserved development groups (selected by the seed)". Which groups qualify and how they are drawn is an owner decision.
 
 ## Consequences
