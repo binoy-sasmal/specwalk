@@ -11,6 +11,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from functools import lru_cache
+from typing import NamedTuple
 
 from specwalk.attempts import Aborted, Reason, Refused
 
@@ -27,6 +28,21 @@ MINHASH_PARAMS = {
 }
 PER_QUINTILE = 20
 DRAWN = 5 * PER_QUINTILE
+
+
+class Thresholds(NamedTuple):
+    """The two stage B values (section 7.10). No default: the caller states them."""
+
+    minhash: float
+    cosine: float
+
+
+def similar(minhash: float, cosine_: float, thresholds: Thresholds) -> bool:
+    """Either measure at or above its threshold, all four values rounded to 6 places (#173). The
+    thresholds are rounded too: a 0.05 grid gives 0.8500000000000001 for 0.85."""
+    return round(minhash, 6) >= round(thresholds.minhash, 6) or round(cosine_, 6) >= round(
+        thresholds.cosine, 6
+    )
 
 
 def question_text(record: dict) -> str:

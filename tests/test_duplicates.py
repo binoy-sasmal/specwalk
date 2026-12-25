@@ -163,3 +163,41 @@ def test_label_order_ignores_quintile():
 def test_shown_escapes_control_format_and_line_separators_but_not_lf_or_tab():
     out = duplicates.shown("\x1b[2J a\u2028b\u2029c\u202e\n\td")
     assert out == "\\u001b[2J a\\u2028b\\u2029c\\u202e\n\td"
+
+
+# --- similarity against the thresholds (#173) ---
+
+
+@pytest.mark.parametrize(
+    ("minhash", "cos", "expected"),
+    [(0.6, 0.0, True), (0.0, 0.9, True), (0.4, 0.7, False), (64 / 128, 0.0, True),
+     (63 / 128, 0.0, False), (0.0, 0.8, True)],
+)  # fmt: skip
+def test_similar_is_either_measure_at_or_above_its_threshold(minhash, cos, expected):
+    assert duplicates.similar(minhash, cos, duplicates.Thresholds(0.5, 0.8)) is expected
+
+
+def test_similar_rounds_to_6_places():
+    thresholds = duplicates.Thresholds(0.85, 0.85)
+    assert duplicates.similar(0.8499996, 0.0, thresholds)
+    assert duplicates.similar(0.0, 0.8499996, thresholds)
+    assert not duplicates.similar(0.8499994, 0.8499994, thresholds)
+
+
+def test_similar_rounds_the_thresholds_too():
+    step = 17 * 0.05  # 0.8500000000000001, as a grid of 0.05 steps gives it
+    assert duplicates.similar(0.85, 0.0, duplicates.Thresholds(step, 1.0))
+    assert duplicates.similar(0.0, 0.85, duplicates.Thresholds(1.0, step))
+
+
+def test_equal_normalised_text_is_similar_at_the_strictest_threshold():
+    strictest = duplicates.Thresholds(1.0, 1.0)
+
+    def minhash(a: str, b: str) -> float:
+        u, v = (duplicates.signature(SEED, duplicates.normalise(t)) for t in (a, b))
+        return duplicates.minhash_similarity(u, v)
+
+    assert duplicates.similar(minhash("One two  THREE four", "one two three\nfour"), 0.0, strictest)
+    assert not duplicates.similar(
+        minhash("one two three four", "one two three five"), 0.0, strictest
+    )

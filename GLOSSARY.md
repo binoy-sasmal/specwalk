@@ -22,6 +22,18 @@ _Avoid_: Cluster, question (as a count)
 **Representative**:
 The single case that stands for a group: its earliest primary-stratum member, or its earliest member if none is primary.
 
+**Similar**:
+Two cases whose MinHash similarity or cosine similarity is at or above its threshold, each rounded to 6 places (ADR 0064).
+
+**Compatible**:
+Two cases that agree on platform and on major.minor version, each compared only when both cases have it (§7.6, ADR 0064).
+
+**Quarantined group**:
+A development group with a member similar to and compatible with a case across the P1a reserve boundary. Excluded whole, from the pool or the reserve (§7.8).
+
+**Removed group**:
+A holdout group with a member similar to any development case, compatible or not. Removed whole (§7.8, ADR 0064).
+
 **Primary stratum**:
 Cases whose version and platform are both resolved. Only primary groups count towards the promise, the sample-size gates and the decision rule.
 _Avoid_: Clean cases, main set
