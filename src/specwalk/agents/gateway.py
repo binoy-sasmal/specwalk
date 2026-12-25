@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from specwalk.agents.errors import AgentAborted, Reason, validated
 from specwalk.agents.log import Actor, Log
 from specwalk.agents.state import ModelCallAborted, ModelCallCharged, State
-from specwalk.llm.base import PROPOSAL_FINISH, LlmAborted, LlmRefused, Role
+from specwalk.llm.base import PROPOSAL_FINISH, TOOL_FINISH, LlmAborted, LlmRefused, Role
 from specwalk.llm.registry import Registry, ResolvedRole, load_registry, resolve
 from specwalk.rag.runner import call_with_retries
 
@@ -139,9 +139,13 @@ class Gateway:
         schema: type[BaseModel],
         state: State,
         limit: int,
+        tools: list[dict[str, Any]] | None = None,
     ) -> Outcome:
-        """Charge, call, parse. A call already charged without an outcome is a replay: it is
-        repeated without a budget or size check or a new charge (ADR 0050, the uncounted call).
+        """Charge, call, parse. With `tools` the model must call one of them, and the call is read
+        as the proposal; without, it is held to the schema (ADR 0070).
+
+        A call already charged without an outcome is a replay: it is repeated without a budget or
+        size check or a new charge (ADR 0050, the uncounted call).
         A prompt over its role's cap is refused before the charge: it is built from the log and
         the cap, so a replayed open call already passed, and the engine verifies that on resume
         by rebuilding the prompt of every logged charge (ADR 0059)."""
@@ -156,7 +160,10 @@ class Gateway:
         completion, failure, caught = None, None, None
         try:
             completion, _ = call_with_retries(
-                self._roles[actor.value], messages, schema.model_json_schema()
+                self._roles[actor.value],
+                messages,
+                None if tools else schema.model_json_schema(),
+                tools,
             )
         except (LlmAborted, LlmRefused) as error:
             failure, caught = error.reason.value, error
@@ -170,6 +177,7 @@ class Gateway:
             raise AgentAborted(Reason.MODEL_CALL_UNEXPECTED)
         if completion is None:
             return NO_OUTPUT
-        if completion.finish_reason not in PROPOSAL_FINISH:  # cut off or filtered: never parsed
+        finished = TOOL_FINISH if tools else PROPOSAL_FINISH
+        if completion.finish_reason not in finished:  # cut off, filtered or invalid: never parsed
             return Rejected("unfinished", _digest(completion.text))
         return parse(completion.text, schema)

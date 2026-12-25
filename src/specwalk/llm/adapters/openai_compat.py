@@ -15,6 +15,7 @@ import urllib.request
 from typing import Any
 
 from specwalk.llm.base import (
+    INVALID_OUTPUT,
     Completion,
     GenerationParameters,
     LlmAborted,
@@ -32,6 +33,8 @@ _SERVICE_STATUSES = frozenset({408, 429, *range(500, 600)})
 # The OpenAI-documented values; Groq's list is unverified offline, and the first live call is the
 # check. An unknown value fails closed (ADR 0057).
 FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "content_filter", "function_call"})
+# Groq's codes for a 400 that is about the model's output and not our request (seen live, #202)
+_BAD_OUTPUT = frozenset({"tool_use_failed", "json_validate_failed"})
 _DELTA = re.compile(r"[0-9]{1,9}")  # `Retry-After` in seconds; a date or a sign is not taken
 
 
@@ -68,8 +71,9 @@ def _retry_after(headers: object) -> int | None:
 
 
 def _post(url: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes, int | None]:
-    """`(status, body, retry_after)`. An HTTP error returns its status and an empty body, never
-    its text; a 429 also returns its `Retry-After` in seconds, if it sent one."""
+    """`(status, body, retry_after)`. An HTTP error returns its status and an empty body, except a
+    400: `_model_fault` reads one code from its body, and nothing else is kept (ADR 0070). A 429
+    also returns its `Retry-After` in seconds, if it sent one."""
     if not url.startswith("https://"):  # case-sensitive on purpose
         raise LlmRefused(Reason.PROVIDER_URL_REFUSED)
     status, data, failed, tls, retry_after = 0, b"", False, False, None
@@ -78,8 +82,11 @@ def _post(url: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes, i
         with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
             status, data = response.status, response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as error:  # first: it subclasses URLError and OSError
-        with contextlib.closing(error):  # holds an open response; its body is never read
+        with contextlib.closing(error):  # holds an open response
             status = error.code
+            if status == 400:
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    data = error.read(MAX_RESPONSE_BYTES + 1)
             if status == 429:
                 retry_after = _retry_after(error.headers)
     except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
@@ -105,7 +112,32 @@ def _finite(constant: str) -> object:
     raise ValueError("not JSON")  # NaN, Infinity or -Infinity: the caller maps it to a fixed code
 
 
-def _parse(data: bytes) -> Completion:
+def _model_fault(data: bytes) -> bool:
+    """Whether a 400's body blames the model's output. Only its code is looked at, against a
+    closed set: the message and the failed output are never kept."""
+    try:
+        return json.loads(data)["error"]["code"] in _BAD_OUTPUT
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
+def _call_text(calls: list[Any], offered: set[str]) -> str:
+    """The proposal in a reply's tool calls: `{"action": <tool>, **arguments}`. Anything but one
+    call of an offered tool with an object of arguments gives text that is not JSON, so the
+    gateway rejects it and logs its hash. A call of another shape raises: the reply is malformed."""
+    made = [(call["function"]["name"], call["function"]["arguments"]) for call in calls]
+    if not all(isinstance(name, str) and isinstance(text, str) for name, text in made):
+        raise TypeError
+    if len(made) == 1 and made[0][0] in offered:
+        arguments = None
+        with contextlib.suppress(ValueError, RecursionError):
+            arguments = json.loads(made[0][1], object_pairs_hook=_unique, parse_constant=_finite)
+        if isinstance(arguments, dict) and "action" not in arguments:
+            return json.dumps({"action": made[0][0], **arguments})
+    return "tool calls: " + " ".join(f"{name} {text}" for name, text in made)
+
+
+def _parse(data: bytes, tools: list[dict[str, Any]] | None = None) -> Completion:
     """Exactly one choice, no repeated key anywhere, no `NaN` or `Infinity` anywhere (audit A20),
     and a finish reason from the closed set. A reply that fits none of that is not read as if it
     did (audit A04). Provider metadata (`id`, `usage`, `x_groq`, `message.reasoning`) is allowed
@@ -123,6 +155,8 @@ def _parse(data: bytes) -> Completion:
                 and finish in FINISH_REASONS
             )
             text = content or ""
+            if tools and message.get("tool_calls"):
+                text = _call_text(message["tool_calls"], {tool["name"] for tool in tools})
     except (
         ValueError,
         KeyError,
@@ -177,6 +211,7 @@ class OpenAICompat:
         parameters: GenerationParameters,
         messages: list[dict[str, str]],
         schema: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> Completion:
         key = os.environ.get(self.api_key_env)  # at call time, never stored
         if not key:
@@ -187,6 +222,12 @@ class OpenAICompat:
         if schema is not None:
             form = {"name": "reply", "strict": True, "schema": _strict(schema)}
             request["response_format"] = {"type": "json_schema", "json_schema": form}
+        if tools:
+            request["tools"] = [
+                {"type": "function", "function": {**t, "parameters": _strict(t["parameters"])}}
+                for t in tools
+            ]
+            request |= {"tool_choice": "required", "parallel_tool_calls": False}
         body = json.dumps(request).encode("utf-8")
         headers = {
             "Authorization": f"Bearer {key}",
@@ -197,8 +238,10 @@ class OpenAICompat:
         status, data, retry_after = _post(f"{self.base_url}/chat/completions", headers, body)
         if status in _SERVICE_STATUSES:
             raise ProviderUnavailable(retry_after)
+        if status == 400 and (schema is not None or tools) and _model_fault(data):
+            return Completion("", INVALID_OUTPUT)
         if status != 200:
             raise LlmAborted(Reason.PROVIDER_REQUEST_REJECTED)
         if len(data) > MAX_RESPONSE_BYTES:
             raise LlmAborted(Reason.PROVIDER_RESPONSE_TOO_LARGE)
-        return _parse(data)
+        return _parse(data, tools)

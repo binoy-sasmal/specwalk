@@ -144,6 +144,7 @@ class Adapter(Protocol):
         parameters: GenerationParameters,
         messages: list[dict[str, str]],
         schema: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> Completion: ...
 
 
@@ -159,9 +160,14 @@ class ResolvedRole:
     adapter: Adapter
 
     def complete(
-        self, messages: list[dict[str, str]], schema: dict[str, Any] | None = None
+        self,
+        messages: list[dict[str, str]],
+        schema: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> Completion:
-        return self.adapter.complete(self.binding.model, self.binding.parameters, messages, schema)
+        return self.adapter.complete(
+            self.binding.model, self.binding.parameters, messages, schema, tools
+        )
 
 
 def check_generator(binding: RoleBinding) -> None:

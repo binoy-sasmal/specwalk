@@ -80,6 +80,10 @@ class Completion:
 # reply is a different outcome, not a shorter proposal. Provider-neutral: the gateway reads it
 # from here, never from an adapter.
 PROPOSAL_FINISH = frozenset({"stop"})
+# the same where tools were offered: a tool call is then the reply itself (ADR 0070)
+TOOL_FINISH = PROPOSAL_FINISH | {"tool_calls"}
+# ours, never a provider's: the provider refused the model's own output, so there is no text
+INVALID_OUTPUT = "invalid_output"
 
 
 class GenerationParameters(BaseModel):

@@ -12,10 +12,13 @@ import pytest
 from conftest import assert_no_sentinel
 
 from specwalk.agents import experiment, interviewer, scout, spec_writer
+from specwalk.agents.gateway import Rejected, parse
 from specwalk.llm.adapters import openai_compat
 from specwalk.llm.adapters.openai_compat import MAX_RESPONSE_BYTES, TIMEOUT_SECONDS, OpenAICompat
 from specwalk.llm.base import (
+    INVALID_OUTPUT,
     PROPOSAL_FINISH,
+    TOOL_FINISH,
     GenerationParameters,
     LlmAborted,
     LlmRefused,
@@ -183,6 +186,131 @@ def test_every_strict_object_requires_all_its_fields_and_only_known_keywords_go_
     assert set(_keywords(strict)) <= known
 
 
+def called(*calls: tuple[str, str], finish="tool_calls") -> bytes:
+    """A recorded reply holding tool calls: (name, arguments as text)."""
+    made = [
+        {"id": f"c{n}", "type": "function", "function": {"name": name, "arguments": arguments}}
+        for n, (name, arguments) in enumerate(calls)
+    ]
+    message = {"role": "assistant", "content": None, "tool_calls": made}
+    return json.dumps({"choices": [{"message": message, "finish_reason": finish}]}).encode()
+
+
+def with_tools(schema=None):
+    return adapter().complete("invented-model", PARAMS, MESSAGES, schema, scout.TOOLS)
+
+
+def test_tools_go_out_as_required_native_functions(monkeypatch):
+    calls = []
+    stub(monkeypatch, calls=calls, data=called(("list_documents", "{}")))
+    with_tools()
+    body = json.loads(calls[0][2])
+    assert (body["tool_choice"], body["parallel_tool_calls"]) == ("required", False)
+    assert "response_format" not in body
+    sent = {t["function"]["name"]: t["function"] for t in body["tools"]}
+    assert list(sent) == ["list_documents", "search", "read_block", "report"]
+    assert all(t["type"] == "function" for t in body["tools"])
+    nothing = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    assert sent["list_documents"]["parameters"] == nothing
+    query = {**nothing, "properties": {"query": {"type": "string"}}, "required": ["query"]}
+    assert sent["search"]["parameters"] == query
+    findings = sent["report"]["parameters"]["properties"]["findings"]
+    assert findings["type"] == "array"  # an argument the tool needs is never null
+    assert findings["items"]["required"] == ["kind", "claim", "locators", "searches"]
+
+
+def test_one_tool_call_becomes_one_proposal(monkeypatch):
+    stub(monkeypatch, data=called(("search", '{"query": "quiet hours"}')))
+    reply_ = with_tools()
+    assert reply_.finish_reason == "tool_calls"
+    assert json.loads(reply_.text) == {"action": "search", "query": "quiet hours"}
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [("search", '{"query": "a"}'), ("search", '{"query": "b"}')],  # two calls
+        [("container.exec", "{}")],  # a tool that was not offered
+        [("search", "not json")],
+        [("search", "[]")],
+        [("search", '{"query": "a", "query": "b"}')],
+        [("search", '{"action": "list_documents"}')],  # can't pose as another action
+    ],
+)
+def test_a_wrong_tool_call_is_text_no_proposal_can_be_read_from(monkeypatch, calls):
+    stub(monkeypatch, data=called(*calls))
+    outcome = parse(with_tools().text, scout.Proposal)
+    assert isinstance(outcome, Rejected) and outcome.detail == "not_json"
+
+
+@pytest.mark.parametrize("made", [7, [7], [{}], [{"function": {"name": "search"}}]])
+def test_tool_calls_of_the_wrong_shape_abort(monkeypatch, made):
+    message = {"content": None, "tool_calls": made}
+    data = json.dumps({"choices": [{"message": message, "finish_reason": "tool_calls"}]}).encode()
+    stub(monkeypatch, data=data)
+    with pytest.raises(LlmAborted) as caught:
+        with_tools()
+    assert caught.value.reason is Reason.PROVIDER_RESPONSE_MALFORMED
+
+
+def test_a_tool_call_nobody_offered_is_not_read(monkeypatch):
+    stub(monkeypatch, data=called(("search", '{"query": "a"}')))
+    assert complete().text == ""  # as before: without tools only the content is read
+
+
+def failure(code: object) -> bytes:
+    error = {"message": "SENTINEL-m", "code": code, "failed_generation": "SENTINEL-g"}
+    return json.dumps({"error": error}).encode()
+
+
+@pytest.mark.parametrize("code", ["tool_use_failed", "json_validate_failed"])
+def test_a_400_for_the_models_own_output_is_an_invalid_reply(monkeypatch, code):
+    stub(monkeypatch, status=400, data=failure(code))
+    for done in (with_tools(), adapter().complete("m", PARAMS, MESSAGES, {"type": "object"})):
+        assert (done.text, done.finish_reason) == ("", INVALID_OUTPUT)  # the code alone is read
+    with pytest.raises(LlmAborted) as caught:  # nothing was asked of the form: section 11 as before
+        complete()
+    assert caught.value.reason is Reason.PROVIDER_REQUEST_REJECTED
+    assert_no_sentinel("SENTINEL", exc=caught.value)
+
+
+@pytest.mark.parametrize(
+    "data", [b"", b"not json", b"[]", b'{"error": 7}', failure("other"), failure(None), failure([])]
+)
+def test_any_other_400_still_aborts(monkeypatch, data):
+    stub(monkeypatch, status=400, data=data)
+    with pytest.raises(LlmAborted) as caught:
+        with_tools()
+    assert caught.value.reason is Reason.PROVIDER_REQUEST_REJECTED
+    assert_no_sentinel("SENTINEL", exc=caught.value)
+
+
+@pytest.mark.parametrize("status", [401, 413, 422])
+def test_the_failure_code_counts_on_a_400_only(monkeypatch, status):
+    stub(monkeypatch, status=status, data=failure("tool_use_failed"))
+    with pytest.raises(LlmAborted) as caught:
+        with_tools()
+    assert caught.value.reason is Reason.PROVIDER_REQUEST_REJECTED
+
+
+def test_only_a_400_returns_its_body_and_a_failed_read_gives_none(monkeypatch):
+    def error(status, body):
+        return urllib.error.HTTPError(URL, status, "x", {}, body)  # type: ignore[arg-type]
+
+    body = io.BytesIO(b"details")
+    assert real_post(monkeypatch, FakeOpener(error=error(400, body))) == (400, b"details", None)
+    assert body.closed
+    for status in (401, 429, 500):
+        opener = FakeOpener(error=error(status, io.BytesIO(b"details")))
+        assert real_post(monkeypatch, opener) == (status, b"", None)
+
+    class Broken(io.BytesIO):
+        def read(self, *_):
+            raise ConnectionResetError("SENTINEL")
+
+    assert real_post(monkeypatch, FakeOpener(error=error(400, Broken()))) == (400, b"", None)
+
+
 def test_a_recorded_response_parses(monkeypatch):
     stub(monkeypatch, data=reply("42", "length"))
     assert (complete().text, complete().finish_reason) == ("42", "length")
@@ -213,7 +341,9 @@ def test_the_finish_reasons_and_the_one_that_supplies_a_proposal():
         "function_call",
     }
     assert PROPOSAL_FINISH == frozenset({"stop"})  # provider-neutral, in base (ADR 0057)
-    assert PROPOSAL_FINISH <= openai_compat.FINISH_REASONS
+    assert TOOL_FINISH == {"stop", "tool_calls"}  # where tools were offered (ADR 0070)
+    assert PROPOSAL_FINISH <= TOOL_FINISH <= openai_compat.FINISH_REASONS
+    assert INVALID_OUTPUT not in openai_compat.FINISH_REASONS  # ours: a provider can't claim it
 
 
 @pytest.mark.parametrize("status", [408, 429, 500, 503, 599])

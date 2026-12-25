@@ -20,6 +20,7 @@ ALLOWED = {
     ("registry.py", "load_registry", "yaml.load"),
     ("adapters/openai_compat.py", "_post", "_OPENER.open"),
     ("adapters/openai_compat.py", "_post", "response.read"),
+    ("adapters/openai_compat.py", "_post", "error.read"),  # a 400's code only (ADR 0070)
 }
 YAML_LOAD = ("registry.py", "load_registry", "yaml.load")
 

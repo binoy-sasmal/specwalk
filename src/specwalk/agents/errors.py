@@ -76,7 +76,8 @@ DETAILS: Mapping[Reason, frozenset[str]] = {
     Reason.EVENT_LOG_CORRUPT: frozenset(
         {"chain", "sequence", "schema", "schema_version", "engagement", "meta"}
     ),
-    # `unfinished`: the completion did not end with `stop` (ADR 0058, audit A04)
+    # `unfinished`: the completion did not end with `stop`, or with a tool call where tools were
+    # offered, or the provider refused the output (ADR 0058, audit A04; ADR 0070)
     Reason.PROPOSAL_MALFORMED: _SHAPE | {"not_json", "unfinished"},
     Reason.EVENT_MALFORMED: _SHAPE,
     Reason.EXPERIMENT_INVALID: frozenset({"not_a_rise", "out_of_range", "not_one_difference"}),

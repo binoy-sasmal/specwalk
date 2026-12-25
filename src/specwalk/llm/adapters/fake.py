@@ -17,6 +17,7 @@ class FakeAdapter:
         self.script = list(script or [])
         self.calls: list[list[dict[str, str]]] = []  # the messages of each call
         self.schemas: list[dict[str, Any] | None] = []  # the output schema of each call
+        self.tools: list[list[dict[str, Any]] | None] = []  # the tools of each call
 
     def complete(
         self,
@@ -24,9 +25,11 @@ class FakeAdapter:
         parameters: GenerationParameters,
         messages: list[dict[str, str]],
         schema: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> Completion:
         self.calls.append([dict(m) for m in messages])
         self.schemas.append(schema)
+        self.tools.append(tools)
         if self.script:
             item = self.script.pop(0)
             if isinstance(item, BaseException):

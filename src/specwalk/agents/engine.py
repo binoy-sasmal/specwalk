@@ -393,7 +393,7 @@ def _scout(
     step = step_id("scout", "scouting", state.outcomes)
     _, prompt, _ = _prompt(state, tools)
     outcome = gateway.propose(
-        log, Actor.SCOUT, step, prompt, scout.Proposal, state, budget.scout_calls
+        log, Actor.SCOUT, step, prompt, scout.Proposal, state, budget.scout_calls, scout.TOOLS
     )
     if outcome == BUDGET_EXHAUSTED:
         _stop(log, "budget_exhausted", "scout_calls")
