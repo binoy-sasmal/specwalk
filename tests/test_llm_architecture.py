@@ -1,7 +1,8 @@
-"""llm/ makes exactly four flagged calls, each at a pinned place (C1.4, #95; plan round 4).
+"""llm/ makes exactly five flagged calls, each at a pinned place (C1.4, #95; ADR 0070).
 
 The two reads of the registry file and the parse of its text, and the network transport's open
-and read: an exact allow-list, so a second read, an unsafe YAML loader or an alias fails."""
+and its two reads (a reply, and a 400's body): an exact allow-list, so another read, an unsafe
+YAML loader or an alias fails."""
 
 import ast
 import shutil

@@ -77,8 +77,8 @@ DETAILS: Mapping[Reason, frozenset[str]] = {
         {"chain", "sequence", "schema", "schema_version", "engagement", "meta"}
     ),
     # `unfinished`: the completion did not end with `stop`, or with a tool call where tools were
-    # offered, or the provider refused the output (ADR 0058, audit A04; ADR 0070)
-    Reason.PROPOSAL_MALFORMED: _SHAPE | {"not_json", "unfinished"},
+    # offered (ADR 0058, audit A04). `refused_output`: the provider refused it (ADR 0070)
+    Reason.PROPOSAL_MALFORMED: _SHAPE | {"not_json", "unfinished", "refused_output"},
     Reason.EVENT_MALFORMED: _SHAPE,
     Reason.EXPERIMENT_INVALID: frozenset({"not_a_rise", "out_of_range", "not_one_difference"}),
     Reason.ENGAGEMENT_FINGERPRINT_MISMATCH: frozenset(

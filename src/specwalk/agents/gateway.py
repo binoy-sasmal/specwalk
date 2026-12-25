@@ -14,7 +14,14 @@ from pydantic import BaseModel
 from specwalk.agents.errors import AgentAborted, Reason, validated
 from specwalk.agents.log import Actor, Log
 from specwalk.agents.state import ModelCallAborted, ModelCallCharged, State
-from specwalk.llm.base import PROPOSAL_FINISH, TOOL_FINISH, LlmAborted, LlmRefused, Role
+from specwalk.llm.base import (
+    INVALID_OUTPUT,
+    PROPOSAL_FINISH,
+    TOOL_FINISH,
+    LlmAborted,
+    LlmRefused,
+    Role,
+)
 from specwalk.llm.registry import Registry, ResolvedRole, load_registry, resolve
 from specwalk.rag.runner import call_with_retries
 
@@ -141,7 +148,7 @@ class Gateway:
         limit: int,
         tools: list[dict[str, Any]] | None = None,
     ) -> Outcome:
-        """Charge, call, parse. With `tools` the model must call one of them, and the call is read
+        """Charge, call, parse. With `tools` the model is told to call one, and the call is read
         as the proposal; without, it is held to the schema (ADR 0070).
 
         A call already charged without an outcome is a replay: it is repeated without a budget or
@@ -177,7 +184,9 @@ class Gateway:
             raise AgentAborted(Reason.MODEL_CALL_UNEXPECTED)
         if completion is None:
             return NO_OUTPUT
+        if completion.finish_reason == INVALID_OUTPUT:  # the provider refused it: no text came
+            return Rejected("refused_output", _digest(completion.text))
         finished = TOOL_FINISH if tools else PROPOSAL_FINISH
-        if completion.finish_reason not in finished:  # cut off, filtered or invalid: never parsed
+        if completion.finish_reason not in finished:  # cut off or filtered: never parsed
             return Rejected("unfinished", _digest(completion.text))
         return parse(completion.text, schema)

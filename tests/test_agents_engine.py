@@ -387,7 +387,7 @@ def test_an_invalid_reply_the_provider_caught_is_a_rejection_and_the_run_goes_on
     assert result.phase == "done"
     assert scout.INVALID_NOTE in adapter.calls[2][1]["content"]
     details = [e.payload["detail"] for e in events_of(eid) if e.kind == "proposal_rejected"]
-    assert details == ["unfinished"]
+    assert details == ["refused_output"]  # its own detail: not a cut-off reply
 
 
 def test_a_log_without_a_recorded_field_counts_as_changed():

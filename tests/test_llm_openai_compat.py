@@ -243,10 +243,48 @@ def test_a_wrong_tool_call_is_text_no_proposal_can_be_read_from(monkeypatch, cal
     assert isinstance(outcome, Rejected) and outcome.detail == "not_json"
 
 
-@pytest.mark.parametrize("made", [7, [7], [{}], [{"function": {"name": "search"}}]])
+def test_a_tool_call_reply_may_leave_the_content_out(monkeypatch):
+    data = json.loads(called(("search", '{"query": "a"}')))
+    del data["choices"][0]["message"]["content"]
+    stub(monkeypatch, data=json.dumps(data).encode())
+    assert json.loads(with_tools().text) == {"action": "search", "query": "a"}
+    with pytest.raises(LlmAborted):  # without tools the key stays required: section 11 as before
+        complete()
+
+
+def test_a_tool_without_arguments_may_send_an_empty_text(monkeypatch):
+    stub(monkeypatch, data=called(("list_documents", "")))
+    assert json.loads(with_tools().text) == {"action": "list_documents"}
+    stub(monkeypatch, data=called(("search", "")))  # the control: still no valid search
+    assert isinstance(parse(with_tools().text, scout.Proposal), Rejected)
+
+
+@pytest.mark.parametrize("made", [None, []])
+def test_a_plain_reply_is_read_where_tools_were_offered(monkeypatch, made):
+    message = {"content": '{"action": "list_documents"}', "tool_calls": made}
+
+    def data(finish):
+        return json.dumps({"choices": [{"message": message, "finish_reason": finish}]}).encode()
+
+    stub(monkeypatch, data=data("stop"))
+    assert with_tools().text == message["content"]
+    stub(monkeypatch, data=data("tool_calls"))  # it says there is a call, and there is none
+    with pytest.raises(LlmAborted) as caught:
+        with_tools()
+    assert caught.value.reason is Reason.PROVIDER_RESPONSE_MALFORMED
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        *(7, 0, "", False, {}, [7], [{}], [{"function": {"name": "search"}}]),
+        [{"function": {"name": 7, "arguments": "{}"}}],
+        [{"function": {"name": "search", "arguments": {"query": "a"}}}] * 2,
+    ],
+)
 def test_tool_calls_of_the_wrong_shape_abort(monkeypatch, made):
-    message = {"content": None, "tool_calls": made}
-    data = json.dumps({"choices": [{"message": message, "finish_reason": "tool_calls"}]}).encode()
+    message = {"content": '{"action": "list_documents"}', "tool_calls": made}
+    data = json.dumps({"choices": [{"message": message, "finish_reason": "stop"}]}).encode()
     stub(monkeypatch, data=data)
     with pytest.raises(LlmAborted) as caught:
         with_tools()

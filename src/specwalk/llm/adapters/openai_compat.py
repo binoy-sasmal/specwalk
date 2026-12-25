@@ -33,7 +33,7 @@ _SERVICE_STATUSES = frozenset({408, 429, *range(500, 600)})
 # The OpenAI-documented values; Groq's list is unverified offline, and the first live call is the
 # check. An unknown value fails closed (ADR 0057).
 FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "content_filter", "function_call"})
-# Groq's codes for a 400 that is about the model's output and not our request (seen live, #202)
+# Groq's codes for a 400 about the model's output, not our request (seen live, #202, #205)
 _BAD_OUTPUT = frozenset({"tool_use_failed", "json_validate_failed"})
 _DELTA = re.compile(r"[0-9]{1,9}")  # `Retry-After` in seconds; a date or a sign is not taken
 
@@ -121,17 +121,21 @@ def _model_fault(data: bytes) -> bool:
         return False
 
 
-def _call_text(calls: list[Any], offered: set[str]) -> str:
+def _call_text(calls: Any, offered: set[str]) -> str:
     """The proposal in a reply's tool calls: `{"action": <tool>, **arguments}`. Anything but one
     call of an offered tool with an object of arguments gives text that is not JSON, so the
     gateway rejects it and logs its hash. A call of another shape raises: the reply is malformed."""
+    if not isinstance(calls, list):
+        raise TypeError
     made = [(call["function"]["name"], call["function"]["arguments"]) for call in calls]
     if not all(isinstance(name, str) and isinstance(text, str) for name, text in made):
         raise TypeError
     if len(made) == 1 and made[0][0] in offered:
         arguments = None
         with contextlib.suppress(ValueError, RecursionError):
-            arguments = json.loads(made[0][1], object_pairs_hook=_unique, parse_constant=_finite)
+            arguments = json.loads(
+                made[0][1] or "{}", object_pairs_hook=_unique, parse_constant=_finite
+            )
         if isinstance(arguments, dict) and "action" not in arguments:
             return json.dumps({"action": made[0][0], **arguments})
     return "tool calls: " + " ".join(f"{name} {text}" for name, text in made)
@@ -147,16 +151,20 @@ def _parse(data: bytes, tools: list[dict[str, Any]] | None = None) -> Completion
         choices = json.loads(data, object_pairs_hook=_unique, parse_constant=_finite)["choices"]
         if isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict):
             message, finish = choices[0]["message"], choices[0]["finish_reason"]
-            content = message["content"]  # a TypeError if the message is not a mapping
+            if not isinstance(message, dict):
+                raise TypeError
+            calls = message.get("tool_calls") if tools else None
+            content = message.get("content") if calls else message["content"]
             ok = (
-                isinstance(message, dict)
-                and (content is None or isinstance(content, str))
+                (content is None or isinstance(content, str))
                 and isinstance(finish, str)
                 and finish in FINISH_REASONS
             )
             text = content or ""
-            if tools and message.get("tool_calls"):
-                text = _call_text(message["tool_calls"], {tool["name"] for tool in tools})
+            if tools and calls is not None and calls != []:
+                text = _call_text(calls, {tool["name"] for tool in tools})
+            elif tools and finish == "tool_calls":  # it says there is a call, and there is none
+                ok = False
     except (
         ValueError,
         KeyError,
