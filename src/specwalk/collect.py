@@ -415,7 +415,8 @@ def collect_metadata(
         )
     print(_completion_line(run.counts))
     print(
-        f"next: commit manifests/bots.json and manifests/{PHASE_MANIFEST} and merge them to main; "
-        "phase 2 refuses until bots.json is frozen"
+        f"next: commit manifests/bots.json and manifests/{PHASE_MANIFEST} and merge them to main, "
+        "then run specwalk collect reserve; the reserve step and phase 2 refuse until bots.json "
+        "is frozen"
     )
     return 0

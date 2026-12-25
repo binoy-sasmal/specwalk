@@ -1529,6 +1529,48 @@ BIND = [
     ),
     ("hashes-swapped", {"reserve_changes": swapped}, Detail.RESERVE_IDS_DIFFER),
     ("one-moved-each-way", {"reserve_changes": moved_each_way}, Detail.RESERVE_IDS_DIFFER),
+    # provenance fields phase 2 doesn't read (#117)
+    ("extracted-naive", edited("extracted_at", value="2026-12-09T00:00:00"), M),
+    ("extracted-int", edited("extracted_at", value=0), M),
+    ("meta-extracted-naive", edited("metadata_extracted_at", value="2026-12-05T00:00:00"), M),
+    ("meta-extracted-null", edited("metadata_extracted_at", value=None), M),
+    ("gh-version-empty", edited("gh_version", value=""), M),
+    ("gh-version-space", edited("gh_version", value="2.99.0 x"), M),
+    ("gh-version-null", edited("gh_version", value=None), M),
+    ("commit-39", edited("specwalk_commit", value=lambda v: v[:39]), M),
+    ("commit-upper", edited("specwalk_commit", value="A" * 40), M),
+    ("attempt-31", edited("attempt", value=lambda v: v[:31]), M),
+    ("attempt-int", edited("attempt", value=7), M),
+    ("gate-list", edited("gate", value=[]), M),
+    ("gate-extra-file", edited("gate", value=lambda g: g | {"platforms.json": g["bots.json"]}), M),
+    (
+        "gate-missing-file",
+        edited("gate", value=lambda g: {k: v for k, v in g.items() if k != "bots.json"}),
+        M,
+    ),
+    ("gate-entry-list", edited("gate", "bots.json", value=[]), M),
+    (
+        "gate-missing-attesting",
+        edited("gate", "bots.json", value=lambda e: {"admitting": e["admitting"]}),
+        M,
+    ),
+    (
+        "gate-extra-key",
+        edited("gate", "bots.json", value=lambda e: e | {"other": e["admitting"]}),
+        M,
+    ),
+    (
+        "gate-record-extra-key",
+        edited("gate", "bots.json", "admitting", value=lambda r: r | {"other": "x"}),
+        M,
+    ),
+    ("gate-record-string", edited("gate", "bots.json", "attesting", value="IC_x"), M),
+    ("gate-comment-id", edited("gate", "bots.json", "admitting", "comment_id", value="X_1"), M),
+    (
+        "gate-time-naive",
+        edited("gate", "identities.json", "attesting", "created_at", value="2026-12-08T10:00:00"),
+        M,
+    ),
 ]
 
 
@@ -1541,6 +1583,17 @@ def test_phase_2_aborts_on_a_reserve_manifest_that_does_not_bind(tmp_path, optio
     assert (error.reason, error.detail) == (Reason.RESERVE_UNBOUND, detail)
     assert requested(run.gh) == [] and text_files() == []
     assert entries(run.manifests)[-1]["reason"] == "reserve_unbound"
+
+
+def test_the_binding_accepts_any_offset_the_reserve_step_could_copy(tmp_path):
+    offset = "2026-12-05T05:30:00+05:30"
+
+    def change(m):
+        m["metadata_extracted_at"] = offset
+        m["gate"]["bots.json"]["attesting"]["created_at"] = offset
+        return m
+
+    assert Run(tmp_path, BIND_WORLD, reserve_changes=change).go() == 0
 
 
 def test_the_binding_table_starts_from_a_world_with_both_kinds():
