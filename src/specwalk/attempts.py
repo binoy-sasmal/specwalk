@@ -128,6 +128,7 @@ class Reason(StrEnum):
     IDENTITIES_CORPUS_MISMATCH = "identities_corpus_mismatch"
     IDENTITIES_IDS_INVALID = "identities_ids_invalid"
     IDENTITIES_ROSTER_INVALID = "identities_roster_invalid"
+    IDENTITIES_MALFORMED = "identities_malformed"
     BOTS_INVALID = "bots_invalid"
     METADATA_RAW_UNBOUND = "metadata_raw_unbound"
     RESERVE_UNBOUND = "reserve_unbound"

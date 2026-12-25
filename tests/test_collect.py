@@ -564,20 +564,37 @@ WORLD = [
 ]
 
 
-def test_a_duplicate_key_in_the_frozen_identities_aborts_before_any_listing(tmp_path):
-    """Pinned as `unexpected_error` in both phases (a classified reason is issue #103): a later
-    key would otherwise hide an earlier one. No value reaches the log or an error."""
-    dup = b'{"category_node_id": "DIC_pinned", "category_node_id": "SENTINEL-dup-key"}'
-    gh = phase1_fake(WORLD, frozen=dup)
-    with pytest.raises(ValueError) as info:
-        run_phase1(tmp_path, gh, identities=dup)
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b'{"category_node_id": "SENTINEL-not-json"',
+        b"SENTINEL-utf8\xff",
+        b"",
+        b"[" * 100_000,
+        b"[]",
+        b'"x"',
+        b"null",
+        b'{"category_node_id": "DIC_pinned", "category_node_id": "SENTINEL-dup-key"}',
+    ],
+    ids=["not-json", "bad-utf8", "empty", "deep", "list", "string", "null", "dup-key"],
+)
+def test_a_malformed_frozen_identities_aborts_before_any_listing(tmp_path, bad):
+    """The control is the `missing` case of the pinned-corpus test below: a well-formed object
+    gets past this check and aborts as `identities_corpus_mismatch`."""
+    gh = phase1_fake(WORLD, frozen=bad)
+    with pytest.raises(Aborted) as info:
+        run_phase1(tmp_path, gh, identities=bad)
+    error = info.value
+    assert (error.reason, error.detail) == (Reason.IDENTITIES_MALFORMED, None)
+    assert error.__context__ is None and error.__cause__ is None  # the parse error holds the input
     assert [r.target for r in gh.requests] == [protocol_timestamps._COMMENTS_QUERY]
-    last = entries(tmp_path / "manifests")[-1]
-    assert (last["outcome"], last["reason"]) == ("aborted", "unexpected_error")
-    assert_no_sentinel("SENTINEL-dup-key", exc=info.value)
-    assert (
-        b"SENTINEL-dup-key" not in (tmp_path / "manifests" / "attempts.jsonl").read_bytes()
-    )  # the input holds it
+    assert not paths.RAW_DIR.exists()
+    manifests = tmp_path / "manifests"
+    last = entries(manifests)[-1]
+    assert (last["outcome"], last["reason"]) == ("aborted", "identities_malformed")
+    assert_no_sentinel("SENTINEL", exc=error)
+    assert "SENTINEL" not in "".join(cli._error_lines(error))
+    assert b"SENTINEL" not in (manifests / "attempts.jsonl").read_bytes()
 
 
 def test_phase_1_refuses_before_any_discussion_call_unless_identities_is_frozen(tmp_path):
@@ -708,7 +725,8 @@ def test_phase_1_prints_counts_and_the_merge_instruction_only(tmp_path, capsys):
         "phase 1 complete: 2 discussions listed and kept, 1 bot, 2 search hits confirmed in "
         "the listing",
         "next: commit manifests/bots.json and manifests/metadata-development.json and merge them "
-        "to main; phase 2 refuses until bots.json is frozen",
+        "to main, then run specwalk collect reserve; the reserve step and phase 2 refuse until "
+        "bots.json is frozen",
     ]
 
 

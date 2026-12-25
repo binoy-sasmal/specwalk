@@ -315,7 +315,14 @@ def test_duplicate_key_and_non_json_records_abort(folder):
 
 @pytest.mark.parametrize(
     "name",
-    ["onnx/model.onnx_data", "onnx/other.data", "ONNX/Model.ONNX_DATA", "w/x.DATA", "onnx/x"],
+    [
+        "onnx/model.onnx_data",
+        "onnx/other.data",
+        "ONNX/Model.ONNX_DATA",
+        "w/x.DATA",
+        "onnx/x",
+        "ONNX/x",
+    ],
 )
 def test_external_data_in_the_record_aborts(folder, name):
     loaded(folder)
@@ -714,7 +721,7 @@ FIXED = [
     r" other_true=\d+",
     rf"sentence_bert max_seq_length: {N}",
     rf"tokenizer_config model_max_length: {N}",
-    r"prompts: (?:\d+|unexpected) default_prompt_name: (?:set|none|unexpected)",
+    rf"prompts: {N} default_prompt_name: (?:set|none|unexpected)",
     r"modules: [A-Za-z0-9_.,]*  normalize_module: (?:True|False)",
     rf"onnx inputs: [a-z_,]*  output last_hidden_state rank: {N}",
     r"dimension: 768  norm: 1\.000000",
@@ -757,6 +764,34 @@ def test_embedding_check_filter_bites(folder, checked, capsys):
     folder.install_record()
     assert cli.main(["stage-a", "embedding-check"]) == 0
     assert "sentence_transformers.models.Pooling" in capsys.readouterr().out
+
+
+def test_embedding_check_prints_absent_prompts_when_the_key_is_absent(folder, checked, capsys):
+    name = "config_sentence_transformers.json"
+
+    def check() -> tuple[int, str]:
+        folder.install_record()
+        return cli.main(["stage-a", "embedding-check"]), capsys.readouterr().out
+
+    status, out = check()  # the control: a present dict prints its count
+    assert status == 0 and "prompts: 1 default_prompt_name: none" in out
+    folder.edit(name, lambda d: d.pop("prompts"))
+    status, out = check()
+    assert status == 0 and "prompts: absent default_prompt_name: none" in out
+    folder.edit(name, lambda d: d.update(prompts=[]))  # any other type stays `unexpected`
+    status, out = check()
+    assert status == 1 and "prompts: unexpected default_prompt_name: none" in out
+
+
+def test_embedding_check_opens_no_socket(folder, checked, monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("embedding-check opened a socket")
+
+    monkeypatch.setattr(socket, "socket", blocked)
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    with pytest.raises(AssertionError, match="opened a socket"):  # the control: the block is on
+        socket.create_connection(("127.0.0.1", 9))
+    assert cli.main(["stage-a", "embedding-check"]) == 0  # `main` turns an error into non-zero
 
 
 def test_embedding_check_disagreement_prints_facts_then_aborts(folder, checked, capsys):
