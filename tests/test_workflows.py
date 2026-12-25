@@ -3,6 +3,7 @@ import re
 import pytest
 import yaml
 
+from specwalk.llm.registry import _UniqueKeyLoader
 from specwalk.paths import REPO_ROOT
 
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -39,7 +40,7 @@ def _step_problem(step: object) -> str | None:
     if not isinstance(step, dict) or ("uses" in step) == ("run" in step):
         return "unreadable"
     if "run" in step:
-        return None
+        return None if isinstance(step["run"], str) else "unreadable"
     uses = step["uses"]
     if not isinstance(uses, str):
         return "unreadable"
@@ -53,7 +54,7 @@ def _step_problem(step: object) -> str | None:
 
 
 # shortcut: can't follow what a run script or the CLI does (e.g. tar of "."); the section 9.6
-# sentinel tests and the holdout workflow's own ticket cover that.
+# sentinel tests and the holdout workflow's own ticket must cover that.
 def _problems(workflow: object) -> list[str]:
     found: set[str] = set()
     for text in _strings(workflow):
@@ -86,7 +87,7 @@ def _workflow_files():
 
 
 def _load(path):
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)  # noqa: S506
 
 
 def _ci():
@@ -145,6 +146,7 @@ def _upload(path):
         ({"name": "neither"}, UNREADABLE),
         ({"uses": "actions/checkout@v4", "run": "ls"}, UNREADABLE),
         ({"uses": 5}, UNREADABLE),
+        ({"run": ["ls"]}, UNREADABLE),
     ],
 )
 def test_a_planted_step_is_found(step, expected):
@@ -177,6 +179,15 @@ def test_a_planted_workflow_env_is_found():
     workflow = _ci()
     workflow["env"] = {"UV_CACHE_DIR": "${{ github.workspace }}"}
     assert _problems(workflow) == CACHE
+
+
+@pytest.mark.parametrize("text", ["jobs:\n  yes: {}\n  on: {}\n", "a: 1\na: 2\n"])
+def test_a_colliding_key_is_refused(tmp_path, text):
+    # YAML keeps the last of two equal keys, so a whole job could vanish before the check.
+    path = tmp_path / "planted.yml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError):
+        _load(path)
 
 
 @pytest.mark.parametrize("workflow", [None, [], {}, {"jobs": {}}])
