@@ -143,7 +143,10 @@ NOT_STATED, CONFLICTING, NO_TAG = Cause.NOT_STATED, Cause.CONFLICTING, Cause.NO_
         ("43.2.1...43.3.0", CONFLICTING),
         ("1.2.4-next.1, before that 1.2.3", CONFLICTING),
         ("1.2.3 9.9.9", CONFLICTING),  # though one has no tag
-        ("1.2.3 on 10.0.0.1", CONFLICTING),  # an address counts through its first three groups
+        ("1.2.3 on 10.0.0.1", "1.2.3"),  # a longer dotted number is not a three-part number
+        ("1.2.3 on 10.0.10.12", "1.2.3"),  # nor through a shorter last group
+        ("10.0.0.1, then 1.2.3", "1.2.3"),
+        ("1.2.3, now 1.2.4.", CONFLICTING),  # a full stop does not make a number longer
         ("1.2.3 (2026.05.31)", CONFLICTING),  # a dotted date counts, leading zeros and all
         ("1.2.3-next.1", NOT_STATED),
         ("1.2.3-full", NOT_STATED),

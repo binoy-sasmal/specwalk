@@ -1,9 +1,10 @@
 """Each case's version, platform and stratum from its question body (pre-registration section 6).
 
-The heading, conflict, stratum and release-tag readings are provisional until a section 16 row
-is on main (ADR 0063). Pure: no file, network or console use. No field text leaves it: a case
-holds only fixed codes, a version that names a release tag and a listed platform. A holdout
-caller never prints strata or cause counts before labels are locked (section 9).
+The heading, conflict, stratum and release-tag readings are fixed by the pre-registration
+section 16 row of 2026-12-25 on this parser (ADR 0063). Pure: no file, network or console use.
+No field text leaves it: a case holds only fixed codes, a version that names a release tag and a
+listed platform. A holdout caller never prints strata or cause counts before labels are locked
+(section 9).
 """
 
 import json
@@ -24,8 +25,9 @@ _VERSION = rf"{_NUM}\.{_NUM}\.{_NUM}"
 _CANDIDATE = re.compile(
     rf"(?<![0-9A-Za-z._+\-])[vV]?({_VERSION})(?![0-9A-Za-z_]|[.+\-][0-9A-Za-z])"
 )
-# Any three-part number, joined or not: an excluded one still counts as a conflict.
-_MENTION = re.compile(r"(?<![0-9])(?<![0-9]\.)[0-9]+\.[0-9]+\.[0-9]+")
+# Any three-part number, joined or not: an excluded one still counts as a conflict. A longer
+# dotted number (an IP address) is not a three-part number.
+_MENTION = re.compile(r"(?<![0-9])(?<![0-9]\.)[0-9]+\.[0-9]+\.[0-9]+(?!\.?[0-9])")
 _LINES = re.compile(r"\r\n|\r|\n")  # not splitlines(): U+2028 and form feed start no line
 # The inputs file cannot predate the pre-registration.
 _EARLIEST_EXTRACTION = datetime(2026, 12, 5, tzinfo=UTC)
