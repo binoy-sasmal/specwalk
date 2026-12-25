@@ -21,10 +21,9 @@ from specwalk.platforms import FORM, _no_repeats, platform_for
 
 _NUM = r"(?:0|[1-9][0-9]*)"
 _VERSION = rf"{_NUM}\.{_NUM}\.{_NUM}"
-# A number that may be used: not joined to a prefix or suffix (a prerelease or a tag).
-_CANDIDATE = re.compile(
-    rf"(?<![0-9A-Za-z._+\-])[vV]?({_VERSION})(?![0-9A-Za-z_]|[.+\-][0-9A-Za-z])"
-)
+# A number that may be used: not joined to a prefix or suffix (a prerelease or a tag). `\w` is
+# any Unicode letter or digit, and `_`; the number itself stays ASCII.
+_CANDIDATE = re.compile(rf"(?<![\w.+\-])[vV]?({_VERSION})(?!\w|[.+\-]+\w)")
 # Any three-part number, joined or not: an excluded one still counts as a conflict. A longer
 # dotted number (an IP address) is not a three-part number.
 _MENTION = re.compile(r"(?<![0-9])(?<![0-9]\.)[0-9]+\.[0-9]+\.[0-9]+(?!\.?[0-9])")
@@ -146,7 +145,7 @@ def read_inputs(data: bytes) -> Inputs:
 def _field(lines: list[str], label: str) -> tuple[str, None] | tuple[None, Cause]:
     """The text under the one `### label` line, up to the next `### ` line."""
     heading = f"### {label}"
-    at = [i for i, line in enumerate(lines) if line.rstrip() == heading]
+    at = [i for i, line in enumerate(lines) if line.rstrip(" ") == heading]
     if len(at) != 1:
         return None, Cause.HEADING_REPEATED if at else Cause.HEADING_MISSING
     rest = lines[at[0] + 1 :]
@@ -156,11 +155,11 @@ def _field(lines: list[str], label: str) -> tuple[str, None] | tuple[None, Cause
 
 def _version(field: str, tags: dict[str, datetime]) -> tuple[str, None] | tuple[None, Cause]:
     # Versions stay strings: int() would raise on a huge digit run.
+    if len(set(_MENTION.findall(field))) > 1:  # judged first, whether or not any is usable
+        return None, Cause.CONFLICTING
     first = _CANDIDATE.search(field)
     if first is None:
         return None, Cause.NOT_STATED
-    if len(set(_MENTION.findall(field))) > 1:  # judged before the tag lookup
-        return None, Cause.CONFLICTING
     version = first[1]
     return (version, None) if version in tags else (None, Cause.NO_RELEASE_TAG)
 

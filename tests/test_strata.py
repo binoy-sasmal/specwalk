@@ -91,7 +91,11 @@ def test_a_repeated_heading_makes_that_axis_unknown(label, axis, repeat):
         (f"### {VERSION.lower()}", False),
         (f"### {VERSION} (required)", False),
         (f" ### {VERSION}", False),
-        (f"### {VERSION}  \t", True),
+        (f"### {VERSION}   ", True),  # trailing spaces only
+        (f"### {VERSION}\t", False),
+        (f"### {VERSION}  \t", False),
+        (f"### {VERSION}\u00a0", False),
+        (f"### {VERSION}\u3000", False),
     ],
 )
 def test_a_heading_must_match_exactly(line, found):
@@ -143,6 +147,25 @@ NOT_STATED, CONFLICTING, NO_TAG = Cause.NOT_STATED, Cause.CONFLICTING, Cause.NO_
         ("43.2.1...43.3.0", CONFLICTING),
         ("1.2.4-next.1, before that 1.2.3", CONFLICTING),
         ("1.2.3 9.9.9", CONFLICTING),  # though one has no tag
+        ("1.2.3-full 1.2.4-full", CONFLICTING),  # though neither is usable
+        ("01.2.3 and 2026.05.31", CONFLICTING),
+        ("\u00e91.2.3", NOT_STATED),  # any letter or digit joins, not only ASCII
+        ("1.2.3\u00e9", NOT_STATED),
+        ("\u72481.2.3", NOT_STATED),  # a CJK letter
+        ("1.2.3\u7248", NOT_STATED),
+        ("\uff141.2.3", NOT_STATED),  # a fullwidth digit
+        ("1.2.3\u0664", NOT_STATED),  # an Arabic-Indic digit
+        ("1.2.3--beta", NOT_STATED),  # a run of joiners still joins
+        ("1.2.3-_rc", NOT_STATED),
+        ("1.2.3.-x", NOT_STATED),
+        ("1.2.3+-b1", NOT_STATED),
+        ("1.2.3...", "1.2.3"),  # punctuation with nothing joined after it
+        ("1.2.3... then it broke", "1.2.3"),
+        ("1.2.3- ", "1.2.3"),
+        ("**1.2.3**", "1.2.3"),
+        ("(1.2.3)", "1.2.3"),
+        ("1.2.3\u3002", "1.2.3"),  # an ideographic full stop
+        ("\u7248\u672c 1.2.3 \u7248", "1.2.3"),
         ("1.2.3 on 10.0.0.1", "1.2.3"),  # a longer dotted number is not a three-part number
         ("1.2.3 on 10.0.10.12", "1.2.3"),  # nor through a shorter last group
         ("10.0.0.1, then 1.2.3", "1.2.3"),
