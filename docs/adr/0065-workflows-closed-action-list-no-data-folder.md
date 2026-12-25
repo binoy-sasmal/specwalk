@@ -1,4 +1,4 @@
-# 0063. Workflows use a closed list of actions and never name the data folder
+# 0065. Workflows use a closed list of actions and never name the data folder
 
 **Status:** Proposed (2026-12-25; ticket #15, Part 1). Accepted when the PR that adds it is merged. No pinned model, provider, threshold, seed or attempt count changes, and pre-registration section 16 needs no row.
 

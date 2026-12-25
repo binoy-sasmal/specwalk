@@ -16,7 +16,7 @@ def test_protocol_timestamps_are_recorded_only_on_main():
     assert "  record:\n    if: github.ref == 'refs/heads/main'  #" in workflow
 
 
-# Workflows use a closed list of actions and never name the data folder (#15, ADR 0063).
+# Workflows use a closed list of actions and never name the data folder (#15, ADR 0065).
 # Each allowed action with the inputs it may take.
 _ALLOWED = {"actions/checkout": set(), "astral-sh/setup-uv": {"version"}}
 _DATA = re.compile(r"(?<![a-z0-9])data(?![a-z0-9])", re.IGNORECASE)
