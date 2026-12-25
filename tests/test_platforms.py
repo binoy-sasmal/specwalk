@@ -6,8 +6,8 @@ import json
 import pytest
 from test_stage_a import GOOD_HISTORY, HEAD, SHARED, clean, clock, entries
 
-from specwalk import cli, platforms
-from specwalk.attempts import Reason, Refused
+from specwalk import cli, paths, platforms
+from specwalk.attempts import Aborted, Reason, Refused
 from specwalk.corpus import PINNED_SHA
 from specwalk.frozen_setup import _override_name
 from specwalk.github import FakeGitHub
@@ -17,6 +17,7 @@ from specwalk.platforms import (
     normalise,
     platform_for,
     platform_list,
+    read_aliases,
     setup_platforms,
 )
 
@@ -389,3 +390,82 @@ def test_an_option_naming_a_platform_and_a_helper_stays_ambiguous(capsys):
 
 def test_the_helper_only_modules_are_utils():
     assert platforms.HELPER_MODULES == frozenset({"utils"})
+
+
+def alias_document(**changes) -> dict:
+    return {
+        "corpus_sha": PINNED_SHA,
+        "platforms": ["hubhost", "utils"],
+        "aliases": {"hubhost.com": "hubhost", "none of these": None},
+    } | changes
+
+
+def test_read_aliases_accepts_the_committed_platform_manifest():
+    # the repository file: the suite redirects MANIFESTS_DIR
+    data = (paths.REPO_ROOT / "manifests" / "platforms.json").read_bytes()
+
+    assert read_aliases(data) == json.loads(data)["aliases"]
+
+
+def test_read_aliases_accepts_a_synthetic_table():
+    assert read_aliases(json.dumps(alias_document()).encode()) == alias_document()["aliases"]
+
+
+def _without(key: str) -> bytes:
+    return json.dumps({k: v for k, v in alias_document().items() if k != key}).encode()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"{",
+        b'{"corpus_sha": "a", "corpus_sha": "b"}',
+        b"[" * 100_000,
+        b"[]",
+        _without("corpus_sha"),
+        _without("platforms"),
+        _without("aliases"),
+        *(
+            json.dumps(alias_document(**changes)).encode()
+            for changes in [
+                {"corpus_sha": "0" * 40},
+                {"platforms": "hubhost"},
+                {"platforms": ["hubhost", 1]},
+                {"aliases": [["hubhost.com", "hubhost"]]},
+                {"aliases": {}},
+                {"aliases": {"HubHost.com": "hubhost"}},  # not an alias key
+                {"aliases": {"": "hubhost"}},  # a blank field would resolve
+                {"aliases": {"hubhost.com": "labhost"}},  # unlisted
+                {"aliases": {"hubhost.com": "utils"}},  # a helper module
+                {"aliases": {"hubhost.com": 1}},
+                {"aliases": {"hubhost.com": ["hubhost"]}},
+            ]
+        ),
+    ],
+    ids=[
+        "not-json",
+        "duplicate-key",
+        "too-deep",
+        "not-an-object",
+        "no-corpus-sha",
+        "no-platforms",
+        "no-aliases",
+        "other-corpus",
+        "platforms-not-a-list",
+        "platform-not-text",
+        "aliases-not-an-object",
+        "no-entries",
+        "key-not-normalised",
+        "empty-key",
+        "unlisted-target",
+        "helper-target",
+        "number-target",
+        "list-target",
+    ],
+)
+def test_read_aliases_aborts_on_a_table_it_cannot_use(data):
+    with pytest.raises(Aborted) as info:
+        read_aliases(data)
+
+    assert info.value.reason == Reason.PLATFORM_TABLE_INVALID
+    assert info.value.__context__ is None

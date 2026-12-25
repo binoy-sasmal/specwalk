@@ -200,6 +200,13 @@ def test_detail_comes_from_a_closed_set():
         "token_ids_unexpected",
         "hidden_state_invalid",
         "cls_vector_invalid",
+        "version_inputs_malformed",
+        "version_inputs_corpus_differs",
+        "form_headings_invalid",
+        "release_tags_invalid",
+        "release_tags_one_sided",
+        "version_heading_unmatched",
+        "platform_heading_unmatched",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -236,6 +243,17 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.STAGE_A_NOT_ON_FIRST_PARENT,
             Detail.PREREG_MISSING,
             Detail.PARTIAL_CLONE,
+        },
+        Reason.VERSION_INPUTS_INVALID: {
+            Detail.VERSION_INPUTS_MALFORMED,
+            Detail.VERSION_INPUTS_CORPUS_DIFFERS,
+            Detail.FORM_HEADINGS_INVALID,
+            Detail.RELEASE_TAGS_INVALID,
+            Detail.RELEASE_TAGS_ONE_SIDED,
+        },
+        Reason.FORM_HEADING_UNMATCHED: {
+            Detail.VERSION_HEADING_UNMATCHED,
+            Detail.PLATFORM_HEADING_UNMATCHED,
         },
         Reason.SEARCH_ID_CONFLICT: {Detail.TIME_CONFLICT, Detail.LEAF_OVERLAP},
         Reason.SEARCH_SPLIT_MISMATCH: {

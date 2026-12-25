@@ -27,7 +27,16 @@ Cases whose version and platform are both resolved. Only primary groups count to
 _Avoid_: Clean cases, main set
 
 **Stratum**:
-One of primary, version-unknown, platform-unknown or post-cutoff version. Non-primary strata are reported separately and never dropped silently.
+One of primary, version-unknown, platform-unknown or post-cutoff version. Non-primary strata are reported separately and never dropped silently. Each case has one, taken in this order: version-unknown, else platform-unknown, else post-cutoff version, else primary. A post-cutoff case is not primary although its version is known. The order is provisional until its pre-registration section 16 row is on main (ADR 0062).
+
+**Unknown cause**:
+Why a case's version or platform is unknown: heading missing, heading repeated, not stated, conflicting or no release tag. A case keeps one per unknown axis (ADR 0062).
+
+**Version inputs**:
+The frozen file the parser reads beside the platform list: the form's version and platform headings, and each release tag's creation time (`manifests/version-inputs.json`, not yet produced; ADR 0062).
+
+**Release tag**:
+A tag named `X.Y.Z` with a published GitHub Release that is neither a draft nor a prerelease; its creation time is that Release's publication time. Provisional (ADR 0062).
 
 ## Evaluation sets
 
