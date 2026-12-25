@@ -143,7 +143,7 @@ def _finding(kinds: list[str], cites: str) -> dict[str, Any]:
 
 def _tool(name: str, description: str, argument: str | None = None) -> dict[str, Any]:
     """A tool as the model is offered it (ADR 0070): its argument is the field of `Proposal`,
-    without the null that stands for "another action"."""
+    without the null that stands for "another action"; `findings` has its own two shapes."""
     fields = Proposal.model_json_schema()["properties"]
     properties = {} if argument is None else {argument: fields[argument]["anyOf"][0]}
     if argument == "findings":  # two shapes, so a finding can't cite both ways (ADR 0071)

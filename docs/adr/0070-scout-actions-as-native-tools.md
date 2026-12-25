@@ -23,6 +23,6 @@ The model calls the tools the prompt describes, whatever format the request asks
 
 ## Consequences
 
-- An engagement logged before this change can't resume: `engagement_fingerprint_mismatch:templates`. The second demo run's interview has to be done again.
-- The live evidence for native tools is one request, with the old prompt text and other tool descriptions. The reworded prompt needs a live rehearsal before a demo run.
+- An engagement logged before this change can't resume: `engagement_fingerprint_mismatch:tools` (ADR 0071 changes the tool contract, and that field is compared first). The second demo run's interview has to be done again.
+- The reworded prompt was rehearsed live twice, with the interview replayed and a fake embedder. Groq accepted all 12 calls of the first, but its reports were refused for the two faults ADR 0071 fixes. The second, with those fixes, ended `done` with no rejection.
 - A provider without native tools needs its own adapter form before it can serve the scout.

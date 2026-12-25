@@ -405,7 +405,7 @@ def _scout(
         proposal, sha = outcome.proposal, outcome.output_sha256
         refusal = _refusal(proposal, state, tools)  # schema, then the tool budget, then provenance
         if refusal is not None:
-            _reject(log, Actor.SCOUT, step, refusal, None, sha)
+            _reject(log, Actor.SCOUT, step, *refusal, sha)
         elif proposal.action == "report":
             found = FindingsReported(findings=_findings(proposal, tools), output_sha256=sha)
             record(log, f"{step}:proposal", Actor.SCOUT, "findings_reported", found)
@@ -414,23 +414,29 @@ def _scout(
             record(log, f"{step}:proposal", Actor.SCOUT, "tool_called", call)
 
 
-def _refusal(proposal: scout.Proposal, state: State, tools: ScoutTools) -> str | None:
-    """The code a valid proposal is refused with, if any. A report is never refused for the
-    tool budget."""
+def _refusal(
+    proposal: scout.Proposal, state: State, tools: ScoutTools
+) -> tuple[str, str | None] | None:
+    """The code and detail a valid proposal is refused with, if any. A report is never refused
+    for the tool budget."""
     seen = state.seen
     if proposal.action == "report":
         searches = {c.tool_id for c in state.tool_calls if c.tool == "search"}
         for claim in proposal.findings or []:
-            cited = {tools.raw(rendered) for rendered in claim.locators}
+            cited = {tools.raw(locator) for locator in claim.locators}
             if None in cited or not cited <= seen or not set(claim.searches) <= searches:
-                return "provenance_unseen"
-            if len(cited) != len(claim.locators):  # one block in two spellings (ADR 0071)
-                return "provenance_unseen"
+                return "provenance_unseen", None
+            if len(cited) != len(claim.locators):
+                # one block in two spellings: the repeat `Claim` refuses in one (ADR 0071)
+                return "proposal_malformed", "invalid_value"
         return None
     if len(state.tool_calls) >= state.started.budget.tool_calls:
-        return "tool_budget_exhausted"
+        return "tool_budget_exhausted", None
     if proposal.action == "read_block" and tools.raw(proposal.locator or "") not in seen:
-        return "provenance_unseen"  # also when the locator maps to nothing: `None` is never seen
+        return (
+            "provenance_unseen",
+            None,
+        )  # also when the locator maps to nothing: `None` is never seen
     return None
 
 
@@ -440,7 +446,7 @@ def _findings(proposal: scout.Proposal, tools: ScoutTools) -> list[Finding]:
         Finding(
             kind=claim.kind,
             claim=claim.claim,
-            locators=[tools.raw(rendered) or "" for rendered in claim.locators],
+            locators=[tools.raw(locator) or "" for locator in claim.locators],
             searches=list(claim.searches),
         )
         for claim in proposal.findings or []

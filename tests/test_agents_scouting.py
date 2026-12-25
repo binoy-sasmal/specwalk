@@ -273,8 +273,8 @@ def test_a_raw_locator_a_tool_returned_is_a_citation_and_an_unseen_one_is_not(mo
     eid, gateway, _ = begin(monkeypatch, DONE, *script, report(evidence(raw)), corpus=corpus)
     result = go(gateway, eid, corpus)
     assert (result.phase, result.findings, result.tool_calls) == ("done", 1, 2)
-    codes = [p["code"] for p in payloads(eid, "proposal_rejected")]
-    assert codes == ["provenance_unseen"] * 2
+    refused = [(p["code"], p["detail"]) for p in payloads(eid, "proposal_rejected")]
+    assert refused == [("provenance_unseen", None), ("proposal_malformed", "invalid_value")]
     assert payloads(eid, "tool_called")[1]["argument"] == raw  # the log keeps the raw form
     assert payloads(eid, "findings_reported")[0]["findings"][0]["locators"] == [raw]
 
