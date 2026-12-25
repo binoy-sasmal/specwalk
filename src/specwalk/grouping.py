@@ -180,6 +180,7 @@ def split_at_cutoff(
     """(kept, removed): a holdout group is removed if a member is similar to any development case,
     compatible or not (section 7.8). `development` is every one: pool, reserve and quarantined."""
     holdout = _flat(holdout_groups)
+    development = list(development)  # read once: a one-shot iterator must not look empty later
     if not development:
         raise ValueError("an empty side: nothing to compare against")
     _check(thresholds, [*holdout, *development])
@@ -191,4 +192,4 @@ def split_at_cutoff(
     def similar(a: Member, b: Member) -> bool:
         return _score(a, b, thresholds) is not None
 
-    return _split(holdout_groups, list(development), similar)
+    return _split(holdout_groups, development, similar)

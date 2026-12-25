@@ -29,7 +29,7 @@ Two cases whose MinHash similarity or cosine similarity is at or above its thres
 Two cases that agree on platform and on major.minor version, each compared only when both cases have it (§7.6; §16, 2026-12-25; ADR 0064).
 
 **Quarantined group**:
-A development group with a member similar to and compatible with a case across the P1a reserve boundary. Excluded whole, from the pool or the reserve (§7.8; §16, 2026-12-25).
+A development group with a member similar to and compatible with a case across the P1a reserve boundary. Excluded whole, from the non-reserved pool or the reserve (§7.8; §16, 2026-12-25).
 
 **Removed group**:
 A holdout group with a member similar to any development case, compatible or not. Removed whole (§7.8; §16, 2026-12-25; ADR 0064).

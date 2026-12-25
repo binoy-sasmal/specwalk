@@ -125,6 +125,15 @@ def test_equal_scores_go_to_the_group_with_the_earliest_member():
     assert run(1, 1) == [["a", "u"], ["b"]]  # equal times: the node ID decides
 
 
+def test_scores_equal_after_rounding_to_6_places_are_a_tie():
+    def at(key, cos, **kwargs):
+        return member(key, **kwargs)._replace(vector=[cos, math.sqrt(1 - cos * cos)])
+
+    u = member("u", t=9, minor=None)  # at 0 degrees, so its cosine to `at(..)` is `cos`
+    a, b = at("a", 0.9000001, t=1), at("b", 0.9000004, t=2, minor="1.2")
+    assert grouped(a, b, u) == [["a", "u"], ["b"]]  # unrounded, b is the closer group
+
+
 def test_the_tie_looks_at_the_earliest_member_not_the_founder_or_the_list_order():
     founder = member("a", 0, t=5)
     first = member("v", 50, t=3, minor=None)  # not similar to `a`: its own group
@@ -353,6 +362,14 @@ def test_a_reserved_case_alone_removes_a_holdout_group():
     assert cutoff([held("h")], [pool]) == ([["h"]], [])
 
 
+def test_a_one_shot_development_iterable_is_read_once_and_not_as_empty():
+    holdout, a = [[held("h")]], member("a")
+    kept, removed = grouping.split_at_cutoff(holdout, iter([a]), T)  # pyright: ignore[reportArgumentType]
+    assert (ids(kept), ids(removed)) == ([], [["h"]])
+    with pytest.raises(ValueError, match="empty side"):
+        grouping.split_at_cutoff(holdout, iter([]), T)  # pyright: ignore[reportArgumentType]
+
+
 def test_holdout_removal_ignores_compatibility():
     holdout = [held("h", signature="s" * 63 + "h" * 65)]
     near = member("a", 30, platform="gitlab", minor="9.9")
@@ -461,6 +478,7 @@ def test_repeated_ids_and_empty_sides_raise(capsys):
     for call, expected in cases:
         assert SENTINEL not in messages(call, expected, capsys)
     assert grouping.group([], T) == []  # nothing to group is not a defect
+    assert grouping.split_at_cutoff([], [GOOD], T) == ([], [])  # nor is an empty holdout
 
 
 def test_the_sentinel_check_bites(capsys):

@@ -20,7 +20,7 @@ Binoy, 2026-12-25 (`grouping.py`, `duplicates.py`):
 - **Reserved text (a deviation, recorded in that row).** A script may read a reserved case's title and body to compute similarity features, version and platform. Nobody sees the text and no agent receives it.
 - **Tuning prediction** (§7.9, built by the threshold ticket): a pair is predicted a duplicate if it is similar and compatible.
 
-The module is pure: features in, no text, no file, no clock, no CLI command. Bad input (including an empty group or side, a development case at or after the cutoff, or a holdout case before it) raises a `ValueError` with a fixed message that names no ID. It is a caller defect, logged as `unexpected_error`; there is no new reason code.
+The module is pure: features in, no text, no file, no clock, no CLI command. Bad input (including an empty group, an empty pool or reserve, an empty `development`, a development case at or after the cutoff, or a holdout case before it) raises a `ValueError` with a fixed message that names no ID. A `None` signature or vector raises `TypeError` instead. An empty holdout is not bad input: it returns two empty lists. Either error is a caller defect, logged as `unexpected_error`; there is no new reason code.
 
 ## Consequences
 
@@ -28,7 +28,7 @@ The module is pure: features in, no text, no file, no clock, no CLI command. Bad
 - Quarantine and removal take whole groups, so one long chain can take many cases.
 - Every pair is compared in pure Python (`shortcut:` in `grouping.py`).
 - **Duties of the caller (#174 and the holdout wiring):**
-  - Require `version-inputs.json` and `platforms.json` in `frozen_setup._REQUIRED`, read the bytes `require_frozen` returns, and call `stratify` once over pool plus reserve.
+  - Require `version-inputs.json` and `platforms.json` in `frozen_setup._REQUIRED`, read the bytes `require_frozen` returns, and call `stratify` once over pool plus reserve (`stratify` and `version-inputs.json` come with #172).
   - Group pool and reserve separately, and quarantine before counting the development minimum.
   - Check `is_reserved` on both files, and that the number of development members equals the text manifest's `eligible`, pool plus reserved. The module cannot see a missing case.
   - Use the identities in the tuning draw manifest and the stage B thresholds on both sides.
