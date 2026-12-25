@@ -4,6 +4,7 @@ Metadata only: IDs, timestamps, category, lock state and actor identities. No ti
 variant is requested, and nothing read here is printed.
 """
 
+import contextlib
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -339,8 +340,14 @@ def _write_json(path: Path, value: object) -> None:
 def _pinned_identities(verified: dict[str, bytes]) -> dict:
     """The frozen identities.json, from the bytes the gate verified (not a re-read): its corpus
     SHA must be the pinned one and its repository and category IDs next-format, so a bad ID can't
-    pass as an empty run. A duplicate key aborts: a later one would hide an earlier."""
-    identities = json.loads(verified["identities.json"], object_pairs_hook=_unique_pairs)
+    pass as an empty run. A file that is not a JSON object aborts, as does a duplicate key: a later
+    one would hide an earlier. The abort is raised outside the handler, since the parse error holds
+    the input."""
+    identities = None
+    with contextlib.suppress(ValueError, RecursionError):
+        identities = json.loads(verified["identities.json"], object_pairs_hook=_unique_pairs)
+    if not isinstance(identities, dict):
+        raise Aborted(Reason.IDENTITIES_MALFORMED)
     if identities.get("corpus_sha") != PINNED_SHA:  # frozen at stage A; no history re-fetch
         raise Aborted(Reason.IDENTITIES_CORPUS_MISMATCH)
     if not (

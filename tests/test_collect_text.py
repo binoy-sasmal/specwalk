@@ -850,19 +850,27 @@ def test_phase_2_aborts_on_a_bad_roster_before_any_text_request(tmp_path, roster
     assert requested(run.gh) == []
 
 
-def test_phase_2_aborts_on_a_duplicate_key_in_identities_before_any_text_request(tmp_path):
-    """Pinned as `unexpected_error` (a classified reason is issue #103); no value is shown."""
-    dup = b'{"category_node_id": "DIC_pinned", "category_node_id": "SENTINEL-dup-key"}'
-    run = Run(tmp_path, WORLD, identities=dup)
-    with pytest.raises(ValueError) as info:
-        run.go()
-    assert requested(run.gh) == []
+@pytest.mark.parametrize("phase", ["text", "reserve"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b'{"category_node_id": "SENTINEL-not-json"',
+        b"[]",
+        b'{"category_node_id": "DIC_pinned", "category_node_id": "SENTINEL-dup-key"}',
+    ],
+    ids=["not-json", "list", "dup-key"],
+)
+def test_a_malformed_identities_aborts_before_any_text_request(tmp_path, phase, bad):
+    run = Run(tmp_path, WORLD, phase=phase, identities=bad)
+    error = abort_of(run)
+    assert (error.reason, error.detail) == (Reason.IDENTITIES_MALFORMED, None)
+    assert error.__context__ is None and error.__cause__ is None  # the parse error holds the input
+    assert requested(run.gh) == [] and text_files() == []
     last = entries(run.manifests)[-1]
-    assert (last["outcome"], last["reason"]) == ("aborted", "unexpected_error")
-    assert_no_sentinel("SENTINEL-dup-key", exc=info.value)
-    assert (
-        b"SENTINEL-dup-key" not in (run.manifests / "attempts.jsonl").read_bytes()
-    )  # the input holds it
+    assert (last["outcome"], last["reason"]) == ("aborted", "identities_malformed")
+    assert_no_sentinel("SENTINEL", exc=error)
+    assert "SENTINEL" not in "".join(cli._error_lines(error))
+    assert b"SENTINEL" not in (run.manifests / "attempts.jsonl").read_bytes()
 
 
 def bots_with(**changes) -> dict:
