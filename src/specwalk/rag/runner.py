@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from specwalk.llm.base import Completion, LlmAborted, LlmRefused, ProviderUnavailable, Reason
 from specwalk.llm.registry import ResolvedRole, check_generator
@@ -93,7 +93,9 @@ def _questions(path: str | os.PathLike) -> list[tuple[str, str]]:
 
 
 def call_with_retries(
-    generator: ResolvedRole, messages: list[dict[str, str]]
+    generator: ResolvedRole,
+    messages: list[dict[str, str]],
+    schema: dict[str, Any] | None = None,
 ) -> tuple[Completion | None, int]:
     """Up to MAX_ATTEMPTS calls, retrying service errors only; anything else propagates. A 429
     that asks for a wait waits `max(hint, backoff)`; one that asks for more than MAX_WAIT aborts
@@ -101,7 +103,7 @@ def call_with_retries(
     for attempt in range(1, MAX_ATTEMPTS + 1):
         hint = None  # per attempt: an earlier hint must not delay a later plain error
         try:
-            return generator.complete(messages), attempt
+            return generator.complete(messages, schema), attempt
         except ProviderUnavailable as error:
             hint = error.retry_after
         if hint is not None and hint > MAX_WAIT:

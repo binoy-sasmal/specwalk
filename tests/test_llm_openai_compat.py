@@ -11,6 +11,7 @@ import urllib.request
 import pytest
 from conftest import assert_no_sentinel
 
+from specwalk.agents import experiment, interviewer, scout, spec_writer
 from specwalk.llm.adapters import openai_compat
 from specwalk.llm.adapters.openai_compat import MAX_RESPONSE_BYTES, TIMEOUT_SECONDS, OpenAICompat
 from specwalk.llm.base import (
@@ -90,6 +91,76 @@ def test_request_carries_model_messages_and_set_parameters_only(monkeypatch):
         "max_tokens": 64,
     }
     assert headers["Authorization"] == "Bearer SENTINEL-key"
+
+
+def _objects(node):
+    """Every object schema in a tree, at any depth."""
+    if isinstance(node, dict):
+        if node.get("type") == "object":
+            yield node
+        for value in node.values():
+            yield from _objects(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _objects(value)
+
+
+def test_a_schema_is_sent_as_a_strict_response_format(monkeypatch):
+    calls = []
+    stub(monkeypatch, calls=calls)
+    schema = scout.Proposal.model_json_schema()
+    adapter().complete("invented-model", PARAMS, MESSAGES, schema)
+    body = json.loads(calls[0][2])
+    assert body.pop("response_format") == {
+        "type": "json_schema",
+        "json_schema": {"name": "reply", "strict": True, "schema": openai_compat._strict(schema)},
+    }
+    complete()  # the control: without a schema the rest of the body is the same, byte for byte
+    assert calls[1][2] == json.dumps(body).encode()
+
+
+def test_the_strict_form_of_the_scout_schema_is_the_one_that_was_tested_live():
+    string = {"type": "string"}
+    strings = {"type": "array", "items": string}
+    finding = {
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["evidence", "gap", "contradiction"]},
+            "claim": string,
+            "locators": strings,
+            "searches": strings,
+        },
+        "required": ["kind", "claim", "locators", "searches"],
+        "additionalProperties": False,
+    }
+    actions = ["list_documents", "search", "read_block", "report"]
+    null = {"type": "null"}
+    assert openai_compat._strict(scout.Proposal.model_json_schema()) == {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": actions},
+            "query": {"anyOf": [string, null]},
+            "locator": {"anyOf": [string, null]},
+            "findings": {"anyOf": [{"type": "array", "items": finding}, null]},
+        },
+        "required": ["action", "query", "locator", "findings"],
+        "additionalProperties": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "model", [interviewer.Proposal, scout.Proposal, experiment.Proposal, spec_writer.Draft]
+)
+def test_every_strict_object_requires_all_its_fields_and_only_known_keywords_go_out(model):
+    strict = openai_compat._strict(model.model_json_schema())
+    objects = list(_objects(strict))
+    assert objects
+    for node in objects:
+        assert node["required"] == list(node["properties"])
+        assert node["additionalProperties"] is False
+    text = json.dumps(strict)
+    for word in ("$ref", "$defs", "minLength", "maxLength", "pattern", "maxItems", "description"):
+        assert f'"{word}"' not in text
 
 
 def test_a_recorded_response_parses(monkeypatch):

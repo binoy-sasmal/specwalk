@@ -19,7 +19,7 @@ You are the stakeholder. `specwalk discover` reads a request you wrote, then:
 3. **Experiments**: code measures one retrieval setting on your own question set, an experiment model proposes one typed change (a larger `retrieval_top_k` or a higher `bm25_weight`), code checks and measures it, and the verdict is `improved`, `unchanged` or `worse`.
 4. **Specifies**: a generator model drafts the goal, requirements and open questions, and code renders `runs/<id>/spec.md`, writing every number of the data coverage, experiment and provenance sections itself.
 
-Every model call sends the request, your answers and excerpts of the docs to Groq. Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server and the supervisor are not in v0.1 (ADR 0052 "Deferred", ADR 0056 "Deferred"), and neither is the golden evaluation set. The decisions behind this slice are ADRs 0050, 0052 and 0054 to 0061 in [`docs/adr/`](docs/adr/).
+Every model call sends the request, your answers and excerpts of the docs to Groq. Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server and the supervisor are not in v0.1 (ADR 0052 "Deferred", ADR 0056 "Deferred"), and neither is the golden evaluation set. The decisions behind this slice are ADRs 0050, 0052, 0054 to 0061 and 0069 in [`docs/adr/`](docs/adr/).
 
 ## Setup
 
@@ -259,7 +259,7 @@ flowchart LR
 7. **Model text is unchecked.** The goal, requirements, open questions and the scout's claims are model text. Only the finding IDs a requirement cites are checked to exist. Only the numbers in Data coverage, Retrieval experiment and Provenance are written by code, and the digit rule on model prose can refuse a draft that is fine (ADR 0056, ADR 0058 "A10").
 8. **A resume embeds the corpus again.** The cost is minutes with the real embedder and is unmeasured. A near-tie can flip on other hardware and end an honest resume as `event_malformed:invalid_value` (ADR 0055, ADR 0061).
 9. **Provenance of owner text rests on the owner.** The terminal check is a tripwire, not a proof. The demo files are committed, which fixes what was read but not where it came from (ADR 0057 O7 (a)).
-10. **Groq's finish-reason list is unverified offline.** The first live call checks it. An unknown value aborts as `provider_response_malformed` (ADR 0057).
+10. **Groq's finish-reason list is unverified offline.** The first live call checks it. An unknown value aborts as `provider_response_malformed` (ADR 0057). Every agent call also asks for Groq's strict structured output; only the scout's schema has been tried live, and a schema Groq refuses aborts as `provider_request_rejected` (ADR 0069).
 11. **Test isolation is not a sandbox.** The guards that keep tests off `data/` and the network cover this process's Python calls. Native I/O, subprocesses and lexical-path limits remain (ADR 0060 "A11").
 12. **A native embedder failure can end as `unexpected_error`.** If the ONNX session fails to build or run, the run can end as `aborted: unexpected_error (error record: <file>)`. The record holds type and frame names only, and the cost of embedding the whole corpus is unmeasured. The engagement has its handle by then, so it can be resumed, and the resume re-measures (tracked in #150).
 

@@ -47,7 +47,16 @@ from test_agents_engine import (
 from test_agents_experimenting import BASELINE_EVENT, measured, xcharge, xpropose
 from test_agents_scouting import FINDINGS, R0, SCOUT_DONE, evidence, found, gap, scharge, tool
 
-from specwalk.agents import engine, fingerprint, spec_md, spec_writer, state
+from specwalk.agents import (
+    engine,
+    experiment,
+    fingerprint,
+    interviewer,
+    scout,
+    spec_md,
+    spec_writer,
+    state,
+)
 from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted
 from specwalk.agents.log import Log, open_log
@@ -308,6 +317,13 @@ def test_the_data_report_checks_every_seen_locator_against_the_index(monkeypatch
     assert str(error) == "event_malformed:invalid_value"  # a locator the index lacks
 
 
+def test_every_role_sends_its_own_output_schema(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT, DRAFT)
+    assert go(gateway, eid).phase == "done"
+    models = (interviewer.Proposal, scout.Proposal, experiment.Proposal, spec_writer.Draft)
+    assert adapter.schemas == [m.model_json_schema() for m in models]
+
+
 # --- the fingerprint ---
 
 
@@ -321,6 +337,7 @@ def test_a_changed_generator_template_or_renderer_text_aborts_the_resume_on_temp
         "omitted note": lambda m: m.setattr(spec_writer, "OMITTED_NOTE", "(more not shown)"),
         "renderer text": lambda m: m.setattr(spec_md, "TEMPLATE", (*spec_md.TEMPLATE, "- x")),
         "version": lambda m: m.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-v3"),
+        "output schema": lambda m: m.setattr(spec_writer.Draft, "model_json_schema", dict),
     }
     for name, patch in patches.items():
         with pytest.MonkeyPatch.context() as m:
