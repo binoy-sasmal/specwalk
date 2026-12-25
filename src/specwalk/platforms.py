@@ -1,5 +1,6 @@
 """The platform list and alias table (pre-registration section 6, ADR 0025)."""
 
+import contextlib
 import hashlib
 import json
 import re
@@ -38,10 +39,9 @@ def platform_list(entries: dict[str, str]) -> list[str]:
 def form_options(text: str) -> list[str]:
     """The options of the form's one platform dropdown; refuses any other shape."""
     unreadable = Refused(Reason.PLATFORM_FORM_UNPARSEABLE)
-    try:
+    form = None
+    with contextlib.suppress(yaml.YAMLError):  # raised below, outside it (ADR 0057)
         form = yaml.safe_load(text)
-    except yaml.YAMLError:
-        raise unreadable from None
     body = form.get("body") if isinstance(form, dict) else None
     items = [i for i in body or [] if isinstance(i, dict) and i.get("id") == FORM_FIELD]
     if not isinstance(body, list) or len(items) != 1 or items[0].get("type") != "dropdown":
@@ -124,10 +124,9 @@ def _overrides(path: Path) -> tuple[dict[str, object], str | None]:
     if not path.exists():  # a folder in its place fails to read and aborts
         return {}, None
     data = path.read_bytes()
-    try:
+    overrides = None
+    with contextlib.suppress(ValueError):  # raised below, outside it (ADR 0057)
         overrides = json.loads(data, object_pairs_hook=_no_repeats)
-    except ValueError:
-        raise Refused(Reason.PLATFORM_OVERRIDE_INVALID) from None
     if not isinstance(overrides, dict):
         raise Refused(Reason.PLATFORM_OVERRIDE_INVALID)
     return overrides, hashlib.sha256(data).hexdigest()

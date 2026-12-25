@@ -6,6 +6,7 @@ embedder (normalised) and, in `label_pairs`, to the labelling view on stdout. `D
 labels stay under data/raw/tuning/; the committed manifest holds counts, hashes and the seed.
 """
 
+import contextlib
 import json
 import math
 import os
@@ -68,16 +69,16 @@ def _read_pool(ref: dict, name_ok: bool) -> list[dict]:
     """The pool file named by `ref`, bound by name and SHA-256, parsed and validated."""
     if not name_ok:
         raise _unbound(Detail.POOL_FILE_DIFFERS)
-    try:
+    data = None  # not b"": a missing file must not read as a differing one
+    with contextlib.suppress(OSError):
         data = (paths.RAW_DIR / "text" / ref["file"]).read_bytes()
-    except OSError:
-        raise _unbound(Detail.POOL_FILE_MISSING) from None
+    if data is None:
+        raise _unbound(Detail.POOL_FILE_MISSING)
     if _sha256(data) != ref["sha256"]:
         raise _unbound(Detail.POOL_FILE_DIFFERS)
-    try:
+    records = None
+    with contextlib.suppress(ValueError, RecursionError):  # JSONDecodeError holds the text
         records = _loads(data)
-    except ValueError:
-        raise Aborted(Reason.TUNING_RECORD_INVALID) from None
     return _validated(records)
 
 
@@ -127,10 +128,9 @@ def _vectors(raw: object, n: int) -> list[list[float]]:
 def _text_manifest(data: bytes) -> tuple[dict, dict, str]:
     """(counts, the pool reference, the text attempt) from the gate-verified text manifest."""
     malformed = _unbound(Detail.TEXT_MANIFEST_MALFORMED)
-    try:
+    doc = None
+    with contextlib.suppress(ValueError, RecursionError):  # raised below, outside it (ADR 0057)
         doc = _loads(data)
-    except ValueError:
-        raise malformed from None
     text = doc.get("text") if isinstance(doc, dict) else None
     counts = doc.get("counts") if isinstance(doc, dict) else None
     pool = _file_ref(text.get("pool")) if isinstance(text, dict) else None
@@ -148,10 +148,9 @@ def _text_manifest(data: bytes) -> tuple[dict, dict, str]:
 
 
 def _embedding_revision(data: bytes) -> str:
-    try:
+    doc = None
+    with contextlib.suppress(ValueError, RecursionError):  # raised below, outside it (ADR 0057)
         doc = _loads(data)
-    except ValueError:
-        raise _unbound(Detail.EMBEDDING_MALFORMED) from None
     revision = doc.get("revision") if isinstance(doc, dict) else None
     if not (isinstance(revision, str) and _SHA40.fullmatch(revision)):
         raise _unbound(Detail.EMBEDDING_MALFORMED)
@@ -264,10 +263,9 @@ def draw_pairs(
 
 def _draw_manifest(data: bytes, seed: str) -> dict:
     malformed = Aborted(Reason.TUNING_DRAW_UNBOUND, Detail.DRAW_MANIFEST_MALFORMED)
-    try:
+    doc = None
+    with contextlib.suppress(ValueError, RecursionError):  # raised below, outside it (ADR 0057)
         doc = _loads(data)
-    except ValueError:
-        raise malformed from None
     if not (
         isinstance(doc, dict)
         and isinstance(doc.get("attempt"), str)
@@ -328,20 +326,22 @@ def _draw_pairs_valid(doc: object, seed: str, pool: dict[str, dict], pool_ref: d
 def _labels(path: Path, known: set[tuple[str, str]]) -> dict[tuple[str, str], bool]:
     """The labels so far. A torn final line (no LF, or not JSON) aborts: the owner removes it."""
     invalid = Aborted(Reason.TUNING_LABELS_INVALID)
+    data = None  # an empty file is valid, so the check below is for `None`
     try:
         data = path.read_bytes()
     except FileNotFoundError:
         return {}
     except OSError:
-        raise invalid from None
+        pass
+    if data is None:
+        raise invalid
     if data and not data.endswith(b"\n"):
         raise invalid
     labels: dict[tuple[str, str], bool] = {}
     for line in data.splitlines():
-        try:
+        row = None  # per line: a bad one must not reuse the previous row
+        with contextlib.suppress(ValueError, RecursionError):
             row = _loads(line)
-        except ValueError:
-            raise invalid from None
         if not (
             isinstance(row, dict)
             and set(row) == _LABEL_KEYS
@@ -400,18 +400,18 @@ def label_pairs(
         unbound = Reason.TUNING_DRAW_UNBOUND
         if draw_ref["file"] != f"draw-{WINDOW}-{manifest['attempt']}.json":
             raise Aborted(unbound, Detail.DRAW_FILE_DIFFERS)
-        try:
+        draw_bytes = None
+        with contextlib.suppress(OSError):
             draw_bytes = (folder / draw_ref["file"]).read_bytes()
-        except OSError:
-            raise Aborted(unbound, Detail.DRAW_FILE_MISSING) from None
+        if draw_bytes is None:
+            raise Aborted(unbound, Detail.DRAW_FILE_MISSING)
         if _sha256(draw_bytes) != draw_ref["sha256"]:
             raise Aborted(unbound, Detail.DRAW_FILE_DIFFERS)
         records = _read_pool(pool_ref, True)
         pool = {r["id"]: r for r in records}
-        try:
+        draw_doc = None
+        with contextlib.suppress(ValueError, RecursionError):  # not a dict: the check aborts
             draw_doc = _loads(draw_bytes)
-        except ValueError:
-            raise Aborted(unbound, Detail.DRAW_PAIRS_INVALID) from None
         drawn = _draw_pairs_valid(draw_doc, seed, pool, pool_ref)
         labels_path = folder / f"labels-{WINDOW}-{manifest['attempt']}.jsonl"
         labels = _labels(labels_path, {(p["a"], p["b"]) for p in drawn})

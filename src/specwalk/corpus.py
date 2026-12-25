@@ -96,10 +96,13 @@ def fetch_history(gh: GitHub, head: str) -> dict[str, Commit]:
             commit = Commit(_committer_date(node["committedDate"]), parents)
             if commits.setdefault(node["oid"], commit) != commit:
                 raise Aborted(_INCOMPLETE, Detail.DUPLICATE_CONFLICT)
+        cursor, bad_pager = None, False  # a flag: a `None` cursor means the last page
         try:
             cursor = next_cursor(history.get("pageInfo"), cursors)
         except Aborted:  # the corpus keeps its own code (ADR-0016)
-            raise Aborted(_INCOMPLETE, Detail.BAD_PAGER) from None
+            bad_pager = True
+        if bad_pager:  # raised outside the handler (ADR 0057)
+            raise Aborted(_INCOMPLETE, Detail.BAD_PAGER)
         if cursor is None:
             return commits
         variables["after"] = cursor
