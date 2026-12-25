@@ -93,6 +93,17 @@ def test_request_carries_model_messages_and_set_parameters_only(monkeypatch):
     assert headers["Authorization"] == "Bearer SENTINEL-key"
 
 
+def _keywords(node):
+    """Every schema keyword in a strict tree; a field's own name is not one."""
+    yield from node
+    for option in node.get("anyOf", []):
+        yield from _keywords(option)
+    for field in node.get("properties", {}).values():
+        yield from _keywords(field)
+    if "items" in node:
+        yield from _keywords(node["items"])
+
+
 def _objects(node):
     """Every object schema in a tree, at any depth."""
     if isinstance(node, dict):
@@ -148,6 +159,16 @@ def test_the_strict_form_of_the_scout_schema_is_the_one_that_was_tested_live():
     }
 
 
+def test_a_whole_number_or_a_decimal_goes_out_as_one_number():
+    """Groq refuses the union: `integer_number_overlap` (seen live, #202)."""
+    strict = openai_compat._strict(experiment.Proposal.model_json_schema())
+    assert strict["properties"]["value"] == {"type": "number"}
+    nullable = {"anyOf": [{"type": "integer"}, {"type": "number"}, {"type": "null"}]}
+    assert openai_compat._strict(nullable) == {"anyOf": [{"type": "number"}, {"type": "null"}]}
+    whole = {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+    assert openai_compat._strict(whole) == whole  # the control: nothing overlaps, nothing changes
+
+
 @pytest.mark.parametrize(
     "model", [interviewer.Proposal, scout.Proposal, experiment.Proposal, spec_writer.Draft]
 )
@@ -158,9 +179,8 @@ def test_every_strict_object_requires_all_its_fields_and_only_known_keywords_go_
     for node in objects:
         assert node["required"] == list(node["properties"])
         assert node["additionalProperties"] is False
-    text = json.dumps(strict)
-    for word in ("$ref", "$defs", "minLength", "maxLength", "pattern", "maxItems", "description"):
-        assert f'"{word}"' not in text
+    known = {"type", "enum", "anyOf", "items", "properties", "required", "additionalProperties"}
+    assert set(_keywords(strict)) <= known
 
 
 def test_a_recorded_response_parses(monkeypatch):

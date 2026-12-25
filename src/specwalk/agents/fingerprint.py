@@ -8,6 +8,7 @@ sits in `roles` (each role's `max_prompt_chars`) and the scout's history rule in
 Everything is read at call time, through the modules and the built index, so a change to any of
 it changes the fingerprint."""
 
+import json
 from typing import Any
 
 from pydantic import BaseModel
@@ -39,7 +40,7 @@ def current(
     index = tools.index
 
     def output(schema: type[BaseModel]) -> str:  # what the reply is held to (ADR 0069)
-        return canonical_json(schema.model_json_schema()).decode("utf-8")
+        return json.dumps(schema.model_json_schema())  # unsorted: the field order is sent too
 
     # the notes and the output schema are part of what the model is sent: hashed with the template
     system, user = interviewer.TEMPLATE

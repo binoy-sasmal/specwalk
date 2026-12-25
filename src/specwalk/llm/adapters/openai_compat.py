@@ -149,7 +149,12 @@ def _strict(schema: dict[str, Any]) -> dict[str, Any]:
             return form(defs[node["$ref"].rsplit("/", 1)[1]])
         kept = {key: node[key] for key in ("type", "enum") if key in node}
         if "anyOf" in node:
-            kept["anyOf"] = [form(option) for option in node["anyOf"]]
+            options = [form(option) for option in node["anyOf"]]
+            if {"type": "number"} in options:  # Groq refuses a union of `integer` and `number`
+                options = [option for option in options if option != {"type": "integer"}]
+            if len(options) == 1:
+                return options[0]
+            kept["anyOf"] = options
         if "items" in node:
             kept["items"] = form(node["items"])
         if "properties" in node:

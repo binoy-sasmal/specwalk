@@ -347,6 +347,18 @@ def test_each_output_schema_is_part_of_the_templates_fingerprint(monkeypatch, pr
     assert {f for f in before if before[f] != after[f]} == {"templates"}
 
 
+def test_the_field_order_of_an_output_schema_is_fingerprinted(monkeypatch):
+    """The order is sent, and it is the order the model writes the fields in."""
+    tools = ScoutTools.build(CORPUS)
+    before = fingerprint.current({}, tools, BENCH)["templates"]
+    schema = scout.Proposal.model_json_schema()
+    turned = {**schema, "properties": dict(reversed(schema["properties"].items()))}
+    assert turned == schema  # equal as dicts: only the order differs
+    monkeypatch.setattr(scout.Proposal, "model_json_schema", lambda: turned)
+    after = fingerprint.current({}, tools, BENCH)["templates"]
+    assert {t for t in before if before[t] != after[t]} == {"scout"}
+
+
 def test_a_log_without_a_recorded_field_counts_as_changed():
     current = fingerprint.current({"interviewer": {"model": "m"}}, ScoutTools.build(CORPUS), BENCH)
     assert fingerprint.check(current, current) is None
