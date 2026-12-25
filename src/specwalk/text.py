@@ -109,8 +109,10 @@ def _read_text(gh: GitHub, meta: dict, end: datetime, role: str) -> dict | Read:
     try:
         response = gh.graphql(_TEXT_QUERY, {"id": meta["id"]}, single_attempt=True)
     except TransportError as error:
-        # exactly NOT_FOUND, and categorised so: a mixed set or another category is another failure
-        if error.graphql_errors == ("NOT_FOUND",) and error.category == "not_found":
+        # Exactly NOT_FOUND, categorised so, beside a null node: a mixed set, another category or
+        # a node that came back is another failure.
+        errors = error.graphql_errors
+        if errors == ("NOT_FOUND",) and error.category == "not_found" and error.null_node:
             return Read.DELETED
         raise
     data = response.get("data") if isinstance(response, dict) else None
