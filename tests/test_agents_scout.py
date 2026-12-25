@@ -75,6 +75,19 @@ VALID = {
     "gap": reported(GAP),
     "gap, 5 searches": reported({**GAP, "searches": ["t1", "t2", "t3", "t4", "t5"]}),
     "a claim of 300 characters": reported({**EVIDENCE, "claim": "c" * 300}),
+    # strict output fills every field (ADR 0069)
+    "list_documents, filled": {
+        "action": "list_documents",
+        "query": None,
+        "locator": None,
+        "findings": None,
+    },
+    "search, filled": {"action": "search", "query": "q", "locator": None, "findings": None},
+    "report, filled": {
+        **reported({**EVIDENCE, "searches": []}, {**GAP, "locators": []}),
+        "query": None,
+        "locator": None,
+    },
 }
 INVALID = {  # the exact detail for each
     "an extra field": ({"action": "list_documents", "x": 1}, "unknown_field"),

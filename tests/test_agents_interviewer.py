@@ -100,5 +100,6 @@ def test_a_repeated_key_is_not_json(text):
 
 
 def test_the_same_proposals_without_a_repeat_parse():  # the control
-    for text in ('{"action": "done"}', '{"action": "ask", "question": "Q?"}'):
+    filled = '{"action": "done", "question": null}'  # strict output fills every field (ADR 0069)
+    for text in ('{"action": "done"}', filled, '{"action": "ask", "question": "Q?"}'):
         assert isinstance(parsed(text), Proposed)

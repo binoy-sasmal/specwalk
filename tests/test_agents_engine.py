@@ -28,7 +28,7 @@ from support_agents import (
     scripted,
 )
 
-from specwalk.agents import engine, fingerprint, interviewer, scout, state
+from specwalk.agents import engine, experiment, fingerprint, interviewer, scout, state
 from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason
 from specwalk.agents.gateway import Gateway
@@ -336,6 +336,27 @@ def test_the_note_the_model_sees_is_part_of_the_templates_fingerprint(monkeypatc
     monkeypatch.setattr(interviewer, "INVALID_NOTE", interviewer.INVALID_NOTE + " Be brief.")
     error = raised(go, gateway, eid, Stakeholder("a"))
     assert str(error) == "engagement_fingerprint_mismatch:templates"
+
+
+@pytest.mark.parametrize("proposer", [interviewer, scout, experiment], ids=lambda m: m.__name__)
+def test_each_output_schema_is_part_of_the_templates_fingerprint(monkeypatch, proposer):
+    tools = ScoutTools.build(CORPUS)
+    before = fingerprint.current({}, tools, BENCH)
+    monkeypatch.setattr(proposer.Proposal, "model_json_schema", dict)  # `{}`: another schema
+    after = fingerprint.current({}, tools, BENCH)
+    assert {f for f in before if before[f] != after[f]} == {"templates"}
+
+
+def test_the_field_order_of_an_output_schema_is_fingerprinted(monkeypatch):
+    """The order is sent, and it is the order the model writes the fields in."""
+    tools = ScoutTools.build(CORPUS)
+    before = fingerprint.current({}, tools, BENCH)["templates"]
+    schema = scout.Proposal.model_json_schema()
+    turned = {**schema, "properties": dict(reversed(schema["properties"].items()))}
+    assert turned == schema  # equal as dicts: only the order differs
+    monkeypatch.setattr(scout.Proposal, "model_json_schema", lambda: turned)
+    after = fingerprint.current({}, tools, BENCH)["templates"]
+    assert {t for t in before if before[t] != after[t]} == {"scout"}
 
 
 def test_a_log_without_a_recorded_field_counts_as_changed():

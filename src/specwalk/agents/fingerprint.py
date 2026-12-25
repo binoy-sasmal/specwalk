@@ -8,7 +8,10 @@ sits in `roles` (each role's `max_prompt_chars`) and the scout's history rule in
 Everything is read at call time, through the modules and the built index, so a change to any of
 it changes the fingerprint."""
 
+import json
 from typing import Any
+
+from pydantic import BaseModel
 
 from specwalk.agents import experiment, interviewer, scout, spec_md, spec_writer
 from specwalk.agents.errors import AgentAborted, Reason, canonical_json
@@ -35,23 +38,27 @@ def current(
     """The fingerprint of this code, these role bindings, the corpus behind `tools` and the
     measuring bench."""
     index = tools.index
-    # the notes are part of what the model sees, so they are hashed with the template
+
+    def output(schema: type[BaseModel]) -> str:  # what the reply is held to (ADR 0069)
+        return json.dumps(schema.model_json_schema())  # unsorted: the field order is sent too
+
+    # the notes and the output schema are part of what the model is sent: hashed with the template
     system, user = interviewer.TEMPLATE
-    asked = (system, f"{user}\n{interviewer.INVALID_NOTE}")
+    asked = (system, f"{user}\n{interviewer.INVALID_NOTE}\n{output(interviewer.Proposal)}")
     system, user = scout.TEMPLATE
     notes = "\n".join((scout.INVALID_NOTE, scout.PROVENANCE_NOTE, scout.TOOLS_NOTE))
     history = f"full_results={scout.FULL_RESULTS}\n{scout.OLDER_NOTE}"  # ADR 0058
-    scouted = (system, f"{user}\n{notes}\n{history}")
+    scouted = (system, f"{user}\n{notes}\n{history}\n{output(scout.Proposal)}")
     system, user = experiment.TEMPLATE
     notes = "\n".join(
         (experiment.INVALID_NOTE, experiment.UNSUPPORTED_NOTE, experiment.CHANGE_NOTE)
     )
-    experimented = (system, f"{user}\n{notes}")
+    experimented = (system, f"{user}\n{notes}\n{output(experiment.Proposal)}")
     system, user = spec_writer.TEMPLATE
     notes = "\n".join(
         (spec_writer.INVALID_NOTE, spec_writer.FINDING_NOTE, spec_writer.OMITTED_NOTE)
     )
-    written = (system, f"{user}\n{notes}")
+    written = (system, f"{user}\n{notes}\n{output(spec_writer.Draft)}")
     rendered = (spec_md.SPEC_RENDER_VERSION, "\n".join(spec_md.TEMPLATE))  # the document's text
     return {
         "corpus": index.corpus.model_dump(mode="json"),

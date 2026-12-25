@@ -155,7 +155,9 @@ class Gateway:
             record(log, call_id, actor, "model_call_charged", ModelCallCharged(step_id=step, k=k))
         completion, failure, caught = None, None, None
         try:
-            completion, _ = call_with_retries(self._roles[actor.value], messages)
+            completion, _ = call_with_retries(
+                self._roles[actor.value], messages, schema.model_json_schema()
+            )
         except (LlmAborted, LlmRefused) as error:
             failure, caught = error.reason.value, error
         except Exception:  # anything else is recorded, and shown as a fixed code only

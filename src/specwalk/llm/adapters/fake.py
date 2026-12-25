@@ -2,6 +2,7 @@
 
 import hashlib
 from collections.abc import Sequence
+from typing import Any
 
 from specwalk.llm.base import Completion, GenerationParameters
 from specwalk.rag.config import canonical_json
@@ -15,11 +16,17 @@ class FakeAdapter:
     def __init__(self, script: Sequence[Completion | BaseException] | None = None):
         self.script = list(script or [])
         self.calls: list[list[dict[str, str]]] = []  # the messages of each call
+        self.schemas: list[dict[str, Any] | None] = []  # the output schema of each call
 
     def complete(
-        self, model: str, parameters: GenerationParameters, messages: list[dict[str, str]]
+        self,
+        model: str,
+        parameters: GenerationParameters,
+        messages: list[dict[str, str]],
+        schema: dict[str, Any] | None = None,
     ) -> Completion:
         self.calls.append([dict(m) for m in messages])
+        self.schemas.append(schema)
         if self.script:
             item = self.script.pop(0)
             if isinstance(item, BaseException):

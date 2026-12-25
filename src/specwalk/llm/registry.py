@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Protocol
+from typing import Annotated, Any, Protocol
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -139,7 +139,11 @@ def load_registry() -> Registry:
 
 class Adapter(Protocol):
     def complete(
-        self, model: str, parameters: GenerationParameters, messages: list[dict[str, str]]
+        self,
+        model: str,
+        parameters: GenerationParameters,
+        messages: list[dict[str, str]],
+        schema: dict[str, Any] | None = None,
     ) -> Completion: ...
 
 
@@ -154,8 +158,10 @@ class ResolvedRole:
     binding: RoleBinding
     adapter: Adapter
 
-    def complete(self, messages: list[dict[str, str]]) -> Completion:
-        return self.adapter.complete(self.binding.model, self.binding.parameters, messages)
+    def complete(
+        self, messages: list[dict[str, str]], schema: dict[str, Any] | None = None
+    ) -> Completion:
+        return self.adapter.complete(self.binding.model, self.binding.parameters, messages, schema)
 
 
 def check_generator(binding: RoleBinding) -> None:

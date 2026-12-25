@@ -12,6 +12,7 @@ import re
 import ssl
 import urllib.error
 import urllib.request
+from typing import Any
 
 from specwalk.llm.base import (
     Completion,
@@ -135,22 +136,58 @@ def _parse(data: bytes) -> Completion:
     return Completion(text, finish)
 
 
+def _strict(schema: dict[str, Any]) -> dict[str, Any]:
+    """A pydantic JSON schema in the form strict mode takes (ADR 0069): every field required, no
+    other field allowed, references written out, and only the keywords below. A length, a pattern
+    or a default is dropped, not enforced here: the caller still validates the reply.
+
+    shortcut: a recursive model would not end, and none exists; keep `$ref` if one is added."""
+    defs = schema.get("$defs", {})
+
+    def form(node: dict[str, Any]) -> dict[str, Any]:
+        if "$ref" in node:
+            return form(defs[node["$ref"].rsplit("/", 1)[1]])
+        kept = {key: node[key] for key in ("type", "enum") if key in node}
+        if "anyOf" in node:
+            options = [form(option) for option in node["anyOf"]]
+            if {"type": "number"} in options:  # Groq refuses a union of `integer` and `number`
+                options = [option for option in options if option != {"type": "integer"}]
+            if len(options) == 1:
+                return options[0]
+            kept["anyOf"] = options
+        if "items" in node:
+            kept["items"] = form(node["items"])
+        if "properties" in node:
+            kept["properties"] = {name: form(field) for name, field in node["properties"].items()}
+            kept["required"] = list(node["properties"])
+            kept["additionalProperties"] = False
+        return kept
+
+    return form(schema)
+
+
 class OpenAICompat:
     def __init__(self, base_url: str, api_key_env: str):
         self.base_url = base_url.rstrip("/")
         self.api_key_env = api_key_env
 
     def complete(
-        self, model: str, parameters: GenerationParameters, messages: list[dict[str, str]]
+        self,
+        model: str,
+        parameters: GenerationParameters,
+        messages: list[dict[str, str]],
+        schema: dict[str, Any] | None = None,
     ) -> Completion:
         key = os.environ.get(self.api_key_env)  # at call time, never stored
         if not key:
             raise LlmAborted(Reason.PROVIDER_KEY_MISSING)
         if not _HEADER_SAFE.fullmatch(key):  # a control character would echo the key
             raise LlmAborted(Reason.PROVIDER_KEY_MALFORMED)
-        body = json.dumps(
-            {"model": model, "messages": messages, **parameters.model_dump(exclude_none=True)}
-        ).encode("utf-8")
+        request = {"model": model, "messages": messages, **parameters.model_dump(exclude_none=True)}
+        if schema is not None:
+            form = {"name": "reply", "strict": True, "schema": _strict(schema)}
+            request["response_format"] = {"type": "json_schema", "json_schema": form}
+        body = json.dumps(request).encode("utf-8")
         headers = {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",

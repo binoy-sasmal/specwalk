@@ -116,6 +116,8 @@ def test_a_resolved_generator_runs():  # negative control
     result = go(generator=role)
     assert len(result.predictions[Arm.CLOSED_BOOK]) == 4
     assert len(role.adapter.calls) == 12  # type: ignore[attr-defined]
+    # section 11 requests carry no output schema, so ADR 0069 doesn't change them
+    assert role.adapter.schemas == [None] * 12  # type: ignore[attr-defined]
 
 
 # --- the one difference ---
