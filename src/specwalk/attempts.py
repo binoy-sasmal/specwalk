@@ -151,7 +151,7 @@ class Reason(StrEnum):
     PLATFORM_FORM_UNPARSEABLE = "platform_form_unparseable"
     PLATFORM_OVERRIDE_INVALID = "platform_override_invalid"
     PLATFORM_UNMAPPED = "platform_unmapped"
-    # the version and platform parser (#172, ADR 0062): all aborts
+    # the version and platform parser (#172, ADR 0063): all aborts
     VERSION_INPUTS_INVALID = "version_inputs_invalid"
     PLATFORM_TABLE_INVALID = "platform_table_invalid"
     FORM_HEADING_UNMATCHED = "form_heading_unmatched"

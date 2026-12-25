@@ -1,4 +1,4 @@
-# 0062. The version and platform parser, and the four readings it is built on
+# 0063. The version and platform parser, and the four readings it is built on
 
 **Status:** Proposed (2026-12-25; ticket #172). Accepted when the PR that adds it is merged, **except the four readings O1 to O4 below** (field heading, version conflict, stratum precedence, tag creation time): merging does not accept them. They are provisional until the owner's pre-registration section 16 row is on main. That row must be merged **before `specwalk collect text`**, not merely before the parser runs, so no reading is chosen after discussion text exists.
 
@@ -33,8 +33,9 @@ The plan, its review and the orchestrator's binding amendment on #172 settled wh
 
 - **No live use yet.** It needs the section 16 row and a frozen inputs file from a later, owner-run producer ticket.
 - **Requirement on #173.** The phase that calls this code must list `version-inputs.json` and `platforms.json` in the gate's `_REQUIRED` and pass `read_inputs` and `read_aliases` the bytes `require_frozen` returns, never a second read of the files.
-- **The producer's duties.** It reads the labels from the form at the pinned commit; finishes ADR 0025's open check over the development window, labels included (if one changed, it stops and asks; ADR 0025 is not edited); confirms how the form renders a heading, a blank answer and line endings; and proves the tag list complete against an independent source, such as the tag refs (CLAUDE.md, decision rule 11).
-- **Holdout.** Section 9 forbids publishing per-stratum counts before labels are locked, so a holdout caller never prints strata or cause counts.
+- **The producer's duties.** It reads the labels from the form at the pinned commit; finishes ADR 0025's open check over the development window, labels included (if one changed, it stops and asks; ADR 0025 is not edited); confirms how the form renders a heading, a blank answer and line endings; proves the tag list complete against an independent source, such as the tag refs (CLAUDE.md, decision rule 11); and reports how many `X.Y.Z` tags have no published Release when it records the list.
+- **Holdout.** Section 9 forbids publishing per-stratum counts before labels are locked, so a holdout caller never prints strata or cause counts before then.
+- **Reporting.** The version-by-platform table is reported with the strata (for the holdout, only after labels are locked). The code that reports counts does this; nothing here tallies.
 - A form changed after the cutoff falls to unknown, or aborts the window if a heading is in no body.
 - A hosted user who leaves the fields blank, and an asker on a release published after the cutoff, are not primary. Both lower the count towards the 25-group minimum; changing that would be a protocol deviation.
 - Whether a post-cutoff version, or a case known on one axis only, counts as "known" for grouping (section 7) is #173's.

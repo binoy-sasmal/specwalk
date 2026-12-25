@@ -1,9 +1,9 @@
 """Each case's version, platform and stratum from its question body (pre-registration section 6).
 
 The heading, conflict, stratum and release-tag readings are provisional until a section 16 row
-is on main (ADR 0062). Pure: no file, network or console use. No field text leaves it: a case
+is on main (ADR 0063). Pure: no file, network or console use. No field text leaves it: a case
 holds only fixed codes, a version that names a release tag and a listed platform. A holdout
-caller never prints strata or cause counts (section 9).
+caller never prints strata or cause counts before labels are locked (section 9).
 """
 
 import json
