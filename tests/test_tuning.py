@@ -893,3 +893,57 @@ def test_the_new_commands_log_only_their_allowed_counts():
     assert attempts.REFUSALS >= {Reason.TUNING_PAIRS_INSUFFICIENT, Reason.LABEL_NOT_INTERACTIVE}
     assert Reason.TUNING_PAIRS_INSUFFICIENT in attempts._REFUSALS_WITH_COUNTS
     assert Reason.LABEL_NOT_INTERACTIVE not in attempts._REFUSALS_WITH_COUNTS
+
+
+# --- pins from before the #150 rewrite: each handler's code, which no test had held
+
+
+def test_draw_aborts_on_an_embedding_record_that_is_not_json(tmp_path):
+    w = World(tmp_path)
+    w.files["embedding.json"] = b"not json"
+    with pytest.raises(Aborted) as info:
+        w.draw()
+    assert info.value.detail == Detail.EMBEDDING_MALFORMED
+
+
+def test_label_aborts_on_a_draw_manifest_that_is_not_json(tmp_path):
+    w = drawn(tmp_path)
+    (w.manifests / tuning.DRAW_MANIFEST).write_bytes(b"not json")
+    with pytest.raises(Aborted) as info:
+        w.label(["q"])
+    assert info.value.detail == Detail.DRAW_MANIFEST_MALFORMED
+
+
+def test_label_aborts_on_a_draw_file_that_is_not_json(tmp_path):
+    w = drawn(tmp_path)
+    data = b"not json"
+    w.draw_path().write_bytes(data)
+    manifest = w.draw_manifest()
+    manifest["draw"]["sha256"] = _sha256(data)  # the binding passes: the parse is what fails
+    (w.manifests / tuning.DRAW_MANIFEST).write_bytes(json.dumps(manifest).encode())
+    with pytest.raises(Aborted) as info:
+        w.label(["q"])
+    assert info.value.detail == Detail.DRAW_PAIRS_INVALID
+
+
+def test_label_aborts_when_the_labels_path_cannot_be_read(tmp_path):
+    w = drawn(tmp_path)
+    w.labels_path().mkdir()
+    with pytest.raises(Aborted) as info:
+        w.label(["q"])
+    assert info.value.reason == Reason.TUNING_LABELS_INVALID
+
+
+def test_label_aborts_on_a_labels_line_that_is_not_json(tmp_path):
+    w = drawn(tmp_path)
+    w.label(["y", "q"])
+    w.labels_path().write_bytes(w.labels_path().read_bytes() + b"not json\n")
+    with pytest.raises(Aborted) as info:
+        w.label(["q"])
+    assert info.value.reason == Reason.TUNING_LABELS_INVALID
+
+
+def test_an_empty_labels_file_is_valid(tmp_path):
+    w = drawn(tmp_path)
+    w.labels_path().write_bytes(b"")
+    assert "labelled 0 of 100" in w.label(["q"])

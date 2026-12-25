@@ -805,3 +805,17 @@ def test_lookups_go_in_batches_of_at_most_100():
     )
     check_against_search(gh, PINNED, DEVELOPMENT, {}, {})
     assert [len(batch) for batch in lookups] == [100, 100, 40]
+
+
+def test_a_lookup_response_without_data_aborts():
+    # pinned before the #150 rewrite: the handler's code had no test
+    def respond(request):
+        if request.target == search._SEARCH_QUERY:
+            month = request.variables["query"].split("created:")[1][:7]
+            mine = [h for h in HITS if h["createdAt"].startswith(month)]
+            return search_page(len(mine), mine)
+        return {"data": None}
+
+    with pytest.raises(Aborted) as info:
+        check_against_search(FakeGitHub(respond), PINNED, DEVELOPMENT, {}, {})
+    assert info.value.reason == Reason.LISTING_RESPONSE_INVALID
