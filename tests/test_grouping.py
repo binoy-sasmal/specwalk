@@ -177,6 +177,25 @@ def test_compatibility_is_with_every_member():
 
 
 @pytest.mark.parametrize(
+    ("times", "expected"),
+    [
+        ((1, 2, 3), [["a", "b"], ["c"]]),
+        ((3, 2, 1), [["a"], ["b", "c"]]),
+        ((1, 1, 1), [["a", "b"], ["c"]]),  # equal times: the node ID decides
+    ],
+)
+def test_unknown_cases_are_taken_by_creation_time_then_id(times, expected):
+    # b fits either of a and c, which never fit each other: whoever is older gets it.
+    cases = (
+        member("a", t=times[0], minor=None),
+        member("b", t=times[1], platform=None),
+        member("c", t=times[2], platform="gitlab", minor=None),
+    )
+    for order in itertools.permutations(cases):
+        assert grouped(*order) == expected
+
+
+@pytest.mark.parametrize(
     ("axes", "joins"),
     [
         ({"platform": None, "minor": "1.2"}, False),
