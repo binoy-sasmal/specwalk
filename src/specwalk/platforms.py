@@ -10,9 +10,9 @@ from typing import Any
 import yaml
 
 from specwalk import paths
-from specwalk.attempts import Command, Reason, Refused, attempt
+from specwalk.attempts import Aborted, Command, Reason, Refused, attempt
 from specwalk.clock import Clock, utc_now
-from specwalk.corpus import check_corpus_commit, read_at_pinned
+from specwalk.corpus import PINNED_SHA, check_corpus_commit, read_at_pinned
 from specwalk.github import GitHub
 from specwalk.manifests import shared_fields, write_atomic
 from specwalk.worktree import clean_head
@@ -168,3 +168,29 @@ def setup_platforms(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         )
     return 0
+
+
+def read_aliases(data: bytes) -> dict[str, str | None]:
+    """The alias table from the bytes of platforms.json; every other shape aborts."""
+    unusable = Aborted(Reason.PLATFORM_TABLE_INVALID)
+    doc = None
+    try:
+        doc = json.loads(data, object_pairs_hook=_no_repeats)
+    except (ValueError, RecursionError):  # raised below, outside the handler (ADR 0057)
+        pass
+    if not (isinstance(doc, dict) and doc.get("corpus_sha") == PINNED_SHA):
+        raise unusable
+    modules, aliases = doc.get("platforms"), doc.get("aliases")
+    if not (isinstance(modules, list) and all(isinstance(m, str) for m in modules)):
+        raise unusable
+    if not (isinstance(aliases, dict) and aliases):
+        raise unusable
+    for key, target in aliases.items():
+        # An empty key would give a blank field a platform.
+        if not (key and key == normalise(key)):
+            raise unusable
+        if target is not None and not (
+            isinstance(target, str) and target in modules and target not in HELPER_MODULES
+        ):
+            raise unusable
+    return aliases

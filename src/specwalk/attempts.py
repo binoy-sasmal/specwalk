@@ -152,6 +152,10 @@ class Reason(StrEnum):
     PLATFORM_FORM_UNPARSEABLE = "platform_form_unparseable"
     PLATFORM_OVERRIDE_INVALID = "platform_override_invalid"
     PLATFORM_UNMAPPED = "platform_unmapped"
+    # the version and platform parser (#172, ADR 0063): all aborts
+    VERSION_INPUTS_INVALID = "version_inputs_invalid"
+    PLATFORM_TABLE_INVALID = "platform_table_invalid"
+    FORM_HEADING_UNMATCHED = "form_heading_unmatched"
     MODEL_DIR_NOT_EMPTY = "model_dir_not_empty"
     EMBEDDING_NO_WEIGHTS = "embedding_no_weights"
     EMBEDDING_DIGEST_MISMATCH = "embedding_digest_mismatch"
@@ -220,6 +224,13 @@ class Detail(StrEnum):
     RAW_BOTS_DIFFER = "raw_bots_differ"
     RAW_CATEGORY_DIFFERS = "raw_category_differs"
     RAW_DUPLICATE_ID = "raw_duplicate_id"
+    VERSION_INPUTS_MALFORMED = "version_inputs_malformed"
+    VERSION_INPUTS_CORPUS_DIFFERS = "version_inputs_corpus_differs"
+    FORM_HEADINGS_INVALID = "form_headings_invalid"
+    RELEASE_TAGS_INVALID = "release_tags_invalid"
+    RELEASE_TAGS_ONE_SIDED = "release_tags_one_sided"
+    VERSION_HEADING_UNMATCHED = "version_heading_unmatched"
+    PLATFORM_HEADING_UNMATCHED = "platform_heading_unmatched"
     RESERVE_MALFORMED = "reserve_malformed"
     SEED_DIFFERS = "seed_differs"
     RESERVE_INPUT_DIFFERS = "reserve_input_differs"
@@ -288,6 +299,18 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
             Detail.PREREG_MISSING,
             Detail.PARTIAL_CLONE,
         }
+    ),
+    Reason.VERSION_INPUTS_INVALID: frozenset(
+        {
+            Detail.VERSION_INPUTS_MALFORMED,
+            Detail.VERSION_INPUTS_CORPUS_DIFFERS,
+            Detail.FORM_HEADINGS_INVALID,
+            Detail.RELEASE_TAGS_INVALID,
+            Detail.RELEASE_TAGS_ONE_SIDED,
+        }
+    ),
+    Reason.FORM_HEADING_UNMATCHED: frozenset(
+        {Detail.VERSION_HEADING_UNMATCHED, Detail.PLATFORM_HEADING_UNMATCHED}
     ),
     Reason.SEARCH_ID_CONFLICT: frozenset({Detail.TIME_CONFLICT, Detail.LEAF_OVERLAP}),
     Reason.SEARCH_SPLIT_MISMATCH: frozenset(
