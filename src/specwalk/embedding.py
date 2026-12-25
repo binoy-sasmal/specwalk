@@ -395,7 +395,13 @@ def _facts(revision: str, files: dict[str, bytes], session: Any) -> list[str]:
         "tokenizer_config model_max_length: "
         + _fact(get(doc("tokenizer_config.json"), "model_max_length"), int),
         "prompts: "
-        + (str(len(named)) if isinstance(named, dict) else "unexpected")
+        + (
+            str(len(named))
+            if isinstance(named, dict)
+            else "absent"
+            if named is MISSING
+            else "unexpected"
+        )
         + " default_prompt_name: "
         + (
             "unexpected"
