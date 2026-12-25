@@ -156,6 +156,11 @@ class Reason(StrEnum):
     VERSION_INPUTS_INVALID = "version_inputs_invalid"
     PLATFORM_TABLE_INVALID = "platform_table_invalid"
     FORM_HEADING_UNMATCHED = "form_heading_unmatched"
+    # the sample-size gates (#174, ADR 0068): three refusals and the abort
+    DEVELOPMENT_MINIMUM_NOT_MET = "development_minimum_not_met"
+    JUDGEABILITY_GATE_NOT_MET = "judgeability_gate_not_met"
+    HOLDOUT_MINIMUM_NOT_MET = "holdout_minimum_not_met"
+    GATE_INPUT_INVALID = "gate_input_invalid"
     MODEL_DIR_NOT_EMPTY = "model_dir_not_empty"
     EMBEDDING_NO_WEIGHTS = "embedding_no_weights"
     EMBEDDING_DIGEST_MISMATCH = "embedding_digest_mismatch"
@@ -231,6 +236,8 @@ class Detail(StrEnum):
     RELEASE_TAGS_ONE_SIDED = "release_tags_one_sided"
     VERSION_HEADING_UNMATCHED = "version_heading_unmatched"
     PLATFORM_HEADING_UNMATCHED = "platform_heading_unmatched"
+    GATE_CASES_DIFFER = "gate_cases_differ"
+    JUDGEMENTS_INVALID = "judgements_invalid"
     RESERVE_MALFORMED = "reserve_malformed"
     SEED_DIFFERS = "seed_differs"
     RESERVE_INPUT_DIFFERS = "reserve_input_differs"
@@ -312,6 +319,7 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
     Reason.FORM_HEADING_UNMATCHED: frozenset(
         {Detail.VERSION_HEADING_UNMATCHED, Detail.PLATFORM_HEADING_UNMATCHED}
     ),
+    Reason.GATE_INPUT_INVALID: frozenset({Detail.GATE_CASES_DIFFER, Detail.JUDGEMENTS_INVALID}),
     Reason.SEARCH_ID_CONFLICT: frozenset({Detail.TIME_CONFLICT, Detail.LEAF_OVERLAP}),
     Reason.SEARCH_SPLIT_MISMATCH: frozenset(
         {Detail.CHILDREN_EXCEED, Detail.CHILDREN_SHORT, Detail.ID_MISSING}
@@ -428,6 +436,9 @@ REFUSALS = frozenset(
         Reason.PLATFORM_FORM_UNPARSEABLE,
         Reason.PLATFORM_OVERRIDE_INVALID,
         Reason.PLATFORM_UNMAPPED,
+        Reason.DEVELOPMENT_MINIMUM_NOT_MET,
+        Reason.JUDGEABILITY_GATE_NOT_MET,
+        Reason.HOLDOUT_MINIMUM_NOT_MET,
         Reason.MODEL_DIR_NOT_EMPTY,
         Reason.EMBEDDING_NO_WEIGHTS,
         Reason.LISTING_RECONCILIATION,
@@ -556,7 +567,15 @@ def attempt(
         )
 
 
-_REFUSALS_WITH_COUNTS = frozenset({Reason.LISTING_RECONCILIATION, Reason.TUNING_PAIRS_INSUFFICIENT})
+# Never the holdout minimum: its count stays sealed until labels are locked (section 9).
+_REFUSALS_WITH_COUNTS = frozenset(
+    {
+        Reason.LISTING_RECONCILIATION,
+        Reason.TUNING_PAIRS_INSUFFICIENT,
+        Reason.DEVELOPMENT_MINIMUM_NOT_MET,
+        Reason.JUDGEABILITY_GATE_NOT_MET,
+    }
+)
 
 
 def require_counts(command: Command, counts: object) -> None:

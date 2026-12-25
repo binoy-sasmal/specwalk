@@ -207,6 +207,8 @@ def test_detail_comes_from_a_closed_set():
         "release_tags_one_sided",
         "version_heading_unmatched",
         "platform_heading_unmatched",
+        "gate_cases_differ",
+        "judgements_invalid",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -255,6 +257,7 @@ def test_each_detail_belongs_to_exactly_one_reason():
             Detail.VERSION_HEADING_UNMATCHED,
             Detail.PLATFORM_HEADING_UNMATCHED,
         },
+        Reason.GATE_INPUT_INVALID: {Detail.GATE_CASES_DIFFER, Detail.JUDGEMENTS_INVALID},
         Reason.SEARCH_ID_CONFLICT: {Detail.TIME_CONFLICT, Detail.LEAF_OVERLAP},
         Reason.SEARCH_SPLIT_MISMATCH: {
             Detail.CHILDREN_EXCEED,
@@ -534,6 +537,9 @@ REFUSALS_TODAY = frozenset(
         Reason.PLATFORM_FORM_UNPARSEABLE,
         Reason.PLATFORM_OVERRIDE_INVALID,
         Reason.PLATFORM_UNMAPPED,
+        Reason.DEVELOPMENT_MINIMUM_NOT_MET,  # ADR 0068, the three gates
+        Reason.JUDGEABILITY_GATE_NOT_MET,
+        Reason.HOLDOUT_MINIMUM_NOT_MET,
         Reason.MODEL_DIR_NOT_EMPTY,
         Reason.EMBEDDING_NO_WEIGHTS,
         Reason.LISTING_RECONCILIATION,

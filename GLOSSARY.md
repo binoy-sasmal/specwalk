@@ -35,8 +35,20 @@ A development group with a member similar to and compatible with a case across t
 A holdout group with a member similar to any development case, compatible or not. Removed whole (§7.8; §16, 2026-12-25; ADR 0064).
 
 **Primary stratum**:
-Cases whose version and platform are both resolved. Only primary groups count towards the promise, the sample-size gates and the decision rule.
+Cases whose version and platform are both resolved. Only primary groups count towards the promise, the development and holdout minimums and the decision rule.
 _Avoid_: Clean cases, main set
+
+**Primary group**:
+A group whose representative is in the primary stratum, so one primary member is enough (§7.7; ADR 0068).
+
+**Development minimum**:
+At least 40 primary groups among the non-reserved pool groups left after quarantine; reserve groups never count. Fewer is a refusal before any holdout collection (§8; ADR 0068).
+
+**Judgeability gate**:
+At least 10 of the representatives of "**20** non-reserved development groups (selected by the seed)" (§8) are judgeable: traced by hand through the frozen docs, the label is not undeterminable. Which groups qualify for the 20 and how they are drawn is an owner decision, not yet made (ADR 0068).
+
+**Holdout minimum**:
+At least 25 primary groups after all filtering. Fewer is the outcome "insufficient sample" (§8; ADR 0068).
 
 **Stratum**:
 One of primary, version-unknown, platform-unknown or post-cutoff version. Non-primary strata are reported separately and never dropped silently. Each case has one, taken in this order: version-unknown, else platform-unknown, else post-cutoff version, else primary. A post-cutoff case is not primary although its version is known. The order is fixed by the 2026-12-25 pre-registration section 16 row on the parser (ADR 0063).
