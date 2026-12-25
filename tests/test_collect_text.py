@@ -190,7 +190,8 @@ def requested(gh) -> list[str]:
 
 
 def not_found(*errors: str) -> TransportError:
-    return TransportError(1, category="not_found", graphql_errors=errors or ("NOT_FOUND",))
+    errors = errors or ("NOT_FOUND",)
+    return TransportError(1, category="not_found", graphql_errors=errors, null_node=True)
 
 
 # --- the reader
@@ -374,7 +375,9 @@ def test_not_found_in_another_transport_category_is_not_a_deletion():
     meta, _ = good("question")
 
     def respond(request):
-        raise TransportError(1, category="rate_limit", graphql_errors=("NOT_FOUND",))
+        raise TransportError(
+            1, category="rate_limit", graphql_errors=("NOT_FOUND",), null_node=True
+        )
 
     with pytest.raises(TransportError):
         text._read_text(FakeGitHub(respond), meta, DEV[1], "question")
@@ -392,6 +395,42 @@ def test_gh_transport_turns_a_real_not_found_body_into_the_exclusion(exit_status
         return subprocess.CompletedProcess(args, exit_status, json.dumps(body).encode(), b"")
 
     assert text._read_text(GhTransport(run), meta, DEV[1], "question") is Read.DELETED
+
+
+@pytest.mark.parametrize("exit_status", [0, 1], ids=["exit0", "exit1"])
+@pytest.mark.parametrize(
+    ("role", "target"),
+    [("question", "D_d2"), ("answer", "DC_c21"), ("reply", "DC_r23")],
+    ids=["question", "answer", "reply"],
+)
+def test_a_not_found_error_beside_a_returned_node_is_not_a_deletion(
+    role, target, exit_status, tmp_path, monkeypatch, capsys, caplog
+):
+    """#177: a partial response aborts. The target is in the last case, so text is already held."""
+    run = leak_run(tmp_path, monkeypatch)
+    serve = specwalk.github._run_gh
+    node = text_nodes(leak_world()[0])[target] | {"body": SECRET_ERROR}
+    error = {"type": "NOT_FOUND", "path": ["node"], "message": SECRET_ERROR}
+    partial = json.dumps({"data": {"node": node}, "errors": [error]}).encode()
+
+    def runner(args, stdin):
+        if stdin and json.loads(stdin)["variables"].get("id") == target:
+            return subprocess.CompletedProcess(args, exit_status, partial, b"")
+        return serve(args, stdin)
+
+    monkeypatch.setattr(specwalk.github, "_run_gh", runner)
+    assert cli.main(["collect", "text"]) == 1
+    last = entries(run.manifests)[-1]
+    assert (last["outcome"], last["reason"]) == ("aborted", "transport_error")
+    assert last["counts"].get("deleted_since_metadata", 0) == 0
+    assert last["counts"].get("replies_dropped", 0) == 0
+    assert text_files() == [] and not (run.manifests / "text-development.json").exists()
+    assert any(paths.ERRORS_DIR.iterdir())
+    assert_no_sentinel(SECRET_ERROR, capsys=capsys, caplog=caplog, folder=tmp_path)
+    # cli.main swallows the exception, so its texts are checked on a direct call
+    with pytest.raises(TransportError) as info:
+        text._read_text(GhTransport(runner), meta_of(node), DEV[1], role)
+    assert_no_sentinel(SECRET_ERROR, exc=info.value)
 
 
 # --- the core: one case at a time, in a fixed order

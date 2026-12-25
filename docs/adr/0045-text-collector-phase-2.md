@@ -29,3 +29,5 @@ Phase 1 (ADR 0028) collects metadata only. Phase 2 (#13, #14) fetches the text o
 - Owner decisions of 2026-12-10 (O2 order as built, O3 above, O5 separate key, O6 every comment and reply, O7 abort, O9 §5 mechanically, O10 (a), O11 no pre-window reserve, O12 next-format IDs) are built as stated. Still open: the reserve ticket (O1 (c); `_reserve_ready` stays False here), a §16 row for the text-time rules (O4, its own PR before any live run), and D1 (the probe).
 
 **Note 2026-12-11 (#104):** the reader no longer always refuses and `reserve_missing` is retired; phase 2 now requires the frozen P1a reserve manifest and verifies membership against it. See ADR 0047. The decision text above is unchanged.
+
+**Note 2026-12-25 (#177):** a `NOT_FOUND` is a deletion only beside `data` equal to `{"node": null}`; any other shape aborts. See ADR 0066. The decision text above is unchanged.

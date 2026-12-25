@@ -55,7 +55,8 @@ class TransportError(Exception):
     """A failed GitHub call. Carries only fixed values: exit status, failure kind, category,
     error types and what stdout was. exit_status and failure_kind are None when gh never ran or
     never exited; stdout_kind is None when gh never ran. `no_data`: the failed response provably
-    carried no data, so a boundary-sensitive call may be retried (ADR 0035)."""
+    carried no data, so a boundary-sensitive call may be retried (ADR 0035). `null_node`: its
+    `data` was exactly a null `node`, the one shape a deleted node may have (ADR 0066)."""
 
     def __init__(
         self,
@@ -66,6 +67,7 @@ class TransportError(Exception):
         failure_kind: str | None = None,
         stdout_kind: str | None = None,
         no_data: bool = False,
+        null_node: bool = False,
     ):
         # Closed sets, checked with fixed messages: these values reach the error record.
         if category not in _CATEGORIES:
@@ -85,6 +87,7 @@ class TransportError(Exception):
         self.failure_kind = failure_kind
         self.stdout_kind = stdout_kind
         self.no_data = no_data
+        self.null_node = null_node
 
 
 class TransportTimeout(TransportError):
@@ -258,6 +261,7 @@ def _failure(returncode: int, kind: str, stdout: bytes, stderr: bytes) -> Transp
         failure_kind=kind,
         stdout_kind=_stdout_kind(stdout, parsed, body),
         no_data=_no_data(stdout, parsed, body),
+        null_node=isinstance(body, dict) and body.get("data") == {"node": None},
     )
 
 

@@ -842,6 +842,48 @@ def test_json_that_is_not_plain_utf_8_is_other(stdout):
     assert (info.value.stdout_kind, info.value.no_data) == ("other", False)
 
 
+# --- #177: the one shape of a deleted node
+
+GONE = [{"type": "NOT_FOUND"}]
+# Raw bytes: a repeated key can't be written from a dict, and the null comes last.
+DUPLICATE_NODE = b'{"data": {"node": {"id": "x"}, "node": null}, "errors": [{"type": "NOT_FOUND"}]}'
+
+
+@pytest.mark.parametrize(
+    ("stdout", "null_node"),
+    [
+        (body(data={"node": None}, errors=GONE), True),
+        (body(data={"node": {"id": "D_x"}}, errors=GONE), False),
+        (body(data={"node": {}}, errors=GONE), False),
+        (body(data={"node": None, "x": 1}, errors=GONE), False),
+        (body(data={"other": None}, errors=GONE), False),
+        (body(data={}, errors=GONE), False),
+        (body(data=None, errors=GONE), False),
+        (body(errors=GONE), False),
+        (b"[1]", False),
+        (b"not json", False),
+        (DUPLICATE_NODE, False),
+    ],
+    ids=[
+        "null-node",
+        "node",
+        "empty-node",
+        "null-node-and-more",
+        "other-null",
+        "empty-data",
+        "null-data",
+        "no-data",
+        "not-a-dict",
+        "not-json",
+        "duplicate-key",
+    ],
+)
+def test_only_a_null_node_alone_is_marked_as_one(stdout, null_node):
+    with pytest.raises(TransportError) as info:
+        GhTransport(runner=StubRunner(1, stdout, b"gh: failed")).graphql(REGISTERED, {})
+    assert info.value.null_node is null_node
+
+
 # The registry of query documents (ADR 0036): both transports refuse any other document before
 # json.dumps, the retry loop or the runner.
 UNREGISTERED = f"query {{ viewer {{ login }} }} # {SENTINEL}"
