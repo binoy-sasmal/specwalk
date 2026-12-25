@@ -216,7 +216,16 @@ def test_tools_go_out_as_required_native_functions(monkeypatch):
     assert sent["search"]["parameters"] == query
     findings = sent["report"]["parameters"]["properties"]["findings"]
     assert findings["type"] == "array"  # an argument the tool needs is never null
-    assert findings["items"]["required"] == ["kind", "claim", "locators", "searches"]
+    shapes = findings["items"]["anyOf"]  # a finding can't name both a source and a search
+    assert [list(shape["properties"]) for shape in shapes] == [
+        ["kind", "claim", "locators"],
+        ["kind", "claim", "searches"],
+    ]
+    kinds = [shape["properties"]["kind"]["enum"] for shape in shapes]
+    assert kinds == [["evidence", "contradiction"], ["gap"]]
+    for shape in shapes:
+        assert shape["required"] == list(shape["properties"])
+        assert shape["additionalProperties"] is False
 
 
 def test_one_tool_call_becomes_one_proposal(monkeypatch):

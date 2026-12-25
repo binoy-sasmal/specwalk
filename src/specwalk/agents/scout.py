@@ -39,12 +39,11 @@ SYSTEM = (
     "read_block: locator, one shown in an earlier result.\n"
     "report: findings, a list of 0 to 20 findings.\n"
     "A finding is one of:\n"
-    '{"kind": "evidence", "claim": "<up to 300 characters>", "locators": [<1 to 5 locators>], '
-    '"searches": []}\n'
+    '{"kind": "evidence", "claim": "<up to 300 characters>", "locators": [<1 to 5 locators>]}\n'
     '{"kind": "contradiction", "claim": "<up to 300 characters>", '
-    '"locators": [<2 to 5 different locators>], "searches": []}\n'
+    '"locators": [<2 to 5 different locators>]}\n'
     '{"kind": "gap", "claim": "<what the documents do not say, up to 300 characters>", '
-    '"locators": [], "searches": [<1 to 5 IDs such as "t1" of your own earlier searches>]}\n'
+    '"searches": [<1 to 5 IDs such as "t1" of your own earlier searches>]}\n'
     "Cite only locators exactly as an earlier result showed them, and only searches you made. "
     "A report ends your work: send it when you have enough, or when no tool calls are left.\n"
     f"Only your last {FULL_RESULTS} tool results show their text, fewer when the prompt is long; "
@@ -63,7 +62,7 @@ USER = (
 TEMPLATE = (SYSTEM, USER)
 INVALID_NOTE = (
     "Your previous output was invalid. Call exactly one of the four tools, with exactly its "
-    "arguments."
+    "arguments. Evidence and a contradiction take locators; a gap takes searches."
 )
 PROVENANCE_NOTE = (
     "Your previous output named a locator or a search ID that no earlier result showed or made. "
@@ -135,12 +134,25 @@ class Proposal(BaseModel):
         return self
 
 
+def _finding(kinds: list[str], cites: str) -> dict[str, Any]:
+    fields = Claim.model_json_schema()["properties"]
+    kind = {"type": "string", "enum": kinds}
+    properties = {"kind": kind, "claim": fields["claim"], cites: fields[cites]}
+    return {"type": "object", "properties": properties}
+
+
 def _tool(name: str, description: str, argument: str | None = None) -> dict[str, Any]:
     """A tool as the model is offered it (ADR 0070): its argument is the field of `Proposal`,
     without the null that stands for "another action"."""
-    schema = Proposal.model_json_schema()
-    properties = {} if argument is None else {argument: schema["properties"][argument]["anyOf"][0]}
-    parameters = {"type": "object", "properties": properties, "$defs": schema["$defs"]}
+    fields = Proposal.model_json_schema()["properties"]
+    properties = {} if argument is None else {argument: fields[argument]["anyOf"][0]}
+    if argument == "findings":  # two shapes, so a finding can't cite both ways (ADR 0071)
+        shapes = [
+            _finding(["evidence", "contradiction"], "locators"),
+            _finding(["gap"], "searches"),
+        ]
+        properties = {argument: {"type": "array", "items": {"anyOf": shapes}}}
+    parameters = {"type": "object", "properties": properties}
     return {"name": name, "description": description, "parameters": parameters}
 
 

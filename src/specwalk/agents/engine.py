@@ -424,6 +424,8 @@ def _refusal(proposal: scout.Proposal, state: State, tools: ScoutTools) -> str |
             cited = {tools.raw(rendered) for rendered in claim.locators}
             if None in cited or not cited <= seen or not set(claim.searches) <= searches:
                 return "provenance_unseen"
+            if len(cited) != len(claim.locators):  # one block in two spellings (ADR 0071)
+                return "provenance_unseen"
         return None
     if len(state.tool_calls) >= state.started.budget.tool_calls:
         return "tool_budget_exhausted"

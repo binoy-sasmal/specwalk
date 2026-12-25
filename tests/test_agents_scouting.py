@@ -261,16 +261,21 @@ def test_the_documents_listing_is_not_a_locator(monkeypatch, cited):
     assert rejection(eid)["code"] == "provenance_unseen"
 
 
-def test_a_raw_locator_that_differs_from_its_rendered_form_is_rejected(monkeypatch):
-    corpus = hostile_corpus({"a.md": '# Use "a" & <b>\n\nalpha body\n'})
+def test_a_raw_locator_a_tool_returned_is_a_citation_and_an_unseen_one_is_not(monkeypatch):
+    corpus = hostile_corpus(
+        {"a.md": '# Use "a" & <b>\n\nalpha body\n', "b.md": "# x & y\n\nbeta\n"}
+    )
     tools = ScoutTools.build(corpus)
-    ((raw, _),) = tools.search("alpha")
-    assert raw != tools.rendered(raw)
-    script = [DONE, search("alpha"), report(evidence(raw)), report(evidence(tools.rendered(raw)))]
-    eid, gateway, _ = begin(monkeypatch, *script, corpus=corpus)
+    ((raw, _),), ((other, _),) = tools.search("alpha"), tools.search("beta")
+    assert raw != tools.rendered(raw) and other != tools.rendered(other)
+    both = contradiction(raw, tools.rendered(raw))  # one block in two spellings: one citation
+    script = [search("alpha"), report(evidence(other)), report(both), read_block(raw)]
+    eid, gateway, _ = begin(monkeypatch, DONE, *script, report(evidence(raw)), corpus=corpus)
     result = go(gateway, eid, corpus)
-    assert rejection(eid)["code"] == "provenance_unseen"  # the raw form
-    assert result.findings == 1  # the control: the rendered form
+    assert (result.phase, result.findings, result.tool_calls) == ("done", 1, 2)
+    codes = [p["code"] for p in payloads(eid, "proposal_rejected")]
+    assert codes == ["provenance_unseen"] * 2
+    assert payloads(eid, "tool_called")[1]["argument"] == raw  # the log keeps the raw form
     assert payloads(eid, "findings_reported")[0]["findings"][0]["locators"] == [raw]
 
 
