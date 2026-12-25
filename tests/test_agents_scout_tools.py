@@ -2,6 +2,7 @@
 and the rendered-locator map. Synthetic text only; no model is called."""
 
 import re
+from types import SimpleNamespace
 
 import pytest
 from support_agents import CORPUS, hostile_corpus
@@ -58,14 +59,15 @@ def test_documents_are_sorted_with_block_counts():
     assert tools.totals() == (len(documents), len(tools.index.chunks))
 
 
-def test_a_rendered_locator_maps_back_and_its_raw_form_is_not_a_citation():
+def test_a_rendered_locator_and_its_raw_form_both_map_back():
     tools = tools_over({"a.md": '# Use "a" & <b>\n\nbody text here\n'})
     ((raw, _),) = tools.search("body")
     rendered = escape_locator(raw)
     assert rendered != raw and "&amp;" in rendered and "&lt;b&gt;" in rendered
     assert tools.rendered(raw) == rendered
     assert tools.raw(rendered) == raw  # the control
-    assert tools.raw(raw) is None  # the raw form differs from its rendered form: not a citation
+    assert tools.raw(raw) == raw  # a model copies `&gt;` as `>` (ADR 0071)
+    assert tools.raw(raw + "x") is None and tools.raw(raw[:-1]) is None
     assert tools.raw(rendered + "x") is None and tools.raw(rendered[:-1]) is None
     assert tools.raw("documents") is None and tools.raw("a.md") is None
 
@@ -84,6 +86,16 @@ def test_locators_are_unique_over_the_corpus_and_the_build_fails_closed_if_not()
     with pytest.raises(AgentAborted) as caught:
         scout_tools.locator_maps((*tools.index.chunks, tools.index.chunks[0]))
     assert str(caught.value) == "scout_index_invalid:locator_not_unique"
+
+
+def test_a_raw_locator_that_reads_as_another_blocks_rendered_one_fails_the_build():
+    named = [SimpleNamespace(locator=text) for text in ("a.md#x > y", "a.md#x &gt; y")]
+    pair: tuple = tuple(named)  # only the locator is read
+    with pytest.raises(AgentAborted) as caught:
+        scout_tools.locator_maps(pair)
+    assert str(caught.value) == "scout_index_invalid:locator_not_unique"
+    assert len(scout_tools.locator_maps(pair[:1])[0]) == 1  # the control: each alone is fine
+    assert len(scout_tools.locator_maps(pair[1:])[0]) == 1
 
 
 def long_locator_tools(length: int) -> ScoutTools:

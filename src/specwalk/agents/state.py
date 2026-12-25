@@ -190,6 +190,7 @@ class ProposalRejected(BaseModel):
             "out_of_range",
             "not_one_difference",
             "unfinished",
+            "refused_output",
         ]
         | None
     ) = None

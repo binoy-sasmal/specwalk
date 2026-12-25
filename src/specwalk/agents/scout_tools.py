@@ -2,9 +2,8 @@
 ADR 0054). Deterministic and read-only: no clock, randomness, network or file access. The corpus
 arrives already gated, and every result is derived from it.
 
-Locators leave here raw. A model sees and cites the rendered form (`escape_locator`), and `raw`
-maps a cited string back, or returns `None`: a raw form that differs from its rendered form is
-not a citation."""
+Locators leave here raw. A model sees the rendered form (`escape_locator`), and `raw` maps what it
+cites back, or returns `None`. The raw form counts too: a model copies `&gt;` as `>` (ADR 0071)."""
 
 from specwalk.agents.errors import AgentAborted, Reason
 from specwalk.rag.chunk import Chunk
@@ -38,7 +37,9 @@ def locator_maps(chunks: tuple[Chunk, ...]) -> tuple[dict[str, Chunk], dict[str,
         by_rendered[rendered] = chunk.locator
     if too_long:
         raise AgentAborted(Reason.SCOUT_INDEX_INVALID, "locator_too_long")
-    if not len(by_raw) == len(by_rendered) == len(chunks):
+    # a raw locator equal to another block's rendered one would make a citation ambiguous
+    shared = any(text in by_raw and text != raw for text, raw in by_rendered.items())
+    if shared or not len(by_raw) == len(by_rendered) == len(chunks):
         raise AgentAborted(Reason.SCOUT_INDEX_INVALID, "locator_not_unique")
     return by_raw, by_rendered
 
@@ -75,8 +76,8 @@ class ScoutTools:
     def doc(self, raw: str) -> str:
         return self._chunk(raw).doc
 
-    def raw(self, rendered: str) -> str | None:
-        return self._by_rendered.get(rendered)
+    def raw(self, cited: str) -> str | None:
+        return self._by_rendered.get(cited, cited if cited in self._by_raw else None)
 
     def rendered(self, raw: str) -> str:
         return escape_locator(raw)
@@ -89,7 +90,7 @@ class ScoutTools:
         """The tool contract, built from the caps in force."""
         top_k = self.index.config.retrieval_top_k
         return (
-            f"scout-tools-v1:list_documents;search(top_k={top_k},preview={PREVIEW});"
+            f"scout-tools-v2:list_documents;search(top_k={top_k},preview={PREVIEW});"
             f"read_block(max={READ_MAX})"
         )
 

@@ -403,7 +403,7 @@ _Avoid_: Chunk, batch
 A raw block locator that some earlier tool call of the scout's engagement returned (a search hit, or a `read_block` it read). Findings and `read_block` may name only seen locators; the fold checks this again from the log (ADR 0054).
 
 **Rendered locator**:
-A raw locator as the scout's model sees and cites it: `&`, `"`, `<` and `>` escaped (`escape_locator`). Code stores raw locators only and looks a cited string up among the rendered ones, so a raw form that differs from its rendered form is not a citation (ADR 0050 D5, ADR 0054).
+A raw locator as the scout's model sees it: `&`, `"`, `<` and `>` escaped (`escape_locator`). Code stores raw locators only. The scout may cite either form (ADR 0071); for P3's citation scoring ADR 0050 D5 still allows the rendered form only.
 
 **Provenance check**:
 The rule that every locator and search ID a scout proposal names was returned or made by an earlier tool call. A failure is a charged rejection (`provenance_unseen`), checked when the proposal arrives and again in the fold (ADR 0054).

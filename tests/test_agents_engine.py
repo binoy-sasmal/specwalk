@@ -31,12 +31,12 @@ from support_agents import (
 from specwalk.agents import engine, experiment, fingerprint, interviewer, scout, state
 from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason
-from specwalk.agents.gateway import Gateway
+from specwalk.agents.gateway import Gateway, Proposed, Rejected
 from specwalk.agents.log import Actor, new_engagement_id, open_log
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import RESPONDENT, Budget
 from specwalk.llm import registry
-from specwalk.llm.base import LlmAborted, LlmRefused, ProviderUnavailable
+from specwalk.llm.base import INVALID_OUTPUT, LlmAborted, LlmRefused, ProviderUnavailable
 from specwalk.llm.base import Reason as LlmReason
 from specwalk.rag import run, runner
 from specwalk.rag.diagnostics import BASELINE
@@ -338,7 +338,7 @@ def test_the_note_the_model_sees_is_part_of_the_templates_fingerprint(monkeypatc
     assert str(error) == "engagement_fingerprint_mismatch:templates"
 
 
-@pytest.mark.parametrize("proposer", [interviewer, scout, experiment], ids=lambda m: m.__name__)
+@pytest.mark.parametrize("proposer", [interviewer, experiment], ids=lambda m: m.__name__)
 def test_each_output_schema_is_part_of_the_templates_fingerprint(monkeypatch, proposer):
     tools = ScoutTools.build(CORPUS)
     before = fingerprint.current({}, tools, BENCH)
@@ -351,12 +351,43 @@ def test_the_field_order_of_an_output_schema_is_fingerprinted(monkeypatch):
     """The order is sent, and it is the order the model writes the fields in."""
     tools = ScoutTools.build(CORPUS)
     before = fingerprint.current({}, tools, BENCH)["templates"]
-    schema = scout.Proposal.model_json_schema()
+    schema = interviewer.Proposal.model_json_schema()
     turned = {**schema, "properties": dict(reversed(schema["properties"].items()))}
     assert turned == schema  # equal as dicts: only the order differs
-    monkeypatch.setattr(scout.Proposal, "model_json_schema", lambda: turned)
+    monkeypatch.setattr(interviewer.Proposal, "model_json_schema", lambda: turned)
+    after = fingerprint.current({}, tools, BENCH)["templates"]
+    assert {t for t in before if before[t] != after[t]} == {"interviewer"}
+
+
+def test_the_scouts_tools_are_fingerprinted(monkeypatch):
+    tools = ScoutTools.build(CORPUS)
+    before = fingerprint.current({}, tools, BENCH)["templates"]
+    monkeypatch.setattr(scout, "TOOLS", [{**scout.TOOLS[0], "description": "x"}, *scout.TOOLS[1:]])
     after = fingerprint.current({}, tools, BENCH)["templates"]
     assert {t for t in before if before[t] != after[t]} == {"scout"}
+
+
+def test_a_tool_call_finishes_a_reply_only_where_tools_were_offered(monkeypatch):
+    called = completion('{"action": "list_documents"}', "tool_calls")
+    _, gateway, adapter = begin(monkeypatch, called)
+    state_ = SimpleNamespace(aborts=0, open_call=True, charges=0)
+    say = [{"role": "user", "content": "x"}]
+    args: tuple = (None, Actor.SCOUT, "s", say, scout.Proposal, state_, 1)
+    outcome = gateway.propose(*args, tools=scout.TOOLS)
+    assert isinstance(outcome, Proposed) and outcome.proposal.action == "list_documents"
+    adapter.script = [called]
+    outcome = gateway.propose(*args)
+    assert isinstance(outcome, Rejected) and outcome.detail == "unfinished"  # the control
+
+
+def test_an_invalid_reply_the_provider_caught_is_a_rejection_and_the_run_goes_on(monkeypatch):
+    bad = completion("", INVALID_OUTPUT)
+    eid, gateway, adapter = begin(monkeypatch, DONE, bad, REPORT)
+    result = go(gateway, eid, Stakeholder())
+    assert result.phase == "done"
+    assert scout.INVALID_NOTE in adapter.calls[2][1]["content"]
+    details = [e.payload["detail"] for e in events_of(eid) if e.kind == "proposal_rejected"]
+    assert details == ["refused_output"]  # its own detail: not a cut-off reply
 
 
 def test_a_log_without_a_recorded_field_counts_as_changed():

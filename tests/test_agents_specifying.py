@@ -317,11 +317,15 @@ def test_the_data_report_checks_every_seen_locator_against_the_index(monkeypatch
     assert str(error) == "event_malformed:invalid_value"  # a locator the index lacks
 
 
-def test_every_role_sends_its_own_output_schema(monkeypatch):
+def test_every_role_sends_its_own_output_schema_and_the_scout_its_tools(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, EXPERIMENT, DRAFT)
     assert go(gateway, eid).phase == "done"
-    models = (interviewer.Proposal, scout.Proposal, experiment.Proposal, spec_writer.Draft)
-    assert adapter.schemas == [m.model_json_schema() for m in models]
+    schemas = [
+        m.model_json_schema()
+        for m in (interviewer.Proposal, experiment.Proposal, spec_writer.Draft)
+    ]
+    assert adapter.schemas == [schemas[0], None, *schemas[1:]]
+    assert adapter.tools == [None, scout.TOOLS, None, None]
 
 
 # --- the fingerprint ---

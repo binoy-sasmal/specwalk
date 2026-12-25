@@ -42,13 +42,14 @@ def current(
     def output(schema: type[BaseModel]) -> str:  # what the reply is held to (ADR 0069)
         return json.dumps(schema.model_json_schema())  # unsorted: the field order is sent too
 
-    # the notes and the output schema are part of what the model is sent: hashed with the template
+    # the notes and the output schema (the scout: its tools) are part of what the model is sent:
+    # hashed with the template
     system, user = interviewer.TEMPLATE
     asked = (system, f"{user}\n{interviewer.INVALID_NOTE}\n{output(interviewer.Proposal)}")
     system, user = scout.TEMPLATE
     notes = "\n".join((scout.INVALID_NOTE, scout.PROVENANCE_NOTE, scout.TOOLS_NOTE))
     history = f"full_results={scout.FULL_RESULTS}\n{scout.OLDER_NOTE}"  # ADR 0058
-    scouted = (system, f"{user}\n{notes}\n{history}\n{output(scout.Proposal)}")
+    scouted = (system, f"{user}\n{notes}\n{history}\n{json.dumps(scout.TOOLS)}")
     system, user = experiment.TEMPLATE
     notes = "\n".join(
         (experiment.INVALID_NOTE, experiment.UNSUPPORTED_NOTE, experiment.CHANGE_NOTE)
