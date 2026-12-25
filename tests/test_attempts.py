@@ -207,6 +207,9 @@ def test_detail_comes_from_a_closed_set():
         "release_tags_one_sided",
         "version_heading_unmatched",
         "platform_heading_unmatched",
+        # the ONNX runtime's own failures (#150)
+        "session_load_failed",
+        "inference_failed",
     }
     with pytest.raises(ValueError):
         Aborted(Reason.CORPUS_HISTORY_INCOMPLETE, SENTINEL)  # pyright: ignore[reportArgumentType]
@@ -330,6 +333,10 @@ def test_each_detail_belongs_to_exactly_one_reason():
         Reason.EMBEDDING_OUTPUT_INVALID: {
             Detail.HIDDEN_STATE_INVALID,
             Detail.CLS_VECTOR_INVALID,
+        },
+        Reason.EMBEDDING_RUNTIME_FAILED: {
+            Detail.SESSION_LOAD_FAILED,
+            Detail.INFERENCE_FAILED,
         },
     }
 

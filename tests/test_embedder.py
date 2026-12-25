@@ -15,8 +15,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+import onnxruntime
 import pytest
 from conftest import assert_no_sentinel
+from onnxruntime.capi import onnxruntime_inference_collection as wrapper
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
@@ -152,6 +154,7 @@ class FakeSession:
         self.data, self.inputs, self.outputs = data, inputs, outputs
         self.post, self.fail = post, fail
         self.calls: list[dict] = []
+        self.severities: list[int] = []  # the log severity each run was given
 
     def get_inputs(self):
         return [Arg(name, [None, None]) for name in self.inputs]
@@ -159,8 +162,10 @@ class FakeSession:
     def get_outputs(self):
         return self.outputs
 
-    def run(self, names, feeds):
+    def run(self, names, feeds, run_options=None):
         self.calls.append(feeds)
+        if run_options is not None:
+            self.severities.append(run_options.log_severity_level)
         if self.fail is not None:
             raise self.fail
         ids = feeds["input_ids"][0]
@@ -630,7 +635,7 @@ def test_a_session_that_returns_nothing_aborts(folder):
     class Empty(Sessions):
         def __call__(self, data):
             session = super().__call__(data)
-            session.run = lambda names, feeds: []
+            session.run = lambda names, feeds, run_options=None: []
             return session
 
     bad = load_embedder(folder.bytes(), Empty())
@@ -662,6 +667,8 @@ def test_session_options_and_telemetry(monkeypatch):
     assert options.execution_mode == onnxruntime.ExecutionMode.ORT_SEQUENTIAL
     assert options.use_deterministic_compute is True
     assert seen["providers"] == ["CPUExecutionProvider"]
+    # the runtime writes its own text: fallback off (it prints the error) and fatal-only logging
+    assert seen["enable_fallback"] == 0 and options.log_severity_level == 4
 
 
 def test_identity_is_fixed_text_hashes_and_versions(folder):
@@ -706,11 +713,13 @@ def test_no_sentinel_in_errors_or_identity(folder):
             bad.embed([text])
         assert_no_sentinel(SENTINEL, exc=info.value)
         assert SENTINEL not in "".join(cli._error_lines(info.value))
-    failing, _ = loaded(folder, fail=RuntimeError(f"the runtime echoed {text}"))
-    with pytest.raises(RuntimeError) as info:
+    planted = RuntimeError(f"the runtime echoed {text}")
+    failing, _ = loaded(folder, fail=planted)
+    with pytest.raises(Aborted) as info:
         failing.embed([text])
-    assert SENTINEL in str(info.value)  # the control: the message does carry it
-    assert SENTINEL not in "".join(cli._error_lines(info.value))  # the CLI never prints messages
+    assert SENTINEL in str(planted)  # the control: the runtime's message does carry it
+    assert_no_sentinel(SENTINEL, exc=info.value)
+    assert SENTINEL not in "".join(cli._error_lines(info.value))
 
 
 B = r"(?:True|False|absent|unexpected)"
@@ -888,3 +897,118 @@ def test_a_missing_embedding_check_record_leaves_no_context(folder, checked):
         embedding.check_embedding()
     assert code(info) == (UNBOUND, Detail.EMBEDDING_RECORD_MALFORMED)
     assert info.value.__context__ is None and info.value.__cause__ is None
+
+
+# --- the ONNX runtime's own failures (audit A13, #150) -------------------------------------------
+
+RUNTIME = Reason.EMBEDDING_RUNTIME_FAILED
+
+
+class Native(Exception):
+    """Stands in for the runtime's own types, which derive from `Exception` only."""
+
+
+NATIVE_ERRORS = [RuntimeError, ValueError, Native]
+
+
+def creation_returns(monkeypatch, sessions: Sessions) -> None:
+    """Replaces the native class below `_onnx_session`, so the real factory runs."""
+    monkeypatch.setattr(onnxruntime, "InferenceSession", lambda data, **kwargs: sessions(data))
+
+
+def creation_raises(monkeypatch, error: BaseException) -> None:
+    def create(data, **kwargs):
+        raise error
+
+    monkeypatch.setattr(onnxruntime, "InferenceSession", create)
+
+
+def aborts_with(call, detail: Detail) -> Aborted:
+    with pytest.raises(Aborted) as info:
+        call()
+    error = info.value
+    assert code(info) == (RUNTIME, detail)
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel(SENTINEL, exc=error)
+    return error
+
+
+@pytest.mark.parametrize("path", ["load", "check"])
+@pytest.mark.parametrize("kind", NATIVE_ERRORS)
+def test_a_native_session_failure_aborts_session_load_failed(folder, monkeypatch, kind, path):
+    folder.install_record()
+    calls = {"load": lambda: load_embedder(folder.bytes()), "check": embedding.check_embedding}
+    creation_returns(monkeypatch, Sessions())
+    calls[path]()  # the control: the plain factory loads
+    creation_raises(monkeypatch, kind(f"the runtime echoed {SENTINEL}"))
+    aborts_with(calls[path], Detail.SESSION_LOAD_FAILED)
+
+
+@pytest.mark.parametrize("kind", NATIVE_ERRORS)
+def test_a_native_inference_failure_aborts_inference_failed(folder, kind):
+    embedder, sessions = loaded(folder)
+    embedder.embed(["w1"])  # the control embeds through the same session
+    sessions.made[0].fail = kind(f"the runtime echoed {SENTINEL}")
+    aborts_with(lambda: embedder.embed(["w1"]), Detail.INFERENCE_FAILED)
+
+
+def test_each_run_logs_fatal_only(folder):
+    embedder, sessions = loaded(folder)
+    embedder.embed(["w1", "w2"])
+    assert sessions.made[0].severities == [4, 4]
+
+
+@pytest.mark.parametrize("stage", ["load", "run"])
+def test_ctrl_c_in_the_runtime_is_not_translated(folder, monkeypatch, stage):
+    if stage == "load":
+        creation_raises(monkeypatch, KeyboardInterrupt())
+        with pytest.raises(KeyboardInterrupt):
+            load_embedder(folder.bytes())
+    else:
+        embedder, _ = loaded(folder, fail=KeyboardInterrupt())
+        with pytest.raises(KeyboardInterrupt):
+            embedder.embed(["w1"])
+
+
+def test_the_real_wrapper_prints_nothing_when_creation_fails(folder, monkeypatch, capsys):
+    # the installed wrapper prints the native error to stdout and retries unless fallback is off
+    def fail(self, providers, provider_options, disabled_optimizers=None):
+        self._fallback_providers = ["CPUExecutionProvider"]
+        raise RuntimeError(SENTINEL)
+
+    monkeypatch.setattr(wrapper.InferenceSession, "_create_inference_session", fail)
+    monkeypatch.setattr(onnxruntime, "InferenceSession", wrapper.InferenceSession)
+    aborts_with(lambda: load_embedder(folder.bytes()), Detail.SESSION_LOAD_FAILED)
+    assert capsys.readouterr() == ("", "")
+    # the control: the same class with default options prints it
+    with pytest.raises(RuntimeError):
+        wrapper.InferenceSession(b"not a model", providers=["CPUExecutionProvider"])
+    assert SENTINEL in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("stage", ["load", "run"])
+def test_embedding_check_prints_the_runtime_code(folder, monkeypatch, capsys, stage):
+    folder.install_record()
+    planted = RuntimeError(SENTINEL)
+    if stage == "load":
+        creation_raises(monkeypatch, planted)
+    else:
+        creation_returns(monkeypatch, Sessions(fail=planted))
+    assert cli.main(["stage-a", "embedding-check"]) == 1
+    captured = capsys.readouterr()
+    assert re.fullmatch(
+        r"aborted: embedding_runtime_failed \(error record: [0-9a-f]{32}\.txt\)\n", captured.err
+    )
+    if stage == "load":
+        assert captured.out == ""
+    else:  # the facts print before the first inference
+        assert "pooling: " in captured.out and "dimension" not in captured.out
+    assert SENTINEL not in captured.out + captured.err
+    assert_no_sentinel(SENTINEL, folder=paths.ERRORS_DIR)
+
+
+def test_a_deeply_nested_modules_file_prints_unexpected(folder, checked, capsys):
+    folder.write("modules.json", b"[" * 100_000)
+    folder.install_record()
+    assert cli.main(["stage-a", "embedding-check"]) == 0
+    assert "modules: unexpected  normalize_module: False" in capsys.readouterr().out

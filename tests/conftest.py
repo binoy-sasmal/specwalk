@@ -339,7 +339,8 @@ def _blocked(*args, **kwargs):
 
 
 def _native_blocked(*args, **kwargs):
-    raise AssertionError("a test created a native ONNX session")
+    # a BaseException: the embedder's `except Exception` around creation must not translate it
+    pytest.fail("a test created a native ONNX session")
 
 
 @pytest.fixture(autouse=True)

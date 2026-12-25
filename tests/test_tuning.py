@@ -12,6 +12,7 @@ import re
 import sys
 from datetime import UTC, datetime
 
+import onnxruntime
 import pytest
 from conftest import assert_no_sentinel
 from test_collect import PINNED_IDS
@@ -947,3 +948,32 @@ def test_an_empty_labels_file_is_valid(tmp_path):
     w = drawn(tmp_path)
     w.labels_path().write_bytes(b"")
     assert "labelled 0 of 100" in w.label(["q"])
+
+
+# --- the ONNX runtime's own failures (audit A13, #150)
+
+
+@pytest.mark.parametrize(
+    ("stage", "detail"),
+    [("load", Detail.SESSION_LOAD_FAILED), ("run", Detail.INFERENCE_FAILED)],
+)
+def test_draw_logs_the_runtime_stage(tmp_path, monkeypatch, stage, detail):
+    planted = "SENTINEL-runtime"
+    folder = ModelFolder()
+    w = World(tmp_path)
+    w.files["embedding.json"] = folder.bytes()
+    sessions = Sessions(fail=RuntimeError(planted) if stage == "run" else None)
+
+    def create(data, **kwargs):
+        if stage == "load":
+            raise RuntimeError(planted)
+        return sessions(data)
+
+    monkeypatch.setattr(onnxruntime, "InferenceSession", create)  # below the real factory
+    with pytest.raises(Aborted) as info:
+        w.draw(load=embedding.load_embedder)
+    assert info.value.__context__ is None and info.value.__cause__ is None
+    assert reason_of(w.manifests) == ("aborted", "embedding_runtime_failed", detail)
+    for secret in (*SECRETS, planted):
+        assert_no_sentinel(secret, exc=info.value, folder=w.manifests)
+    assert tuning_files() == [] and not (w.manifests / tuning.DRAW_MANIFEST).exists()

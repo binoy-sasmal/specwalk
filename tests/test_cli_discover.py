@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 
+import onnxruntime
 import pytest
 from conftest import assert_no_sentinel
 from support_agents import (
@@ -32,6 +33,7 @@ from support_agents import (
     search,
 )
 from support_git import commit
+from test_embedder import ModelFolder, Sessions
 
 from specwalk import attempts, cli, embedding, paths
 from specwalk.agents import engine
@@ -50,6 +52,7 @@ from specwalk.rag.sources import Reason as SourceReason
 from specwalk.rag.sources import SourceAborted, SourceRefused
 
 SECRET = "SENTINEL-cli-8e42"
+REAL_ONNX_SESSION = embedding._onnx_session  # bound before `no_real_embedder` replaces it
 ID = re.compile(r"run-eng-[0-9a-f]{26}")
 
 
@@ -726,3 +729,28 @@ def test_the_cli_prints_the_stop(term, monkeypatch):
     assert cli.main(["discover", term.request()]) == 1  # a stop exits 1
     assert "result: stopped (prompt_too_large), questions asked: 0" in term.text()
     assert term.err() == "" and term.adapter.calls == []  # nothing was sent
+
+
+@pytest.mark.parametrize(
+    ("stage", "detail"), [("load", "session_load_failed"), ("run", "inference_failed")]
+)
+def test_discover_prints_the_runtime_stage(term, monkeypatch, stage, detail):
+    folder = ModelFolder()
+    planted = RuntimeError(SECRET)
+    if stage == "load":
+
+        def create(data, **kwargs):
+            raise planted
+
+        monkeypatch.setattr(onnxruntime, "InferenceSession", create)
+        monkeypatch.setattr(embedding, "_onnx_session", REAL_ONNX_SESSION)
+        monkeypatch.setattr(
+            cli, "load_embedder", lambda record: embedding.load_embedder(folder.bytes())
+        )
+    else:
+        term.embedder = embedding.load_embedder(folder.bytes(), Sessions(fail=planted))
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 1
+    assert term.err() == f"aborted: embedding_runtime_failed:{detail}\n"
+    assert SECRET not in term.text()
+    assert not paths.ERRORS_DIR.exists()  # a coded abort writes no error record
