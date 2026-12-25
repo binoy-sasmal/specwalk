@@ -2,7 +2,7 @@
 I/O, no clock. Input is features, never text.
 
 A case is known when it has both a platform and a minor version (a post-cutoff one included).
-The rules are provisional until their section 16 row is on main (the ADR of #173).
+The rules are the section 16 row of 2026-12-25 on grouping (ADR 0064).
 
 A bad input raises a fixed message: it is a caller defect, and no ID is ever named.
 
@@ -30,7 +30,7 @@ class Member(NamedTuple):
     created: datetime
     platform: str | None
     minor: str | None  # major.minor
-    primary: bool  # in the primary stratum: version and platform resolved (section 6)
+    primary: bool  # in the primary stratum, so not a post-cutoff version
     signature: tuple[int, ...]  # `duplicates.signature`
     vector: list[float]  # the embedding
 
