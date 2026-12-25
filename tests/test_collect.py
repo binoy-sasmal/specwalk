@@ -725,7 +725,8 @@ def test_phase_1_prints_counts_and_the_merge_instruction_only(tmp_path, capsys):
         "phase 1 complete: 2 discussions listed and kept, 1 bot, 2 search hits confirmed in "
         "the listing",
         "next: commit manifests/bots.json and manifests/metadata-development.json and merge them "
-        "to main; phase 2 refuses until bots.json is frozen",
+        "to main, then run specwalk collect reserve; the reserve step and phase 2 refuse until "
+        "bots.json is frozen",
     ]
 
 

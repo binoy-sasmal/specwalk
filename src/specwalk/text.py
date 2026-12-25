@@ -36,6 +36,7 @@ from specwalk.collect import (
     _discussion,
     _dump,
     _moment,
+    _pinned,
     _pinned_identities,
     _reply,
     _utc,
@@ -51,7 +52,7 @@ from specwalk.eligibility import (
     roster_ids,
     text_plan,
 )
-from specwalk.frozen_setup import Phase, _override_name, require_frozen
+from specwalk.frozen_setup import _REQUIRED, Phase, _override_name, require_frozen
 from specwalk.github import GitHub, TransportError, _unique_pairs
 from specwalk.listing import same_instant
 from specwalk.manifests import shared_fields
@@ -449,10 +450,31 @@ _COUNT_NAMES = frozenset({"discussions", "metadata_eligible", "reserved", "not_r
 _SEED = re.compile(r"[0-9a-f]{16}")
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 _SHA64 = re.compile(r"[0-9a-f]{64}")
+_GH_VERSION = re.compile(r"\S+")  # as `github._parse_version` returns it
 
 
 def _is(pattern: re.Pattern, value: object) -> bool:
     return isinstance(value, str) and bool(pattern.fullmatch(value))
+
+
+def _gate_shape(gate: object) -> bool:
+    """The reserve step's gate record: per required file, the admitting and attesting comment."""
+    return (
+        isinstance(gate, dict)
+        and set(gate) == set(_REQUIRED[Phase.RESERVE])
+        and all(
+            isinstance(entry, dict)
+            and set(entry) == {"admitting", "attesting"}
+            and all(
+                isinstance(c, dict)
+                and set(c) == {"comment_id", "created_at"}
+                and _pinned(c["comment_id"], "IC_")
+                and _moment(c["created_at"]) is not None
+                for c in entry.values()
+            )
+            for entry in gate.values()
+        )
+    )
 
 
 def _frozen_reserve(
@@ -480,6 +502,13 @@ def _frozen_reserve(
         and isinstance(source, dict)
         and set(source) == {"file", "sha256"}
         and all(isinstance(v, str) for v in source.values())
+        # provenance phase 2 never reads (#117): no stricter than what the reserve step writes
+        and _moment(doc["extracted_at"]) is not None
+        and _moment(doc["metadata_extracted_at"]) is not None
+        and _is(_GH_VERSION, doc["gh_version"])
+        and _is(_SHA40, doc["specwalk_commit"])
+        and _is(_ATTEMPT, doc["attempt"])
+        and _gate_shape(doc["gate"])
     ):
         raise malformed
     if doc["corpus_sha"] != identities["corpus_sha"] or doc["seed"] != reserve.seed(
