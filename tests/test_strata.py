@@ -168,6 +168,7 @@ NOT_STATED, CONFLICTING, NO_TAG = Cause.NOT_STATED, Cause.CONFLICTING, Cause.NO_
         ("\u7248\u672c 1.2.3 \u7248", "1.2.3"),
         ("1.2.3 on 10.0.0.1", "1.2.3"),  # a longer dotted number is not a three-part number
         ("1.2.3 on 10.0.10.12", "1.2.3"),  # nor through a shorter last group
+        ("1.2.3 on 192.168.1.1", "1.2.3"),  # nor from inside its first group
         ("10.0.0.1, then 1.2.3", "1.2.3"),
         ("1.2.3, now 1.2.4.", CONFLICTING),  # a full stop does not make a number longer
         ("1.2.3 (2026.05.31)", CONFLICTING),  # a dotted date counts, leading zeros and all
@@ -178,7 +179,22 @@ NOT_STATED, CONFLICTING, NO_TAG = Cause.NOT_STATED, Cause.CONFLICTING, Cause.NO_
         ("renovate-1.2.3", NOT_STATED),
         ("v.1.2.3", NOT_STATED),
         ("version1.2.3", NOT_STATED),
-        ("_1.2.3_", NOT_STATED),
+        ("_1.2.3_", "1.2.3"),  # nothing on the far side, so nothing is joined
+        ("__1.2.3__", "1.2.3"),
+        ("_v1.2.3_", "1.2.3"),
+        ("1.2.3_", "1.2.3"),
+        ("-1.2.3", "1.2.3"),
+        ("+1.2.3", "1.2.3"),
+        (".1.2.3", "1.2.3"),
+        ("...1.2.3", "1.2.3"),
+        ("foo_1.2.3", NOT_STATED),  # text on the far side joins
+        ("x--1.2.3", NOT_STATED),
+        ("a+1.2.3", NOT_STATED),
+        ("1.2.3_x", NOT_STATED),
+        ("_1.2.3-beta_", NOT_STATED),
+        (".10.0.0.1", NOT_STATED),
+        ("1.2.3~rc1", "1.2.3"),  # the closed list of joiners: not a tilde
+        ("1.2.3\u2011beta", "1.2.3"),  # nor a look-alike hyphen
         ("", NOT_STATED),
         ("_No response_", NOT_STATED),
         ("latest", NOT_STATED),
@@ -363,11 +379,24 @@ def refused_inputs(data: bytes) -> Aborted:
     return info.value
 
 
+# A valid document with one tag planted twice: only the repeat can abort it.
+REPEATED_TAG = (
+    json.dumps(document(gh_version=SENTINEL))
+    .replace('"release_tags": {', '"release_tags": {"1.2.3": "2026-06-01T00:00:00Z", ')
+    .encode()
+)
+
+
+def test_the_planted_tag_is_only_a_repeat():
+    assert REPEATED_TAG.count(b'"1.2.3"') == 2
+    assert json.loads(REPEATED_TAG) == document(gh_version=SENTINEL)
+
+
 @pytest.mark.parametrize(
     "data",
     [
         f"{{{SENTINEL}".encode(),
-        f'{{"{SENTINEL}": 1, "{SENTINEL}": 2}}'.encode(),
+        REPEATED_TAG,
         b"\xff\xfe\x00",
         b"[" * 100_000,
         b"[]",

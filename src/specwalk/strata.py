@@ -21,9 +21,9 @@ from specwalk.platforms import FORM, _no_repeats, platform_for
 
 _NUM = r"(?:0|[1-9][0-9]*)"
 _VERSION = rf"{_NUM}\.{_NUM}\.{_NUM}"
-# A number that may be used: not joined to a prefix or suffix (a prerelease or a tag). `\w` is
-# any Unicode letter or digit, and `_`; the number itself stays ASCII.
-_CANDIDATE = re.compile(rf"(?<![\w.+\-])[vV]?({_VERSION})(?!\w|[.+\-]+\w)")
+# A number that may be used: not joined to other text (a prerelease or a tag). `.`, `+`, `-` and
+# `_` join only with a letter or digit on their far side; the number itself stays ASCII.
+_CANDIDATE = re.compile(rf"(?<![\w.+\-])[._+\-]*[vV]?({_VERSION})(?![._+\-]*[^\W_])")
 # Any three-part number, joined or not: an excluded one still counts as a conflict. A longer
 # dotted number (an IP address) is not a three-part number.
 _MENTION = re.compile(r"(?<![0-9])(?<![0-9]\.)[0-9]+\.[0-9]+\.[0-9]+(?!\.?[0-9])")

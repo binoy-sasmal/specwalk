@@ -30,7 +30,7 @@ _Avoid_: Clean cases, main set
 One of primary, version-unknown, platform-unknown or post-cutoff version. Non-primary strata are reported separately and never dropped silently. Each case has one, taken in this order: version-unknown, else platform-unknown, else post-cutoff version, else primary. A post-cutoff case is not primary although its version is known. The order is fixed by the 2026-12-25 pre-registration section 16 row on the parser (ADR 0063).
 
 **Unknown cause**:
-Why a case's version or platform is unknown: heading missing, heading repeated, not stated, conflicting or no release tag. A case keeps one per unknown axis (ADR 0063).
+Why a case's version or platform is unknown: heading missing, heading repeated, not stated, conflicting or no release tag. A case keeps one per unknown axis. "Not stated" also covers a version stated only with a suffix or a joined prefix, and the form's "Other" platform option (ADR 0063).
 
 **Version inputs**:
 The frozen file the parser reads beside the platform list: the form's version and platform headings, and each release tag's creation time (`manifests/version-inputs.json`, not yet produced; ADR 0063).

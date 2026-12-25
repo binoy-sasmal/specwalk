@@ -415,11 +415,24 @@ def _without(key: str) -> bytes:
     return json.dumps({k: v for k, v in alias_document().items() if k != key}).encode()
 
 
+# A valid table with one alias planted twice: only the repeat can abort it.
+REPEATED_ALIAS = (
+    json.dumps(alias_document())
+    .replace('"aliases": {', '"aliases": {"hubhost.com": null, ')
+    .encode()
+)
+
+
+def test_the_planted_alias_is_only_a_repeat():
+    assert REPEATED_ALIAS.count(b'"hubhost.com"') == 2
+    assert json.loads(REPEATED_ALIAS) == alias_document()
+
+
 @pytest.mark.parametrize(
     "data",
     [
         b"{",
-        b'{"corpus_sha": "a", "corpus_sha": "b"}',
+        REPEATED_ALIAS,
         b"[" * 100_000,
         b"[]",
         _without("corpus_sha"),
