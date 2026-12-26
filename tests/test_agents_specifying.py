@@ -349,6 +349,7 @@ def test_a_changed_generator_template_or_renderer_text_aborts_the_resume_on_temp
         ),
         "invalid note": lambda m: m.setattr(spec_writer, "INVALID_NOTE", "Be brief."),
         "finding note": lambda m: m.setattr(spec_writer, "FINDING_NOTE", "Be brief."),
+        "answer note": lambda m: m.setattr(spec_writer, "ANSWER_NOTE", "Be brief."),
         "omitted note": lambda m: m.setattr(spec_writer, "OMITTED_NOTE", "(more not shown)"),
         "renderer text": lambda m: m.setattr(spec_md, "TEMPLATE", (*spec_md.TEMPLATE, "- x")),
         "version": lambda m: m.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-other"),
@@ -445,10 +446,11 @@ def gabort(n=0, k=0):
     return ev("generator", "model_call_aborted", payload, f"{gstep(n)}:call:{k}:aborted")
 
 
-def drafted(n=0, cites=("f1",), actor="generator", event_id=None, **change):
+def drafted(n=0, cites=("f1",), actor="generator", event_id=None, stated=(), **change):
+    requirement = {"text": "A requirement.", "findings": list(cites), "stated_in": list(stated)}
     payload = {
         "goal": "A goal.",
-        "requirements": [{"text": "A requirement.", "findings": list(cites)}],
+        "requirements": [requirement],
         "open_questions": ["Why?"],
         "output_sha256": H,
     } | change
@@ -488,6 +490,9 @@ def test_a_valid_specifying_log_folds_and_the_phase_has_its_own_counts():
     assert done.draft is not None and done.written is not None and done.written.size == 10
     refused = fold([*EXPERIMENTED, gcharge(), greject(), gcharge(1), drafted(1)])
     assert refused.charges == 2 and refused.rejections == 0 and refused.draft is not None
+    assert fold([*EXPERIMENTED, gcharge(), drafted(stated=("request",))]).draft is not None
+    unanswered = fold([*EXPERIMENTED, gcharge(), greject(0, "answer_unknown")])
+    assert unanswered.last_rejection == "answer_unknown" and unanswered.rejections == 0
     assert fold([*EXPERIMENTED, gcharge(), gabort(), gcharge(0, 1), drafted()]).draft is not None
     assert (
         fold([*EXPERIMENTED, gcharge(), greject(0, "proposal_malformed", "not_json")]).rejections
@@ -507,6 +512,12 @@ PLANTS = {
     "a draft under another event ID": [*EXPERIMENTED, gcharge(), drafted(event_id="x:proposal")],
     "a draft citing f9 of 2": [*EXPERIMENTED, gcharge(), drafted(cites=("f9",))],
     "a draft citing f3 of 2": [*EXPERIMENTED, gcharge(), drafted(cites=("f1", "f3"))],
+    "a draft citing q1 with no answers": [*EXPERIMENTED, gcharge(), drafted(stated=("q1",))],
+    "an answer_unknown with a detail": [
+        *EXPERIMENTED,
+        gcharge(),
+        greject(0, "answer_unknown", "not_json"),
+    ],
     "a draft with a number (payload)": [*EXPERIMENTED, gcharge(), drafted(goal="Node 20")],
     "a draft with a newline (payload)": [*EXPERIMENTED, gcharge(), drafted(goal="a\nb")],
     "a draft with a duplicate citation": [*EXPERIMENTED, gcharge(), drafted(cites=("f1", "f1"))],
@@ -564,8 +575,9 @@ def test_the_event_ids_and_the_phase_tables_name_the_new_phase():
         state.PROPOSER["specifying"] == "generator" and state.COUNTER["specifying"] == "spec_calls"
     )
     assert state.AFTER["experimenting"] == "specifying" and "specifying" not in state.AFTER
-    assert state.REJECTIONS["specifying"] == {"proposal_malformed", "finding_unknown"}
-    assert "finding_unknown" not in state.REJECTION_DETAILS
+    refusals = {"finding_unknown", "answer_unknown"}
+    assert state.REJECTIONS["specifying"] == {"proposal_malformed", *refusals}
+    assert not refusals & set(state.REJECTION_DETAILS)
 
 
 # --- what the model sees and what the log holds ---
@@ -698,8 +710,10 @@ def test_a_draft_citing_a_hidden_finding_is_refused(monkeypatch):
     assert "- f2 (gap): searches t1" in spec_path(eid).read_text(encoding="utf-8")  # still listed
 
 
-def forged_draft(eid, *cites):
-    requirement = state.Requirement(text="Offer a starter set.", findings=list(cites))
+def forged_draft(eid, *cites, stated=()):
+    requirement = state.Requirement(
+        text="Offer a starter set.", findings=list(cites), stated_in=list(stated)
+    )
     drafted = state.SpecDrafted(
         goal="Suggest defaults.", requirements=[requirement], open_questions=[], output_sha256=H
     )
@@ -804,6 +818,122 @@ def test_a_log_from_before_the_status_lines_aborts_on_templates(monkeypatch, sta
         assert go(gateway, eid).phase == "done"  # the control: under the current version
     else:
         assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
+
+
+# --- a requirement cites the owner's request and answers (#188) ---
+
+ASKED = [ASK, ASK, *TWO, EXPERIMENT]  # two questions, then findings f1 and f2
+
+
+def answered(monkeypatch, *script):
+    """An engagement over two answers, run as far as `script` goes."""
+    eid, gateway, adapter = begin(monkeypatch, *ASKED, *script)
+    result = go(gateway, eid, ask=Stakeholder("First.", "Second."))
+    return eid, gateway, adapter, result
+
+
+def refusals_of(eid: str) -> list:
+    return [e for e in events_of(eid) if e.kind == "proposal_rejected"]
+
+
+def test_a_draft_citing_the_request_and_an_answer_renders_both(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, *ASKED, draft("f1", stated=("request", "q2")))
+    real = engine.record
+
+    def dying(log, event_id, *args, **kwargs):
+        if event_id == "specifying:written":
+            raise KeyboardInterrupt
+        return real(log, event_id, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "record", dying)
+    error = raised(go, gateway, eid, ask=Stakeholder("First.", "Second."))
+    assert isinstance(error, KeyboardInterrupt)
+    monkeypatch.setattr(engine, "record", real)
+    data, calls = spec_path(eid).read_bytes(), len(adapter.calls)
+    text = data.decode("utf-8")
+    assert "- R1 cites f1 (evidence): " in text
+    assert "\n- R1 cites the request\n- R1 cites answer 2\n" in text
+    assert spec_md.NO_CITE not in text
+    spec_path(eid).unlink()  # the resume writes it again, with no model call
+    assert go(gateway, eid).phase == "done" and len(adapter.calls) == calls
+    assert spec_path(eid).read_bytes() == data
+    assert verify(gateway, eid).spec_sha256 == hashlib.sha256(data).hexdigest()
+
+
+def test_a_draft_citing_nothing_says_so(monkeypatch):  # the control
+    eid, _, _, result = answered(monkeypatch, DRAFT)
+    assert result.phase == "done"
+    assert f"- {spec_md.NO_CITE}\n" in spec_path(eid).read_text(encoding="utf-8")
+
+
+def test_an_answer_that_was_not_given_is_refused(monkeypatch):
+    eid, _, adapter, result = answered(monkeypatch, draft(stated=("q3",)), draft(stated=("q2",)))
+    assert result.phase == "done"
+    (refused,) = refusals_of(eid)
+    assert refused.payload["code"] == "answer_unknown" and refused.payload["detail"] is None
+    assert refused.event_id == "generator:specifying:0:rejected"
+    events = events_of(eid)
+    after = fold(events[: events.index(refused) + 1])
+    assert after.rejections == 0 and after.charges == 1 and after.draft is None
+    first, second = (c[1]["content"] for c in adapter.calls[-2:])
+    assert spec_writer.ANSWER_NOTE not in first and spec_writer.ANSWER_NOTE in second
+    eid, _, _, result = answered(monkeypatch, draft(stated=("q2",)))  # the control
+    assert result.phase == "done" and refusals_of(eid) == []
+
+
+def test_with_no_answers_only_the_request_can_be_cited(monkeypatch):
+    script = [*TWO, EXPERIMENT, draft(stated=("q1",)), draft(stated=("request",))]
+    eid, gateway, _ = begin(monkeypatch, *script)
+    assert go(gateway, eid).phase == "done"
+    assert [e.payload["code"] for e in refusals_of(eid)] == ["answer_unknown"]
+    text = spec_path(eid).read_text(encoding="utf-8")
+    assert "- R1 cites the request\n" in text
+    assert spec_md.NO_CITE not in text  # a source and no finding
+
+
+def test_an_unknown_finding_is_reported_before_an_unknown_answer(monkeypatch):
+    both, one = draft("f9", stated=("q9",)), draft(stated=("q9",))
+    eid, _, _, result = answered(monkeypatch, both, one, DRAFT)
+    assert result.phase == "done"
+    codes = [e.payload["code"] for e in refusals_of(eid)]
+    assert codes == ["finding_unknown", "answer_unknown"]
+
+
+@pytest.mark.parametrize("cite", ["q2", "q3"])
+def test_the_fold_refuses_a_logged_draft_citing_an_answer_that_was_not_given(monkeypatch, cite):
+    eid, gateway, _ = begin(monkeypatch, *ASKED, KeyboardInterrupt())
+    error = raised(go, gateway, eid, ask=Stakeholder("First.", "Second."))
+    assert isinstance(error, KeyboardInterrupt)  # the generator's call is left open
+    forged_draft(eid, stated=(cite,))
+    if cite == "q2":  # the control
+        assert go(gateway, eid).phase == "done"
+        return
+    for call, args in ((fold, (events_of(eid),)), (go, (gateway, eid)), (verify, (gateway, eid))):
+        assert str(raised(call, *args)) == "event_malformed:invalid_value"
+    assert not spec_path(eid).exists()
+
+
+@pytest.mark.parametrize("started_under", ["spec-md-v4", None])
+def test_a_log_from_before_stated_in_aborts_on_templates(monkeypatch, started_under):
+    with monkeypatch.context() as patch:
+        if started_under is not None:
+            patch.setattr(spec_md, "SPEC_RENDER_VERSION", started_under)
+        eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, KeyboardInterrupt())
+        assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    # past the models, which require the field now
+    requirement = state.Requirement.model_construct(text="Offer a starter set.", findings=[])
+    old = state.SpecDrafted.model_construct(
+        goal="Suggest defaults.", requirements=[requirement], open_questions=[], output_sha256=H
+    )
+    forge(eid, ("generator:specifying:0:proposal", "generator", "spec_drafted", old))
+    assert "stated_in" not in events_of(eid)[-1].payload["requirements"][0]
+    want = (
+        "event_malformed:missing_field"
+        if started_under is None
+        else "engagement_fingerprint_mismatch:templates"
+    )
+    for call in (go, verify):
+        assert str(raised(call, gateway, eid)) == want
 
 
 # --- verifying an engagement offline (#184) ---

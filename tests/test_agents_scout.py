@@ -437,4 +437,5 @@ def test_the_prompts_name_their_rules_and_no_corpus_topic():
     ):
         assert sentence in spec_writer.SYSTEM
     texts = (scout.SYSTEM, spec_writer.SYSTEM, *NOTES.values(), spec_writer.INVALID_NOTE)
-    assert not [t for t in (*texts, spec_writer.FINDING_NOTE) if "renovate" in t.lower()]
+    texts = (*texts, spec_writer.FINDING_NOTE, spec_writer.ANSWER_NOTE)
+    assert not [t for t in texts if "renovate" in t.lower()]

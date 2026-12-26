@@ -29,12 +29,19 @@ EXPERIMENT = '{"intervention": "larger_top_k", "value": 8}'  # a valid change
 MEASURED = ("larger_top_k", 5, 8, 3, 3, 3, 0, 0, "unchanged")
 
 
-def draft(*cites: str, goal: str = "Suggest sensible defaults for new teams.") -> str:
-    """A valid spec draft (no digits) whose first requirement cites the given finding IDs."""
+def draft(*cites: str, stated=(), goal: str = "Suggest sensible defaults for new teams.") -> str:
+    """A valid spec draft (no digits) whose first requirement cites the given finding IDs, and
+    names where the stakeholder stated it (`request` or `qN`)."""
     return json.dumps(
         {
             "goal": goal,
-            "requirements": [{"text": "Offer a starter set of options.", "findings": list(cites)}],
+            "requirements": [
+                {
+                    "text": "Offer a starter set of options.",
+                    "findings": list(cites),
+                    "stated_in": list(stated),
+                }
+            ],
             "open_questions": ["Which teams come first?"],
         }
     )

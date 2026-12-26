@@ -50,7 +50,7 @@ class Run:
                  goal="Suggest defaults.", text="Offer a set.", open_question="Which teams?",
                  findings=None, query=None):  # fmt: skip
         found = findings or [evidence(R0, claim=claim), gap("t1"), contradiction(R0, R1)]
-        cites = {"text": text, "findings": ["f1", "f2", "f3"][: len(found)]}
+        cites = {"text": text, "findings": ["f1", "f2", "f3"][: len(found)], "stated_in": []}
         spec = json.dumps(
             {"goal": goal, "requirements": [cites], "open_questions": [open_question]}
         )
@@ -201,7 +201,8 @@ def test_the_limitation_says_which_numbers_code_wrote(monkeypatch):
 
 def test_a_numeric_requirement_is_refused_and_a_spelled_one_is_labelled(monkeypatch):
     def drafted(text: str):
-        body = {"goal": "A goal.", "requirements": [{"text": text, "findings": []}]}
+        requirement = {"text": text, "findings": [], "stated_in": []}
+        body = {"goal": "A goal.", "requirements": [requirement]}
         return parse(json.dumps({**body, "open_questions": []}), spec_writer.Draft)
 
     refused = drafted("Support Node 20")
@@ -339,6 +340,11 @@ def test_no_findings_give_none_and_a_requirement_with_no_citation_is_labelled(mo
         assert text.split(heading)[1].lstrip("\n").startswith("None.")
     assert f"- {spec_md.NO_CITE}" in text
     assert spec_md.GAPS not in text  # no gap, nothing to qualify
+    assert f"## Interview\n\n{spec_md.NO_QUESTION}\n" in text
+    assert spec_md.INTERVIEW not in text and "from the interview" not in text
+    asked = Run(monkeypatch).render()  # the control: one question was asked
+    assert spec_md.INTERVIEW in asked and spec_md.NO_QUESTION not in asked
+    assert spec_md.NO_CITE not in asked  # findings and no source
 
 
 # --- what became of each finding, and what a gap rests on (#187) ---
@@ -417,6 +423,10 @@ def test_a_missing_or_malformed_record_aborts_event_malformed(monkeypatch):
     unknown = state._replace(draft=drafted.model_copy(update={"requirements": [cited]}))
     with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
         run.render(unknown)  # a citation the report lacks (the fold stops it earlier, too)
+    answered = drafted.requirements[0].model_copy(update={"stated_in": ["q9"]})
+    past = state._replace(draft=drafted.model_copy(update={"requirements": [answered]}))
+    with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
+        run.render(past)  # an answer the transcript lacks
 
 
 # --- audit A09: indentation can't open a code block, a list or a quote of its own ---

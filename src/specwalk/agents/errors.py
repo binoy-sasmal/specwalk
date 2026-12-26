@@ -76,6 +76,8 @@ class Reason(StrEnum):
     # a spec draft cites a finding ID its prompt did not show (ADR 0059; ADR 0056: one the
     # report lacks, which is a subset)
     FINDING_UNKNOWN = "finding_unknown"
+    # a spec draft cites an answer the interview doesn't hold (ADR 0078)
+    ANSWER_UNKNOWN = "answer_unknown"
 
 
 _SHAPE = frozenset({"unknown_field", "missing_field", "invalid_value"})
