@@ -13,12 +13,21 @@ underline of its own. There is no clock, so rendering the same records twice giv
 bytes."""
 
 import re
+from collections.abc import Callable
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from specwalk.agents.errors import STRICT, AgentAborted, Reason, validated
-from specwalk.agents.state import DataReport, SpecDrafted, State, paired
+from specwalk.agents.state import (
+    DataReport,
+    ExperimentMeasured,
+    ExperimentProposed,
+    Measured,
+    SpecDrafted,
+    State,
+    paired,
+)
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
@@ -224,6 +233,96 @@ def _status(ident: str, draft: SpecDrafted, shown: frozenset[str]) -> str:
     return CITED.format(items=", ".join(citing)) if citing else UNCITED
 
 
+def _asked(state: State) -> list[str]:
+    """The request and the interview."""
+    out = [HEADINGS[1], "", YOURS, *quote(state.started.request), ""]
+    out += [HEADINGS[2], "", INTERVIEW if state.transcript else NO_QUESTION]
+    for n, (asked, answer) in enumerate(state.transcript, 1):
+        out += [F_QUESTION.format(n=n), *quote(asked), F_ANSWER.format(n=n), *quote(answer)]
+    return [*out, ""]
+
+
+def _found(
+    state: State, report: DataReport, lead: tuple[str, ...], status: Callable[[str], list[str]]
+) -> list[str]:
+    """The findings by kind. `lead` holds the section's paragraphs, `status` a finding's lines
+    between its first line and its claim."""
+    out = [HEADINGS[5], ""]
+    for paragraph in lead:
+        out += [paragraph, ""]
+    searched = {call.tool_id: call for call in state.tool_calls if call.tool == "search"}
+    for heading, kind in zip(HEADINGS[6:9], ("evidence", "gap", "contradiction"), strict=True):
+        out += [heading, ""]
+        listed = [(f.id, f.finding) for f in report.findings if f.finding.kind == kind]
+        if kind == "gap" and listed:
+            out += [GAPS, ""]
+        for ident, item in listed:
+            where = _where(item.locators, item.searches)
+            out.append(F_FINDING.format(id=ident, kind=kind, where=where))
+            out += [*status(ident), *quote(item.claim)]
+            for search in item.searches:
+                call = searched.get(search)
+                if call is None:  # the fold checks this: a plant, or a report from another log
+                    raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+                line = F_SEARCH.format(id=ident, search=search, count=len(call.returned))
+                out += [line, *quote(call.argument or "")]
+        out += [""] if listed else [NONE, ""]
+    return out
+
+
+def _coverage(report: DataReport) -> list[str]:
+    counts = report.coverage.model_dump()
+    return [HEADINGS[9], "", *(line.format(**counts) for line in F_COVERAGE)]
+
+
+def _result(label: str, run: Measured) -> str:
+    config = run.config
+    return F_RESULT.format(
+        label=label,
+        hits=run.hits,
+        total=run.total,
+        k=repr(config.retrieval_top_k),
+        bm25=repr(config.bm25_weight),
+        dense=repr(config.dense_weight),
+    )
+
+
+def _question_set(state: State) -> str:
+    questions = _recorded(_Questions, state.started.fingerprint.get("dev_questions"))
+    return F_QUESTIONS.format(count=questions.count, sha=questions.sha256)
+
+
+def _experiment(
+    state: State, base: Measured, proposed: ExperimentProposed, measured: ExperimentMeasured
+) -> list[str]:
+    candidate = measured.candidate
+    field = RUNNABLE[proposed.intervention]
+    old, new = getattr(base.config, field), getattr(candidate.config, field)
+    out = [F_CHANGE.format(name=proposed.intervention, field=field, old=repr(old), new=repr(new))]
+    out += [_result("Baseline", base), _result("Candidate", candidate)]
+    moved = paired(base, candidate)
+    counts = {"gained": len(moved.gained), "lost": len(moved.lost)}
+    out.append(F_PAIRED.format(both=moved.both, neither=moved.neither, **counts))
+    out.append(F_GAINED.format(ids=", ".join(moved.gained) or NONE))  # validated `demo-qNN`
+    out.append(F_LOST.format(ids=", ".join(moved.lost) or NONE))
+    out.append(F_VERDICT.format(verdict=measured.verdict))
+    out.append(F_FINGERPRINT.format(label="Baseline", sha=base.fingerprint))
+    out.append(F_FINGERPRINT.format(label="Candidate", sha=candidate.fingerprint))
+    return [*out, _question_set(state), EXPERIMENT_NOTE]
+
+
+def _provenance(state: State, *drafted: str) -> list[str]:
+    corpus = _recorded(_Corpus, state.started.fingerprint.get("corpus"))
+    return [
+        HEADINGS[13],
+        "",
+        F_CORPUS.format(sha=corpus.sha, variant=corpus.variant, files=corpus.file_count),
+        F_REQUEST_SHA.format(sha=state.started.request_sha256),
+        *drafted,
+        F_RENDER.format(version=SPEC_RENDER_VERSION),
+    ]
+
+
 def render(engagement_id: str, state: State, report: DataReport, shown: frozenset[str]) -> str:
     """The text of `spec.md`. `shown` holds the finding IDs the prompt of the accepted draft
     showed. A record the document needs and the fold lacks, or holds in the wrong shape, is
@@ -231,18 +330,10 @@ def render(engagement_id: str, state: State, report: DataReport, shown: frozense
     base, proposed, measured, draft = state.baseline, state.proposed, state.measured, state.draft
     if base is None or proposed is None or measured is None or draft is None:
         raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
-    fingerprint = state.started.fingerprint
-    questions = _recorded(_Questions, fingerprint.get("dev_questions"))
-    corpus = _recorded(_Corpus, fingerprint.get("corpus"))
-    candidate = measured.candidate
-    field = RUNNABLE[proposed.intervention]
     found = {f.id: f.finding for f in report.findings}
     out: list[str] = [HEADINGS[0], "", INTRO, F_ENGAGEMENT.format(id=engagement_id), ""]
-    out += [HEADINGS[1], "", YOURS, *quote(state.started.request), ""]
-    out += [HEADINGS[2], "", INTERVIEW if state.transcript else NO_QUESTION]
-    for n, (asked, answer) in enumerate(state.transcript, 1):
-        out += [F_QUESTION.format(n=n), *quote(asked), F_ANSWER.format(n=n), *quote(answer)]
-    out += ["", HEADINGS[3], "", GOAL, *quote(draft.goal), "", HEADINGS[4], "", REQUIREMENTS]
+    out += _asked(state)
+    out += [HEADINGS[3], "", GOAL, *quote(draft.goal), "", HEADINGS[4], "", REQUIREMENTS]
     for n, requirement in enumerate(draft.requirements, 1):
         out.append(F_REQUIREMENT.format(n=n, text=md(requirement.text)))
         for ident in requirement.findings:
@@ -261,59 +352,15 @@ def render(engagement_id: str, state: State, report: DataReport, shown: frozense
             out.append(F_CITE_ANSWER.format(n=n, answer=answer))
         if not requirement.findings and not requirement.stated_in:
             out.append(ITEM + NO_CITE)
-    out += ["", HEADINGS[5], "", CLAIMS, "", LINKS, ""]
-    searched = {call.tool_id: call for call in state.tool_calls if call.tool == "search"}
-    for heading, kind in zip(HEADINGS[6:9], ("evidence", "gap", "contradiction"), strict=True):
-        out += [heading, ""]
-        listed = [(ident, item) for ident, item in found.items() if item.kind == kind]
-        if kind == "gap" and listed:
-            out += [GAPS, ""]
-        for ident, item in listed:
-            where = _where(item.locators, item.searches)
-            out.append(F_FINDING.format(id=ident, kind=kind, where=where))
-            out.append(F_STATUS.format(id=ident, status=_status(ident, draft, shown)))
-            out += quote(item.claim)
-            for search in item.searches:
-                call = searched.get(search)
-                if call is None:  # the fold checks this: a plant, or a report from another log
-                    raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
-                line = F_SEARCH.format(id=ident, search=search, count=len(call.returned))
-                out += [line, *quote(call.argument or "")]
-        out += [""] if listed else [NONE, ""]
-    out += [HEADINGS[9], "", *(line.format(**report.coverage.model_dump()) for line in F_COVERAGE)]
-    out += ["", HEADINGS[10], ""]
-    old, new = getattr(base.config, field), getattr(candidate.config, field)
-    out.append(
-        F_CHANGE.format(name=proposed.intervention, field=field, old=repr(old), new=repr(new))
-    )
-    for label, run in (("Baseline", base), ("Candidate", candidate)):
-        config = run.config
-        out.append(
-            F_RESULT.format(
-                label=label,
-                hits=run.hits,
-                total=run.total,
-                k=repr(config.retrieval_top_k),
-                bm25=repr(config.bm25_weight),
-                dense=repr(config.dense_weight),
-            )
-        )
-    moved = paired(base, candidate)
-    counts = {"gained": len(moved.gained), "lost": len(moved.lost)}
-    out.append(F_PAIRED.format(both=moved.both, neither=moved.neither, **counts))
-    out.append(F_GAINED.format(ids=", ".join(moved.gained) or NONE))  # validated `demo-qNN`
-    out.append(F_LOST.format(ids=", ".join(moved.lost) or NONE))
-    out.append(F_VERDICT.format(verdict=measured.verdict))
-    out.append(F_FINGERPRINT.format(label="Baseline", sha=base.fingerprint))
-    out.append(F_FINGERPRINT.format(label="Candidate", sha=candidate.fingerprint))
-    out.append(F_QUESTIONS.format(count=questions.count, sha=questions.sha256))
-    out += [EXPERIMENT_NOTE, "", HEADINGS[11], "", QUESTIONS]
+    out.append("")
+
+    def status(ident: str) -> list[str]:
+        return [F_STATUS.format(id=ident, status=_status(ident, draft, shown))]
+
+    out += _found(state, report, (CLAIMS, LINKS), status)
+    out += [*_coverage(report), "", HEADINGS[10], ""]
+    out += [*_experiment(state, base, proposed, measured), "", HEADINGS[11], "", QUESTIONS]
     out += [F_ITEM.format(text=md(text)) for text in draft.open_questions] or [NONE]
-    out += ["", HEADINGS[12], "", *LIMITATIONS, "", HEADINGS[13], ""]
-    out += [
-        F_CORPUS.format(sha=corpus.sha, variant=corpus.variant, files=corpus.file_count),
-        F_REQUEST_SHA.format(sha=state.started.request_sha256),
-        F_DRAFT_SHA.format(sha=draft.output_sha256),
-        F_RENDER.format(version=SPEC_RENDER_VERSION),
-    ]
+    out += ["", HEADINGS[12], "", *LIMITATIONS, ""]
+    out += _provenance(state, F_DRAFT_SHA.format(sha=draft.output_sha256))
     return "\n".join(out) + "\n"
