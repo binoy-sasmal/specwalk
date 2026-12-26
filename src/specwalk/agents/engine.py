@@ -14,7 +14,10 @@ the start envelope every log version shares; then the log folds; then the logged
 replayed through the tools against their recorded digests; then every logged prompt decision is
 checked against the prompt rebuilt from the log (a charge fitted its cap, a size stop did not, a
 draft cites only what its prompt showed); then a closed engagement is refused; and last, before the
-first step, every recorded measurement is measured again against the bench (ADR 0061)."""
+first step, every recorded measurement is measured again against the bench (ADR 0061).
+
+`verify` runs the same checks on a log that need not be open, without the closed refusal, and
+checks `spec.md` against it (ADR 0073). It takes no step, calls no model and writes nothing."""
 
 import hashlib
 from collections.abc import Callable
@@ -31,7 +34,7 @@ from specwalk.agents.gateway import (
     fits,
     record,
 )
-from specwalk.agents.log import Actor, Log, new_engagement_id, open_log
+from specwalk.agents.log import Actor, Log, LogReader, new_engagement_id, open_log
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import (
     CLOSED,
@@ -79,6 +82,15 @@ class Result(NamedTuple):
     spec_sha256: str | None = None  # of the bytes of `runs/<id>/spec.md`
 
 
+class Verified(NamedTuple):
+    phase: str
+    events: int
+    head_seq: int
+    head_hash: str
+    measured: int  # measurements made again: 0, 1 (the baseline) or 2
+    spec_sha256: str | None  # None: the log records no spec
+
+
 def check_request(request: str) -> None:
     """The request gate, also run by the CLI before it loads the embedder."""
     if not request.strip():
@@ -122,15 +134,7 @@ def run(
     for an engagement that will take a step: a closed one has nothing left to guard (ADR 0061)."""
     log = open_log(engagement_id, "rw")
     try:
-        events = log.events()
-        tools = ScoutTools.build(corpus)  # once: the tools are pure, and keep their results
-        current = fingerprint.current(gateway.bindings(), tools, bench)
-        # the raw envelope, before any payload model: a log from older code reports its mismatch
-        fingerprint.check(_recorded_fingerprint(events), current)
-        state = fold(events)
-        for call in state.tool_calls:  # in any phase: nothing rests on a result that changed
-            _replay(call, tools)
-        _check_decisions(events, tools)
+        state, tools = _check_log(gateway, log.events(), corpus, bench)
         if state.phase in CLOSED:
             raise AgentRefused(Reason.ENGAGEMENT_CLOSED)
         _check_measurements(state, bench)
@@ -149,6 +153,57 @@ def run(
         )
     finally:
         log.close()
+
+
+def verify(
+    gateway: Gateway, engagement_id: str, *, corpus: Corpus, bench: diagnostics.Bench
+) -> Verified:
+    """Check an engagement in any phase, offline, and write nothing (ADR 0073): the log's own
+    checks, then `spec.md`, then the measurements. The spec comes first because it is cheap: an
+    edited file fails without waiting for the corpus to be embedded."""
+    log = open_log(engagement_id, "ro")
+    try:
+        events = log.events()
+        state, tools = _check_log(gateway, events, corpus, bench)  # an empty log aborts here
+        if state.written is not None:
+            _check_spec(log, state, tools)
+        measured = _check_measurements(state, bench)
+        head = events[-1]
+        spec = None if state.written is None else state.written.sha256
+        return Verified(state.phase, len(events), head.seq, head.hash, measured, spec)
+    finally:
+        log.close()
+
+
+def _check_log(
+    gateway: Gateway, events: list, corpus: Corpus, bench: diagnostics.Bench
+) -> tuple[State, ScoutTools]:
+    """The checks a resume and a verification share, in ADR 0061's order: the fingerprint, the
+    fold, the tool replay and the logged prompt decisions."""
+    tools = ScoutTools.build(corpus)  # once: the tools are pure, and keep their results
+    current = fingerprint.current(gateway.bindings(), tools, bench)
+    # the raw envelope, before any payload model: a log from older code reports its mismatch
+    fingerprint.check(_recorded_fingerprint(events), current)
+    state = fold(events)
+    for call in state.tool_calls:  # in any phase: nothing rests on a result that changed
+        _replay(call, tools)
+    _check_decisions(events, tools)
+    return state, tools
+
+
+def _check_spec(log: LogReader, state: State, tools: ScoutTools) -> None:
+    """The recorded spec against the log, then the file against the record (ADR 0073). The
+    re-render reads neither `phase`, `reason` nor `written`, so the final state renders as the
+    write did."""
+    assert state.written is not None
+    text = spec_md.render(log.engagement_id, state, data_report(state, tools))
+    data = text.encode("utf-8", "surrogatepass")  # it can't raise, so a plant ends as a code
+    written = (state.written.sha256, state.written.size)
+    if (hashlib.sha256(data).hexdigest(), len(data)) != written:
+        raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+    on_disk = log.spec_sha256()
+    if on_disk != state.written.sha256:
+        raise AgentAborted(Reason.SPEC_FILE_UNBOUND, "missing" if on_disk is None else "differs")
 
 
 def _recorded_fingerprint(events: list) -> dict:
@@ -195,15 +250,16 @@ def _check_decisions(events: list, tools: ScoutTools) -> None:
             raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
 
 
-def _check_measurements(state: State, bench: diagnostics.Bench) -> None:
+def _check_measurements(state: State, bench: diagnostics.Bench) -> int:
     """Every recorded measurement against the bench, measured again (ADR 0061, audit A21): the
     fold checks a hit count's bounds, never that it was measured. The configs are the live step's
     own (the bench's baseline, `typed_change` for the candidate); hits, total and the retrieval
     fingerprint, which binds the config, must all agree, or the log is not one the engine wrote
-    on this bench. Nothing is sent to a model, and nothing is written."""
+    on this bench. Nothing is sent to a model, and nothing is written. Returns how many
+    measurements it compared."""
     base, proposed, measured = state.baseline, state.proposed, state.measured
     if base is None:  # nothing recorded yet: the fold allows no candidate without a baseline
-        return
+        return 0
     recorded = [(base, bench.baseline)]
     if proposed is not None and measured is not None:
         change = diagnostics.typed_change(base.config, proposed.intervention, proposed.value)
@@ -214,6 +270,7 @@ def _check_measurements(state: State, bench: diagnostics.Bench) -> None:
         found = diagnostics.measure(bench, run_config)
         if (logged.hits, logged.total, logged.fingerprint) != tuple(found):
             raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+    return len(recorded)
 
 
 def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]], frozenset[str]]:

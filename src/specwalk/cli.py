@@ -117,17 +117,35 @@ def _resume_hint(engagement_id: str | None) -> str:
     return f"; resume with: specwalk discover --resume {engagement_id}" if engagement_id else ""
 
 
+def _print_verified(engagement_id: str, checked: engine.Verified) -> None:
+    """Fixed text, the phase's name, counts, hashes and the validated handle."""
+    again = ("nothing", "baseline", "baseline and candidate")[checked.measured]
+    print(f"verified: {checked.phase}, events: {checked.events}, measured again: {again}")
+    print(f"head: {checked.head_seq}:{checked.head_hash}")
+    if checked.spec_sha256 is None:
+        print("spec: none recorded in the log")
+    else:
+        print(
+            f"spec: runs/{engagement_id}/{SPEC_NAME} sha256={checked.spec_sha256} (matches the log)"
+        )
+
+
 def _discover(args: argparse.Namespace) -> int:
     """`specwalk discover <request.md>` or `--resume <id>`: the owner is the stakeholder, typing
-    in this terminal (ADR 0052). The family clauses print fixed codes only (decision rule 4)."""
+    in this terminal (ADR 0052). `--verify <id>` checks an engagement instead: it asks nothing and
+    calls no model, so it needs no terminal (ADR 0073). The family clauses print fixed codes only
+    (decision rule 4)."""
     engagement_id = None  # set only once it is a valid handle: raw argv is never printed
     try:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):  # a tripwire against an agent host
+        verifying = args.verify is not None  # an empty handle is still a handle to refuse
+        # a tripwire against an agent host
+        if not verifying and not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise AgentRefused(AgentReason.STAKEHOLDER_NOT_INTERACTIVE)
         if args.request is None:
-            if not ENGAGEMENT_ID.fullmatch(args.resume):
+            handle = args.verify if verifying else args.resume
+            if not ENGAGEMENT_ID.fullmatch(handle):
                 raise AgentAborted(AgentReason.ENGAGEMENT_ID_MALFORMED)
-            engagement_id = args.resume
+            engagement_id = handle
         request = None if args.request is None else sources.read_demo_text(args.request)
         if request is not None:
             engine.check_request(request)  # before the corpus and the embedder are loaded
@@ -144,8 +162,14 @@ def _discover(args: argparse.Namespace) -> int:
         gateway = Gateway.from_registry()
         if request is not None:
             engagement_id = engine.start(gateway, request, corpus=corpus, bench=bench)
-        assert engagement_id is not None  # set by the resume or the start branch above
+        assert engagement_id is not None  # set by the handle or the start branch above
         print(f"engagement: {engagement_id}")
+        if verifying:
+            _print_verified(
+                engagement_id,
+                engine.verify(gateway, engagement_id, corpus=corpus, bench=bench),
+            )
+            return 0  # every check passed, whatever the phase
         result = engine.run(gateway, engagement_id, _answer, corpus=corpus, bench=bench)
         print(
             f"result: {result.phase} ({result.reason}), questions asked: {result.questions}, "
@@ -166,7 +190,8 @@ def _discover(args: argparse.Namespace) -> int:
         hint = _resume_hint(engagement_id) if limited else ""  # the engagement lives: try later
         print(f"{kind}: {_code(error)}{hint}", file=sys.stderr)
     except KeyboardInterrupt:
-        print(f"interrupted{_resume_hint(engagement_id)}", file=sys.stderr)
+        hint = _resume_hint(None if args.verify is not None else engagement_id)
+        print(f"interrupted{hint}", file=sys.stderr)
     except Exception as error:
         print(f"aborted: unexpected_error (error record: {_record_error(error)})", file=sys.stderr)
     return 1
@@ -201,11 +226,14 @@ def main(argv: list[str] | None = None) -> int:
     tuning.add_parser("draw", help="score every pool pair and draw 100 (reads discussion text)")
     tuning.add_parser("label", help="label the drawn pairs, in a terminal")
     discover = commands.add_parser(
-        "discover", help="interview the owner about a request in the terminal (calls a model)"
+        "discover",
+        help="interview the owner about a request in the terminal (calls a model), "
+        "or check an engagement offline (--verify)",
     )
     source = discover.add_mutually_exclusive_group(required=True)
     source.add_argument("request", nargs="?", help="a markdown file under demo/")
     source.add_argument("--resume", metavar="ID", help="resume an engagement")
+    source.add_argument("--verify", metavar="ID", help="check an engagement offline: no model call")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()

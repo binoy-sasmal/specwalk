@@ -235,7 +235,7 @@ The `spec_drafted` event: the generator's goal, requirements (each citing findin
 The append-only SQLite file `runs/<engagement_id>/events.sqlite`: every event an engagement recorded, each with a sequence number, a unique event ID, the head it was proposed against and a place in a hash chain. State is a pure fold of it. SQLite triggers refuse UPDATE and DELETE (ADR 0050).
 
 **Discover command**:
-`specwalk discover <request.md>` starts an engagement and interviews the owner in the terminal; `--resume <id>` continues it. It refuses unless stdin and stdout are terminals (ADR 0052).
+`specwalk discover <request.md>` starts an engagement and interviews the owner in the terminal; `--resume <id>` continues it. Both refuse unless stdin and stdout are terminals (ADR 0052). `--verify <id>` checks an engagement and needs no terminal (ADR 0073).
 
 **Demo request**:
 The markdown file the owner writes under `demo/` from the docs only, read by `sources.read_demo_text` and nothing else. `demo/` is a source-gate root that `Source` and the other readers don't know (ADR 0052). It is accepted only as committed at HEAD at that exact path with no link, byte for byte or differing only by CRLF line endings (ADR 0060): an existing file that isn't is refused `demo_not_committed`. A demo repository that is a partial clone, by `extensions.partialclone`, a `remote.*.promisor` not set false, or any `remote.*.partialclonefilter` whatever its value, is refused `demo_partial_clone` before any object is read (ADR 0061).
@@ -245,6 +245,10 @@ A `question_asked` event with no `answer_recorded` yet. After a crash or Ctrl-C 
 
 **Verify on open**:
 The checks every open of an event log runs, in order, each failing as `event_log_corrupt:<detail>`: the stored schema (`schema`), exactly one `meta` row (`meta`), a known version (`schema_version`), the folder's engagement (`engagement`), a sequence of 1..n (`sequence`) and the hash chain (`chain`). Cutting events off the end of the log is not detected: nothing outside the file anchors its head (ADR 0050).
+
+**Engagement verification**:
+`specwalk discover --verify <id>`: an offline, read-only check of an engagement in any phase, where everything its fingerprint records still matches. It runs verify on open, the checks of a resume without the closed refusal, the spec record and `spec.md` against the log, and every logged measurement again. A pass says the log and the files agree with each other and with the corpus and question set, not that nothing was cut off the end or that any model text is true (ADR 0073).
+_Avoid_: Verify on open (only the log's own checks)
 
 **Hash chain**:
 Each event's `hash` is the SHA-256 of the previous event's hash (64 zeros for the first) followed by the event's other fields as canonical JSON, so editing any stored event breaks every hash after it (ADR 0050).

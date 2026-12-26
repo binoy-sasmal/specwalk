@@ -191,7 +191,7 @@ def _verify(connection: sqlite3.Connection, engagement_id: str) -> str | None:
 
 
 class LogReader:
-    """A verified, read-only view. It has no `append`: a partner's log is opened this way."""
+    """A verified, read-only view. It has no `append`: for `verify` and a partner."""
 
     def __init__(self, connection: sqlite3.Connection, engagement_id: str, clock: Clock):
         self._conn = connection
@@ -232,6 +232,16 @@ class LogReader:
 
     def head(self) -> int:
         return self._fetch("SELECT COALESCE(MAX(seq), 0) FROM events")[0][0]
+
+    def spec_sha256(self) -> str | None:
+        """The SHA-256 of the engagement's `spec.md`, or None if it is absent or unreadable. The
+        file is read only to be hashed (ADR 0073)."""
+        path = run_folder(self.engagement_id) / SPEC_NAME
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        return hashlib.sha256(data).hexdigest()
 
     def close(self) -> None:
         self._conn.close()
@@ -353,7 +363,7 @@ def open_log(
 ) -> LogReader | Log:
     """Open and verify an engagement's log; the one place a SQLite connection is made.
 
-    `rwc` starts it (a fresh folder, no `index/`), `rw` resumes it and `ro` reads a partner's.
+    `rwc` starts it (a fresh folder, no `index/`), `rw` resumes, `ro` reads (`verify`, a partner).
     With `first`, `rwc` writes that event in the same transaction as the schema.
     The handle is checked before any path is built; a handle with no log is
     `engagement_unknown`; any other failure to open or read is `event_log_unreadable`. The run
