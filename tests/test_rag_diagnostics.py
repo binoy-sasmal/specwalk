@@ -234,6 +234,17 @@ def test_hit_at_k_rank_boundary():
     assert measure(b, bm25_only(1)).hits == 0
 
 
+def test_measure_names_the_questions_that_hit():
+    records = [  # not in ID order: the file's order is what is kept
+        rec(3, "where is quartz", (RANK, "Second")),
+        rec(1, "where is quartz", (RANK, "Other")),  # unretrieved: the miss
+        rec(2, "where is quartz", (RANK, "Top")),
+    ]
+    found = measure(bench(*records, baseline=bm25_only(2)), bm25_only(2))
+    assert found.hit_ids == ("demo-q03", "demo-q02") and found.hits == len(found.hit_ids) == 2
+    assert "demo-q01" not in found.hit_ids  # the control: a missed question is not named
+
+
 def test_a_hit_needs_the_expected_section():
     b = bench(GOOD, rec(2, "where is quartz", (RANK, "Other")), baseline=bm25_only(2))
     assert measure(b, bm25_only(2)).hits == 1  # the control: q1 hits, q2 (unretrieved) misses

@@ -44,7 +44,15 @@ from test_agents_engine import (
 )
 from test_agents_scouting import SCOUT_DONE, found, scharge
 
-from specwalk.agents import engine, experiment, fingerprint, interviewer, state
+from specwalk.agents import (
+    engine,
+    experiment,
+    fingerprint,
+    interviewer,
+    spec_md,
+    spec_writer,
+    state,
+)
 from specwalk.agents.errors import AgentAborted, AgentRefused, Reason
 from specwalk.agents.log import open_log
 from specwalk.agents.state import Budget, ExperimentMeasured, Measured
@@ -130,7 +138,7 @@ def test_a_change_that_helps_is_improved_and_a_weight_change_runs_too(monkeypatc
     eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, bench=low)
     result = go(gateway, eid, low)
     assert result.experiment is not None
-    name, old, new, before, after, total, verdict = result.experiment
+    name, old, new, before, after, total, _, _, verdict = result.experiment
     assert (name, old, new, total) == ("larger_top_k", 1, 8, 3)
     assert after > before and verdict == "improved"  # the control: the verdict follows the hits
     eid, gateway, _ = begin(monkeypatch, DONE, REPORT, proposal("reweight_fusion", 2.5), bench=low)
@@ -320,14 +328,25 @@ def forged(plant: str, bench, *, true: bool) -> tuple:
     base, change, cand = true_measures(bench)
     lie = not true
     if plant.startswith("baseline"):
-        hits = base.hits - 1 if lie and plant == "baseline hits" else base.hits
+        named = list(base.hit_ids)
+        if lie and plant == "baseline hits":
+            named = named[1:]
+        if lie and plant == "baseline ids":  # the same count: a hit swapped for a missed one
+            named = [*named[1:], next(i for i in cand.hit_ids if i not in named)]
         sha = PLANT_FINGERPRINT if lie and plant == "baseline fingerprint" else base.fingerprint
-        payload = Measured(config=bench.baseline, hits=hits, total=base.total, fingerprint=sha)
+        payload = Measured(
+            config=bench.baseline, hits=len(named), total=base.total, fingerprint=sha,
+            hit_ids=named,
+        )  # fmt: skip
         return BASELINE_AT, "engine", "baseline_measured", payload
-    hits = cand.hits - 1 if lie and plant == "candidate hits" else cand.hits
+    named = list(cand.hit_ids)
+    if lie and plant == "candidate hits":  # one the baseline lacks: the fold allows the drop
+        named.remove(next(i for i in named if i not in base.hit_ids))
     sha = PLANT_FINGERPRINT if lie and plant == "candidate fingerprint" else cand.fingerprint
-    measured = Measured(config=change, hits=hits, total=cand.total, fingerprint=sha)
-    payload = ExperimentMeasured(candidate=measured, verdict=state.verdict(base.hits, hits))
+    measured = Measured(
+        config=change, hits=len(named), total=cand.total, fingerprint=sha, hit_ids=named
+    )
+    payload = ExperimentMeasured(candidate=measured, verdict=state.verdict(base.hits, len(named)))
     return CANDIDATE_AT, "engine", "experiment_measured", payload
 
 
@@ -335,6 +354,7 @@ LOW_BENCH = make_bench(CORPUS, QUESTIONS, FakeEmbedder(), LOW)
 MEASURE_PLANTS = {  # plant: (the bench, the event the run is interrupted at)
     "baseline hits": (BENCH, BASELINE_AT),
     "baseline fingerprint": (BENCH, BASELINE_AT),
+    "baseline ids": (LOW_BENCH, BASELINE_AT),
     "candidate hits": (LOW_BENCH, CANDIDATE_AT),
     "candidate fingerprint": (BENCH, CANDIDATE_AT),
 }
@@ -377,7 +397,7 @@ def test_without_the_remeasure_a_false_baseline_writes_improved(monkeypatch):
     monkeypatch.setattr(engine, "_check_measurements", lambda state, bench: None)
     result = go(gateway, eid, bench)
     assert result.phase == "done" and result.experiment is not None
-    assert result.experiment[3:] == (2, 3, 3, "improved")  # the truth is `unchanged` (3 to 3)
+    assert result.experiment[3:] == (2, 3, 3, 1, 0, "improved")  # the truth is `unchanged` (3 to 3)
 
 
 def test_a_closed_engagement_is_refused_without_measuring_again(monkeypatch):
@@ -563,7 +583,13 @@ def test_the_first_differing_field_is_still_named_first():
 # --- the fold's own checks ---
 
 CONFIG = BASELINE.model_dump(mode="json")
-BASE = {"config": CONFIG, "hits": 2, "total": 3, "fingerprint": H}
+
+
+def ids(*numbers: int) -> list[str]:
+    return [f"demo-q{n:02d}" for n in numbers]
+
+
+BASE = {"config": CONFIG, "hits": 2, "total": 3, "fingerprint": H, "hit_ids": ids(1, 2)}
 
 
 def xstep(n: int = 0) -> str:
@@ -585,8 +611,16 @@ def xreject(n=0, code="experiment_invalid", detail: str | None = "not_a_rise", a
     return ev(actor, "proposal_rejected", payload, f"{xstep(n)}:rejected")
 
 
-def candidate(hits=3, total=3, **change):
-    return {"config": {**CONFIG, **change}, "hits": hits, "total": total, "fingerprint": "b" * 64}
+def candidate(hits=3, total=3, hit_ids: list[str] | None = None, **change):
+    named = ids(*range(1, hits + 1)) if hit_ids is None else hit_ids
+    config_ = {**CONFIG, **change}
+    return {
+        "config": config_,
+        "hits": hits,
+        "total": total,
+        "fingerprint": "b" * 64,
+        "hit_ids": named,
+    }
 
 
 def measured(cand=None, verdict="improved", actor="engine"):
@@ -657,7 +691,12 @@ PLANTS = {
     ],
     "more hits than questions": [
         *SCOUTED,
-        ev("engine", "baseline_measured", {**BASE, "hits": 4}, "experimenting:baseline"),
+        ev(
+            "engine",
+            "baseline_measured",
+            {**BASE, "hits": 4, "hit_ids": ids(1, 2, 3, 4)},  # only the count breaks the rule
+            "experimenting:baseline",
+        ),
     ],
     "experiment_measured without experiment_proposed": [*AT_BASELINE, measured()],
     "experiment_measured with a call open": [*AT_BASELINE, xcharge(), measured()],
@@ -736,6 +775,56 @@ def test_fold_aborts_on_a_planted_experiment_sequence(plant):
     assert isinstance(error, AgentAborted) and str(error).startswith("event_malformed:")
 
 
+def based(**change):
+    return ev("engine", "baseline_measured", {**BASE, **change}, "experimenting:baseline")
+
+
+def reweighted(*named: int) -> list:
+    cand = candidate(len(named), hit_ids=ids(*named), bm25_weight=2.5)
+    propose = xpropose(0, "reweight_fusion", 2.5)
+    return [*AT_BASELINE, xcharge(), propose, measured(cand, "unchanged")]
+
+
+def enlarged(*named: int) -> list:
+    cand = candidate(len(named), hit_ids=ids(*named), retrieval_top_k=8)
+    return [*PROPOSED, measured(cand, "unchanged")]
+
+
+NO_IDS = {k: v for k, v in BASE.items() if k != "hit_ids"}
+BASED = [*SCOUTED, based()]
+ID_PLANTS = {  # name: (the legal log, the same with one change)
+    **{
+        name: (BASED, [*SCOUTED, based(hit_ids=named)])
+        for name, named in {
+            "an ID twice": ids(1, 1),
+            "an ID of one digit": ["demo-q01", "demo-q2"],
+            "an upper-case ID": ["demo-q01", "DEMO-q02"],
+            "an ID with a newline": ["demo-q01", "demo-q02\n"],
+            "one ID too few": ids(1),
+            "one ID too many": ids(1, 2, 3),
+        }.items()
+    },
+    "no hit_ids": (
+        BASED,
+        [*SCOUTED, ev("engine", "baseline_measured", NO_IDS, "experimenting:baseline")],
+    ),
+    "larger_top_k losing a hit": (enlarged(1, 2), enlarged(2, 3)),
+    "more distinct hits than questions": (reweighted(2, 3), reweighted(3, 4)),
+}
+
+
+@pytest.mark.parametrize("plant", ID_PLANTS)
+def test_fold_aborts_on_a_planted_list_of_hit_ids(plant):
+    legal, planted = ID_PLANTS[plant]
+    assert fold(legal)  # the control
+    error = raised(fold, planted)
+    assert isinstance(error, AgentAborted) and str(error).startswith("event_malformed:")
+
+
+def test_a_reweighted_fusion_may_lose_a_hit():
+    assert fold(reweighted(2, 3)).phase == "specifying"  # demo-q01 lost, demo-q03 gained
+
+
 def test_the_started_budget_and_the_fingerprint_the_fold_reads_are_in_the_plants():
     assert STARTED["fingerprint"]["dev_questions"]["count"] == BASE["total"]  # type: ignore[index]
     assert Budget().experiment_calls == 3 and state.COUNTER["experimenting"] == "experiment_calls"
@@ -781,6 +870,9 @@ def test_exposure_of_the_experiment_request(monkeypatch):
     assert "retrieval_top_k = 5" in text and "1 of 1 test questions" in text
     asked = json.dumps([c for c in adapter.calls if c[0]["content"] == interviewer.SYSTEM])
     assert REQ in asked  # the control: the capture does see the interviewer's request
+    written = json.dumps([c for c in adapter.calls if c[0]["content"] == spec_writer.SYSTEM])
+    assert REQ in written and "demo-q" not in written and "demo-q" not in text
+    assert "demo-q01" in json.dumps([e.payload for e in events_of(eid)])  # the log names it
 
 
 def test_the_log_holds_no_question_chunk_or_heading_text(monkeypatch):
@@ -789,7 +881,9 @@ def test_the_log_holds_no_question_chunk_or_heading_text(monkeypatch):
     assert REQ in text and ANSWER in text  # the controls: the owner's own words are in the log
     for sentinel in (QUESTION_TEXT, HEADING, CHUNK):
         assert sentinel not in text
-    assert_no_sentinel(CHUNK, folder=run.RUNS_DIR)  # nor does any file under the run folder
+    for sentinel in (QUESTION_TEXT, CHUNK):  # nor does any file under the run folder
+        assert_no_sentinel(sentinel, folder=run.RUNS_DIR)
+    assert HEADING not in (run.run_folder(eid) / "spec.md").read_text(encoding="utf-8")
 
 
 def test_the_experiment_never_sees_a_tool_result_or_the_transcript(monkeypatch):
@@ -805,6 +899,137 @@ def test_the_experiment_never_sees_a_tool_result_or_the_transcript(monkeypatch):
     assert CHUNK in json.dumps(scouted)  # the control: the scout saw the block
     seen = json.dumps([c for c in adapter.calls if c[0]["content"] == experiment.SYSTEM])
     assert CHUNK not in seen and ANSWER not in seen
+    written = json.dumps([c for c in adapter.calls if c[0]["content"] == spec_writer.SYSTEM])
+    assert written != "[]" and "demo-q" not in seen and "demo-q" not in written
+    assert "demo-q01" in json.dumps([e.payload for e in events_of(eid)])  # the control
+
+
+def test_the_experiment_prompt_is_the_same_for_different_questions():
+    at = fold(AT_BASELINE)
+    tools = engine.ScoutTools.build(CORPUS)
+    assert at.baseline is not None
+
+    def prompt(**change):
+        assert at.baseline is not None
+        changed = at.baseline.model_copy(update=change)
+        return engine._prompt(at._replace(baseline=changed), tools)[1]
+
+    assert prompt(hit_ids=ids(2, 3)) == prompt(hit_ids=ids(1, 2))
+    assert prompt(total=4) != prompt(total=3)  # the control
+
+
+# --- which questions were gained and lost (#186) ---
+
+FOUR = make_bench(
+    CORPUS,
+    [*QUESTIONS, question(4, "how long may a run take", "docs/options.md", "quietHours")],
+    FakeEmbedder(),
+    BASELINE,
+)
+REWEIGHT = proposal("reweight_fusion", 2.5)
+
+
+def scripted_hits(monkeypatch, base="1100", cand="1010"):
+    """Which of the four questions hit, per config: real retrieval can't be scripted to."""
+
+    def hit(index, target):
+        row = base if index.config.bm25_weight == 1.0 else cand
+        return row[int(target.id[-2:]) - 1] == "1"
+
+    monkeypatch.setattr(diagnostics, "hit", hit)
+
+
+def spec_of(eid: str) -> str:
+    return (run.run_folder(eid) / "spec.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("cand", "both", "gained", "lost", "neither"),
+    [  # against a baseline of q01 and q02: every candidate hits two, so the verdict is `unchanged`
+        ("1010", 1, "demo-q03", "demo-q02", 1),
+        ("1100", 2, "None.", "None.", 2),  # the control: the same questions
+        ("0011", 0, "demo-q03, demo-q04", "demo-q01, demo-q02", 0),
+    ],
+)
+def test_the_spec_shows_the_gained_and_lost_questions(
+    monkeypatch, cand, both, gained, lost, neither
+):
+    scripted_hits(monkeypatch, "1100", cand)
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, REWEIGHT, bench=FOUR)
+    result = go(gateway, eid, FOUR)
+    count = 2 - both  # gained and lost, the same number here
+    assert result.experiment == ("reweight_fusion", 1.0, 2.5, 2, 2, 4, count, count, "unchanged")
+    block = (
+        f"- Questions: hit in both {both}, gained {count}, lost {count}, hit in neither {neither}\n"
+        f"- Gained: {gained}\n- Lost: {lost}\n- Verdict: unchanged\n"
+    )
+    assert block in spec_of(eid)
+
+
+def swapped_candidate(monkeypatch) -> tuple:
+    """A run stopped before the candidate is recorded, then the candidate forged with another
+    question and the true count, total and fingerprint."""
+    scripted_hits(monkeypatch)
+    eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, REWEIGHT, bench=FOUR)
+    crash_at(monkeypatch, gateway, eid, CANDIDATE_AT, FOUR)
+    change = diagnostics.typed_change(BASELINE, "reweight_fusion", 2.5).config
+    assert change is not None
+    true = diagnostics.measure(FOUR, change)
+    assert true.hit_ids == ("demo-q01", "demo-q03")
+    planted = ("demo-q01", "demo-q04")
+    cand = Measured(
+        config=change, hits=2, total=4, fingerprint=true.fingerprint, hit_ids=list(planted)
+    )
+    payload = ExperimentMeasured(candidate=cand, verdict="unchanged")
+    forge(eid, (CANDIDATE_AT, "engine", "experiment_measured", payload))
+    return eid, gateway, adapter, change, planted
+
+
+def test_a_swapped_question_with_the_same_total_aborts_the_resume(monkeypatch):
+    eid, gateway, adapter, _, _ = swapped_candidate(monkeypatch)
+    assert (
+        fold(events_of(eid)).phase == "specifying"
+    )  # the fold accepts it: only a re-measure bites
+    calls = len(adapter.calls)
+    assert str(raised(go, gateway, eid, FOUR)) == "event_malformed:invalid_value"
+    assert str(raised(verify, gateway, eid, FOUR)) == "event_malformed:invalid_value"
+    assert len(adapter.calls) == calls
+
+
+def test_without_the_id_comparison_a_swapped_question_reaches_the_spec(monkeypatch):
+    # the negative control: the re-measure reports the planted IDs, and every other value is true
+    eid, gateway, _, change, planted = swapped_candidate(monkeypatch)
+    real = diagnostics.measure
+
+    def blind(bench, run_config):
+        found = real(bench, run_config)
+        return found._replace(hit_ids=planted) if run_config == change else found
+
+    monkeypatch.setattr(diagnostics, "measure", blind)
+    assert go(gateway, eid, FOUR).phase == "done"
+    assert "- Gained: demo-q04\n" in spec_of(eid)
+
+
+@pytest.mark.parametrize("started_under", ["spec-md-v2", None])
+def test_a_log_from_before_the_question_ids_aborts_on_templates(monkeypatch, started_under):
+    with monkeypatch.context() as patch:
+        if started_under is not None:
+            patch.setattr(spec_md, "SPEC_RENDER_VERSION", started_under)
+        eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT)
+        crash_at(monkeypatch, gateway, eid, BASELINE_AT, BENCH)
+    base, _, _ = true_measures(BENCH)
+    old = Measured.model_construct(  # past the model, which requires the IDs now
+        config=BASELINE, hits=base.hits, total=base.total, fingerprint=base.fingerprint
+    )
+    forge(eid, (BASELINE_AT, "engine", "baseline_measured", old))
+    assert "hit_ids" not in events_of(eid)[-1].payload
+    want = (
+        "event_malformed:missing_field"
+        if started_under is None
+        else "engagement_fingerprint_mismatch:templates"
+    )
+    for call in (go, verify):
+        assert str(raised(call, gateway, eid, BENCH)) == want
 
 
 # --- verifying an engagement offline (#184) ---

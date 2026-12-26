@@ -57,6 +57,7 @@ _ID = Annotated[str, Field(min_length=1, max_length=120)]
 _Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _Locator = Annotated[str, Field(min_length=1, max_length=LOCATOR_MAX)]
 _ToolId = Annotated[str, Field(pattern=r"^t[1-9][0-9]{0,3}$")]
+_QuestionId = Annotated[str, Field(pattern=r"^demo-q[0-9]{2}$")]  # `diagnostics.DemoQuestion.id`
 
 
 class Budget(BaseModel):
@@ -299,8 +300,10 @@ def verdict(baseline: int, candidate: int) -> _Verdict:
 
 
 class Measured(BaseModel):
-    """One configuration's measurement: counts and a fingerprint, never a question, a heading or
-    a chunk. The rate is hits over total, kept as two integers."""
+    """One configuration's measurement: counts, the IDs of the questions that hit and a
+    fingerprint, never a question, a heading or a chunk. The rate is hits over total, kept as two
+    integers. That an ID is in the question file, and that the IDs are in the file's order, the
+    fold can't tell: only the engine's re-measure can (ADR 0061, ADR 0076)."""
 
     model_config = STRICT
 
@@ -308,12 +311,32 @@ class Measured(BaseModel):
     hits: NonNegativeInt
     total: PositiveInt
     fingerprint: _Hash
+    hit_ids: list[_QuestionId]  # a list: STRICT reads a JSON list as no tuple
 
     @model_validator(mode="after")
     def _within(self) -> "Measured":
         if self.hits > self.total:
             raise ValueError("more hits than questions")
+        if not len(self.hit_ids) == len(set(self.hit_ids)) == self.hits:
+            raise ValueError("the IDs are one for each hit")
         return self
+
+
+class Paired(NamedTuple):
+    """The questions of two measurements over one question set, paired by ID."""
+
+    both: int
+    gained: list[str]  # hit by the candidate only
+    lost: list[str]  # hit by the baseline only
+    neither: int
+
+
+def paired(base: Measured, candidate: Measured) -> Paired:
+    """One helper for the fold, the renderer and the console, so they can't drift."""
+    before, after = base.hit_ids, candidate.hit_ids
+    gained = [i for i in after if i not in before]
+    lost = [i for i in before if i not in after]
+    return Paired(len(before) - len(lost), gained, lost, base.total - len(before) - len(gained))
 
 
 class ExperimentProposed(BaseModel):
@@ -767,12 +790,16 @@ def _candidate_fits(
     base: Measured, proposed: ExperimentProposed, payload: ExperimentMeasured
 ) -> bool:
     """The candidate is the baseline with the one field the proposal names set to its value, over
-    the same questions, and the verdict follows from the hits."""
+    the same questions, and the verdict follows from the hits. The two name no more distinct
+    questions than there are, and a larger top-k loses none: its list holds the smaller one."""
     field = config.RUNNABLE[proposed.intervention]
     one, other = _dump(base.config), _dump(payload.candidate.config)
     changed = [key for key in one if one[key] != other[key]]
+    moved = paired(base, payload.candidate)
     return (
-        changed == [field]
+        moved.neither >= 0
+        and not (proposed.intervention == "larger_top_k" and moved.lost)
+        and changed == [field]
         and other[field] == proposed.value
         and payload.candidate.total == base.total
         and payload.verdict == verdict(base.hits, payload.candidate.hits)

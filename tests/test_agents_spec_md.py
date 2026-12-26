@@ -111,14 +111,23 @@ def parsed(text: str) -> dict:
     return found
 
 
+def demo_ids(first: int, last: int) -> list[str]:
+    return [f"demo-q{n:02d}" for n in range(first, last + 1)]
+
+
 def invented(run: Run, candidate_hits: int = 9):
     base = run.before.baseline
     measured = run.before.measured
     assert base is not None and measured is not None
-    base = base.model_copy(update={"hits": 7, "total": 13})
+    base = base.model_copy(update={"hits": 7, "total": 13, "hit_ids": demo_ids(1, 7)})
     config = measured.candidate.config.model_copy(update={"retrieval_top_k": 8})
     cand = measured.candidate.model_copy(
-        update={"hits": candidate_hits, "total": 13, "config": config}
+        update={
+            "hits": candidate_hits,
+            "total": 13,
+            "config": config,
+            "hit_ids": demo_ids(3, candidate_hits + 2),  # two of the baseline's are lost
+        }
     )
     after = ExperimentMeasured.model_construct(candidate=cand, verdict="improved")
     state = run.before._replace(baseline=base, measured=after)
@@ -141,10 +150,16 @@ def test_every_number_comes_from_the_records(monkeypatch):
     # the negative control: a different record gives a different line
     other = parsed(run.render(*invented(run, candidate_hits=10)))
     assert other["candidate"][0] == "10" and other["candidate"] != shown["candidate"]
+    assert "- Questions: hit in both 5, gained 5, lost 2, hit in neither 1\n" in run.render(
+        *invented(run, candidate_hits=10)
+    )
     text = run.render(state, data)
     fingerprints = (state.baseline.fingerprint, state.measured.candidate.fingerprint)  # type: ignore[union-attr]
     for sha in (*fingerprints, state.started.request_sha256, state.draft.output_sha256):  # type: ignore[union-attr]
         assert text.count(sha) >= 1
+    assert "- Questions: hit in both 5, gained 4, lost 2, hit in neither 2\n" in text
+    assert "- Gained: demo-q08, demo-q09, demo-q10, demo-q11\n" in text
+    assert "- Lost: demo-q01, demo-q02\n" in text
     count = state.started.fingerprint["dev_questions"]["count"]
     assert f"- Question set: {count} questions, sha256 " in text
 
@@ -155,7 +170,8 @@ def test_digits_sit_only_in_code_written_lines_or_in_quoted_and_requirement_line
         monkeypatch, request="plain", question="Who", answer="plain", claim="Retries run 3 times"
     )
     text = run.render()
-    allowed = r"^(> |- (Documents|Blocks|Tool|Change|Baseline|Candidate|Verdict|Question set|"
+    allowed = r"^(> |- (Documents|Blocks|Tool|Change|Baseline|Candidate|Questions|Gained|Lost|"
+    allowed += r"Verdict|Question set|"
     allowed += r"Corpus|Request|Spec draft|Render|Engagement|R\d+ cites|f\d+ \(|Question \d|"
     allowed += r"Answer \d|R\d+:))"
     for line in text.split("\n"):

@@ -193,10 +193,10 @@ def _discover(args: argparse.Namespace) -> int:
         )
         print(f"head: {result.head_seq}:{result.head_hash}")
         if result.experiment is not None:
-            name, old, new, before, after, total, verdict = result.experiment
+            name, old, new, before, after, total, gained, lost, verdict = result.experiment
             print(
-                f"experiment: {name} {old} -> {new}; "
-                f"hits {before}/{total} -> {after}/{total} ({verdict})"
+                f"experiment: {name} {old} -> {new}; hits {before}/{total} -> {after}/{total}, "
+                f"gained {gained}, lost {lost} ({verdict})"
             )
         if result.spec_sha256 is not None:  # the path is built from the validated handle
             print(f"spec: runs/{engagement_id}/{SPEC_NAME} sha256={result.spec_sha256}")
