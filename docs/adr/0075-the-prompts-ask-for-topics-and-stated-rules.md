@@ -1,6 +1,6 @@
 # 0075. v0.2: the prompts ask for a search of each topic and for every stated rule, and a shown search is not run again
 
-**Status:** Proposed (2026-12-26; ticket #208). Accepted when the PR that adds it is merged. It narrows ADR 0054 (what spends the tool budget), ADR 0058 ("repeat a search to see them again"), ADR 0059 (what a resume checks) and ADR 0056 (the generator's prompt), without editing them. It also extends ADR 0072's one-time exception to ADR 0057 to one comparison (see "The live comparison"). No pinned model, provider, generation parameter, corpus SHA, threshold, seed, call or tool budget, or prompt cap changes.
+**Status:** Proposed (2026-12-26; ticket #208). Accepted when the PR that adds it is merged. It narrows ADR 0054 (what spends the tool budget), ADR 0058 ("repeat a search to see them again"), ADR 0059 (what a resume checks) and ADR 0056 (the generator's prompt), without editing them. No pinned model, provider, generation parameter, corpus SHA, threshold, seed, call or tool budget, or prompt cap changes.
 
 ## Context
 
@@ -23,13 +23,6 @@ Reworded searches, which are left to the prompt: on the demo run the rule would 
 ### Not checked on resume
 
 A logged `search_repeated` is not checked against what its prompt showed. The refused query is stored only as a hash of the model's output, so a log forged to hold a refusal of a search that was not a repeat passes, with one tool call fewer.
-
-## The live comparison (owner decisions, 2026-12-26)
-
-- It runs before this change is merged: 6 runs of the old version and 6 of the new, replaying the v0.1 demo's request and answers, with only the scout and the generator live.
-- The AI-drafted demo answers may be reused for this comparison only. This extends ADR 0072's one-time exception to ADR 0057, and to nothing else.
-- The independent audit is waived for this replay only, and stays due before the next real run.
-- The checklist, the pass rule and the results are recorded on issue #208, not here. The change merges as it is only if it meets the pass rule.
 
 ## Measured sizes
 
@@ -58,7 +51,7 @@ One search result was 1,556 to 2,123 characters and the longest locator 182. It 
 ## Consequences
 
 - **Older logs no longer resume or verify** with a build that has this change: the fingerprint differs. For the v0.1 demo log, which is closed and so never resumes, `--verify` passed at commit `a8a4b74` (the owner's run with the real embedder, #184) and aborts `engagement_fingerprint_mismatch:templates` from this change on. Logs from before `scout-tools-v2` already failed before it (ADR 0070, ADR 0071).
-- **No test shows better quality.** The tests pin the rule, the wording and the sizes. Whether the scout covers more, or the spec keeps more rules, is what the live comparison is for.
+- **No live comparison was run, so the effect on quality is unmeasured.** The tests pin the rule, the wording and the sizes; none shows that the scout covers more or that the spec keeps more rules.
 - **The scout may report less evidence than it searches for.** The report prompt shows two results in full, so a wider search does not by itself give more to cite. A gap can cite a search whose results the scout can no longer see, so wider searching could add false gaps (#207, not addressed).
 - A refused repeat does not show in the console's or `spec.md`'s "tool calls", which count the calls run.
 - Joined requirements may be vaguer, the scout may use all its tool calls more often, and the model may ignore the prompt at low effort.
