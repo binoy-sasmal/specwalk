@@ -388,6 +388,8 @@ def test_the_scout_floor_fits_under_every_note(rejection):
 
 
 def test_inputs_of_a_typical_interview_keep_two_full_results():
+    # constructed and conservative: eight results with a call left after a repeat can't occur
+    # with a budget of 8 tool calls
     preview = "w" * 300 + TRUNCATED
 
     def searched(n: int, full: bool) -> scout.ToolView:
@@ -404,6 +406,15 @@ def test_inputs_of_a_typical_interview_keep_two_full_results():
     assert scout.shown(v, CAP) == 2 and size(v) <= CAP
     text = content(v)
     assert scout.REPEAT_NOTE in text and text.count(scout.OLDER_NOTE) == 6
+    at_two = {  # ADR 0075's figures: over 12 000 under the two longer notes, so one result shows
+        "search_repeated": 11_971,
+        None: 11_878,
+        "proposal_malformed": 12_041,
+        "provenance_unseen": 12_033,
+    }
+    for code, chars in at_two.items():
+        prompt = scout._messages(v._replace(rejection=code), 2)
+        assert sum(len(m["content"]) for m in prompt) == chars
 
 
 def test_the_prompts_name_their_rules_and_no_corpus_topic():

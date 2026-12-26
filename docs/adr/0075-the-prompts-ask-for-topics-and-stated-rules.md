@@ -1,4 +1,4 @@
-# 0075. v0.2: the scout searches the topics, a shown search is not repeated, and the generator covers the stated rules
+# 0075. v0.2: the prompts ask for a search of each topic and for every stated rule, and a shown search is not run again
 
 **Status:** Proposed (2026-12-26; ticket #208). Accepted when the PR that adds it is merged. It narrows ADR 0054 (what spends the tool budget), ADR 0058 ("repeat a search to see them again"), ADR 0059 (what a resume checks) and ADR 0056 (the generator's prompt), without editing them. No pinned model, provider, generation parameter, corpus SHA, threshold, seed, call or tool budget, or prompt cap changes.
 
@@ -26,7 +26,7 @@ A logged `search_repeated` is not checked against what its prompt showed. The re
 
 ## Measured sizes
 
-Characters of 12,000, by code, before at `bdc3f98` and after with this change. The floor is the largest inputs (a 2,000-character request, 8 pairs of 500 and 500) with no tool result.
+Characters of 12,000, by code, before at `bdc3f98` and after with this change. The floor is the largest inputs (a 2,000-character request, 8 pairs of 500 and 500) with no tool result. Where results are shown, they are search results: no figure here covers a `list_documents` listing or long `read_block` texts.
 
 | Scout floor under | before | after |
 |---|---|---|
@@ -34,7 +34,7 @@ Characters of 12,000, by code, before at `bdc3f98` and after with this change. T
 | the invalid-output note (the longest) | 11,805 | 11,814 |
 | the repeat note (new) | | 11,744 |
 
-The scout's system text goes from 1,456 to 1,465 characters; a test holds it to at most 1,475. A test builds a typical interview (a 252-character request, 8 pairs of 166 and 455, six older searches and two full results of five previews): both results show in full with the repeat note, at 11,971, and with no note, at 11,878 (before: 11,869). Under the invalid-output and provenance notes only one shows, at 12,041 and 12,033 for two, as before (12,032 and 12,024).
+The scout's system text goes from 1,456 to 1,465 characters; a test holds it to at most 1,475. A test builds a case modelled on a typical interview (a 252-character request, 8 pairs of 166 and 455, six older searches and two full results of five previews) and pins the four sizes after the change. It is constructed and conservative: eight results with one tool call left after a repeat can't occur with a budget of 8. Both results show in full with the repeat note, at 11,971, and with no note, at 11,878 (before: 11,869). Under the invalid-output and provenance notes only one shows, at 12,041 and 12,033 for two, as before (12,032 and 12,024).
 
 The generator's floor with every finding hidden goes from 11,407 to 11,620 (`finding_unknown`) and from 11,423 to 11,636 (`proposal_malformed`), which leaves 364 characters for #188.
 
@@ -50,7 +50,7 @@ One search result was 1,556 to 2,123 characters and the longest locator 182. It 
 
 ## Consequences
 
-- **Older logs no longer resume or verify,** the v0.1 demo log included: both abort `engagement_fingerprint_mismatch:templates` from this change on. They still do at `bdc3f98`. The owner verified the demo log before this change was built (#184).
+- **Older logs no longer resume or verify** with a build that has this change: the fingerprint differs. For the v0.1 demo log, which is closed and so never resumes, `--verify` passed at commit `a8a4b74` (the owner's run with the real embedder, #184) and aborts `engagement_fingerprint_mismatch:templates` from this change on. Logs from before `scout-tools-v2` already failed before it (ADR 0070, ADR 0071).
 - **No test shows better quality.** The tests pin the rule, the wording and the sizes. Whether the scout covers more, or the spec keeps more rules, takes live runs with the owner's approval.
 - **The scout may report less evidence than it searches for.** The report prompt shows two results in full, so a wider search does not by itself give more to cite. A gap can cite a search whose results the scout can no longer see, so wider searching could add false gaps (#207, not addressed).
 - A refused repeat does not show in the console's or `spec.md`'s "tool calls", which count the calls run.

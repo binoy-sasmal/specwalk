@@ -1298,3 +1298,13 @@ def test_a_changed_repeat_note_aborts_the_resume(monkeypatch):
     eid, gateway, _ = begin(monkeypatch, DONE, REPORT)
     monkeypatch.setattr(scout, "REPEAT_NOTE", "Be brief.")
     assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
+
+
+@pytest.mark.parametrize(
+    "tools",  # a query with no word equals the empty argument of a listing, which is no search
+    [(LIST, search("???")), (search("???"), LIST)],
+    ids=["a listing is not an earlier search", "a listing is not a repeat"],
+)
+def test_only_a_search_repeats_a_search(monkeypatch, tools):
+    eid, gateway, _ = begin(monkeypatch, DONE, *tools, REPORT)
+    assert go(gateway, eid).tool_calls == 2 and codes(eid) == []
