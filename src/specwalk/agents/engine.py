@@ -13,8 +13,9 @@ Every resume checks, before any step is taken (ADR 0058, ADR 0059): the fingerpr
 the start envelope every log version shares; then the log folds; then the logged tool calls are
 replayed through the tools against their recorded digests; then every logged prompt decision is
 checked against the prompt rebuilt from the log (a charge fitted its cap, a size stop did not, a
-draft cites only what its prompt showed); then a closed engagement is refused; and last, before the
-first step, every recorded measurement is measured again against the bench (ADR 0061).
+search repeated none its prompt showed, a draft cites only what its prompt showed); then a closed
+engagement is refused; and last, before the first step, every recorded measurement is measured
+again against the bench (ADR 0061).
 
 `verify` runs the same checks on a log that need not be open, without the closed refusal, and
 checks `spec.md` against it (ADR 0073). It takes no step, calls no model and writes nothing.
@@ -38,7 +39,7 @@ from specwalk.agents.gateway import (
     record,
 )
 from specwalk.agents.log import Actor, Log, LogReader, new_engagement_id, open_log
-from specwalk.agents.scout_tools import ScoutTools
+from specwalk.agents.scout_tools import ScoutTools, same_search
 from specwalk.agents.state import (
     CLOSED,
     MALFORMED_LIMIT,
@@ -66,6 +67,7 @@ from specwalk.agents.state import (
     fold,
     request_sha256,
     step_id,
+    tools_spent,
     verdict,
 )
 from specwalk.rag import config, diagnostics
@@ -247,18 +249,23 @@ def _recorded_fingerprint(events: list) -> dict:
 def _check_decisions(events: list, tools: ScoutTools) -> None:
     """Every logged prompt decision against the prompt rebuilt from the log before it (ADR 0059,
     audit A14 and A16): a charge only if its prompt fitted the cap, a `prompt_too_large` stop only
-    if it did not, a draft only if it cites findings its prompt showed. The fold is size-blind;
-    this is the check that makes a resumed log one the engine could have written."""
+    if it did not, a search only if it repeats none its prompt showed (ADR 0075), a draft only if
+    it cites findings its prompt showed. The fold is size-blind; this is the check that makes a
+    resumed log one the engine could have written."""
     for index, event in enumerate(events):
         stopped = (
             event.kind == "engagement_stopped" and event.payload["reason"] == "prompt_too_large"
         )
-        if event.kind not in ("model_call_charged", "spec_drafted") and not stopped:
+        searched = event.kind == "tool_called" and event.payload["tool"] == "search"
+        if event.kind not in ("model_call_charged", "spec_drafted") and not (stopped or searched):
             continue
         # shortcut: quadratic prefix folds; the call budgets bound a log to about 150 events;
         # switch to a states() generator if budgets grow
-        actor, prompt, shown = _prompt(fold(events[:index]), tools)
-        if event.kind == "model_call_charged":
+        state = fold(events[:index])
+        actor, prompt, shown = _prompt(state, tools)
+        if searched:
+            ok = not _repeats(event.payload["argument"], state.tool_calls, shown)
+        elif event.kind == "model_call_charged":
             ok = fits(actor.value, prompt)
         elif stopped:
             ok = not fits(actor.value, prompt)
@@ -295,9 +302,9 @@ def _check_measurements(state: State, bench: diagnostics.Bench) -> int:
 
 
 def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]], frozenset[str]]:
-    """The next model call of a proposer phase: its actor, its messages and the finding IDs they
-    show (none outside specifying). The one builder for the live step and the resume check, so
-    they cannot drift."""
+    """The next model call of a proposer phase: its actor, its messages and the IDs they show in
+    full (the scout: tool IDs; the generator: finding IDs; else none). The one builder for the
+    live step and the resume check, so they cannot drift."""
     budget = state.started.budget
     stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
     if stage == "interviewing":
@@ -313,14 +320,13 @@ def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]
             request=state.started.request,
             transcript=state.transcript,
             results=tuple(_replay(call, tools) for call in state.tool_calls),
-            tools_left=budget.tool_calls - len(state.tool_calls),
+            tools_left=budget.tool_calls - tools_spent(state),
             rejection=state.last_rejection,
         )
-        return (
-            Actor.SCOUT,
-            scout.messages(seen, MAX_PROMPT_CHARS[Actor.SCOUT.value]),
-            frozenset(),
-        )
+        cap = MAX_PROMPT_CHARS[Actor.SCOUT.value]
+        first = len(seen.results) - scout.shown(seen, cap)  # not `[-count:]`: all of them at 0
+        ids = frozenset(result.tool_id for result in seen.results[first:])
+        return Actor.SCOUT, scout.messages(seen, cap), ids
     if stage == "experimenting":
         base = state.baseline
         if base is None:  # the fold has ruled this out: a call needs the baseline first
@@ -469,7 +475,7 @@ def _scout(
     if state.rejections >= state.started.malformed_limit:
         return _stop(log, "malformed_limit")
     step = step_id("scout", "scouting", state.outcomes)
-    _, prompt, _ = _prompt(state, tools)
+    _, prompt, shown = _prompt(state, tools)
     outcome = gateway.propose(
         log, Actor.SCOUT, step, prompt, scout.Proposal, state, budget.scout_calls, scout.TOOLS
     )
@@ -481,7 +487,8 @@ def _scout(
         _reject(log, Actor.SCOUT, step, "proposal_malformed", outcome.detail, outcome.output_sha256)
     elif isinstance(outcome, Proposed):
         proposal, sha = outcome.proposal, outcome.output_sha256
-        refusal = _refusal(proposal, state, tools)  # schema, then the tool budget, then provenance
+        # schema, then the tool budget, then a repeat, then provenance
+        refusal = _refusal(proposal, state, tools, shown)
         if refusal is not None:
             _reject(log, Actor.SCOUT, step, *refusal, sha)
         elif proposal.action == "report":
@@ -492,8 +499,16 @@ def _scout(
             record(log, f"{step}:proposal", Actor.SCOUT, "tool_called", call)
 
 
+def _repeats(query: str, calls: tuple[ToolCalled, ...], shown: frozenset[str]) -> bool:
+    """`query` uses the words of a search whose results the prompt showed (ADR 0075)."""
+    return any(
+        call.tool == "search" and call.tool_id in shown and same_search(query, call.argument or "")
+        for call in calls
+    )
+
+
 def _refusal(
-    proposal: scout.Proposal, state: State, tools: ScoutTools
+    proposal: scout.Proposal, state: State, tools: ScoutTools, shown: frozenset[str]
 ) -> tuple[str, str | None] | None:
     """The code and detail a valid proposal is refused with, if any. A report is never refused
     for the tool budget."""
@@ -508,8 +523,10 @@ def _refusal(
                 # one block in two spellings: the repeat `Claim` refuses in one (ADR 0071)
                 return "proposal_malformed", "invalid_value"
         return None
-    if len(state.tool_calls) >= state.started.budget.tool_calls:
+    if tools_spent(state) >= state.started.budget.tool_calls:
         return "tool_budget_exhausted", None
+    if proposal.action == "search" and _repeats(proposal.query or "", state.tool_calls, shown):
+        return "search_repeated", None
     if proposal.action == "read_block" and tools.raw(proposal.locator or "") not in seen:
         return (
             "provenance_unseen",

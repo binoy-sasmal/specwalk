@@ -46,9 +46,9 @@ class Reason(StrEnum):
     HEAD_MALFORMED = "head_malformed"  # a `--head` value that isn't `<seq>:<64 lowercase hex>`
     PROPOSAL_MALFORMED = "proposal_malformed"  # model output isn't JSON or fails its schema
     # a stored payload, kind or sequence fails the fold, or a logged decision (a charge, a size
-    # stop, a draft's citations) contradicts the prompt the engine rebuilds on resume (ADR 0059), or
-    # a recorded measurement differs from the bench's measure of it (ADR 0061), or the logged hash
-    # or size of `spec.md` is not what the re-render gives (ADR 0073)
+    # stop, a repeated search, a draft's citations) contradicts the prompt the engine rebuilds on
+    # resume (ADR 0059, ADR 0075), or a recorded measurement differs from the bench's measure of it
+    # (ADR 0061), or the logged hash or size of `spec.md` is not what the re-render gives (ADR 0073)
     EVENT_MALFORMED = "event_malformed"
     # a resume or a verify under changes
     ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"
@@ -67,6 +67,8 @@ class Reason(StrEnum):
     # refused, recorded as `proposal_rejected` in the log and never raised (ADR 0054)
     PROVENANCE_UNSEEN = "provenance_unseen"  # a locator or search ID no earlier tool call made
     TOOL_BUDGET_EXHAUSTED = "tool_budget_exhausted"  # a tool proposal after tool_calls is spent
+    # a search with the words of one whose results the prompt still showed (ADR 0075)
+    SEARCH_REPEATED = "search_repeated"
     # refused, recorded as `proposal_rejected` and never raised (ADR 0055)
     INTERVENTION_UNSUPPORTED = "intervention_unsupported"  # a catalogue row that can't run in v0.1
     EXPERIMENT_INVALID = "experiment_invalid"  # a runnable row, a value that breaks its rule

@@ -228,7 +228,7 @@ def test_at_maximum_inputs_the_prompt_fits_and_is_not_stopped():
     assert size(none, CAP) <= CAP
 
 
-FLOORS = {"finding_unknown": 11_407, "proposal_malformed": 11_423}  # of 12 000
+FLOORS = {"finding_unknown": 11_620, "proposal_malformed": 11_636}  # of 12 000
 
 
 @pytest.mark.parametrize("rejection", ["finding_unknown", "proposal_malformed"])
@@ -246,7 +246,7 @@ def test_the_worst_case_retry_prompt_fits_with_every_finding_hidden(rejection):
     assert spec_writer.OMITTED_NOTE in floor[1]["content"]
     assert spec_writer.note(rejection) in floor[1]["content"]
     assert prompt_chars(floor) <= CAP and fits("generator", floor)
-    assert prompt_chars(floor) == FLOORS[rejection]  # measured: the figures ADR 0059 gives
+    assert prompt_chars(floor) == FLOORS[rejection]  # measured: the figures ADR 0075 gives
     prompt = spec_writer.messages(view, CAP)
     assert prompt_chars(prompt) <= CAP and fits("generator", prompt)
 

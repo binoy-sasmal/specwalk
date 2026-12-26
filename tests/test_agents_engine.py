@@ -544,7 +544,7 @@ def spent(actor, step, calls):
     return [e for k in range(calls) for e in (charged(actor, step, k), aborts(actor, step, k))]
 
 
-def ireject(n=0, code="proposal_malformed", detail="not_json"):
+def ireject(n=0, code="proposal_malformed", detail: str | None = "not_json"):
     payload = {"code": code, "detail": detail, "output_sha256": H}
     return ev("interviewer", "proposal_rejected", payload, f"interviewer:interviewing:{n}:rejected")
 

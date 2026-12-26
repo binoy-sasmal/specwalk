@@ -36,11 +36,14 @@ SYSTEM = (
     '"findings": [<0 to 5 different finding IDs such as "f2">]}], '
     '"open_questions": ["<one line, up to 300 characters>"]}\n'
     "Give 1 to 10 requirements and 0 to 10 open questions. Each text is one line.\n"
+    "Cover every firm rule the stakeholder stated, including what the system must not do. Join "
+    "related rules within the length limit rather than leave one out. If a rule holds a number, "
+    "leave the number out.\n"
     "Write no numbers: code adds every count, number and version from its records. A digit is "
     "allowed only in the findings arrays, and, in a text, only directly after a letter or an "
     "underscore (as in OAuth2).\n"
-    "Cite only finding IDs shown below. A requirement that comes from the interview alone may "
-    "cite none."
+    "Cite only finding IDs shown below, and only a finding that supports the requirement. If "
+    "none does, cite none."
 )
 # shortcut: a request holding "</request>", or an answer holding a forged `Findings:` line, can
 # fake prompt structure; the owner writes both (O7), and escaping is due once text from any other

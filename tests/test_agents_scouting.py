@@ -42,6 +42,7 @@ from test_agents_engine import (
     fold,
     forge,
     interrupts,
+    ireject,
     shows,
     spent,
     stop,
@@ -54,7 +55,8 @@ from specwalk.agents.errors import AgentAborted
 from specwalk.agents.log import Actor, Log, open_log
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import Budget, ToolCalled
-from specwalk.llm.base import ProviderUnavailable
+from specwalk.llm.adapters.fake import FakeAdapter
+from specwalk.llm.base import Completion, ProviderUnavailable
 from specwalk.rag import prompts, run
 from specwalk.rag.config import RagConfig
 
@@ -567,6 +569,10 @@ REPORTED = [*READ, scharge(2), found(2, *FINDINGS)]
 ONE_TOOL = ev(
     "engine", "engagement_started", {**STARTED, "budget": {"tool_calls": 1}}, "engagement:started"
 )
+TWO_TOOLS = ev(
+    "engine", "engagement_started", {**STARTED, "budget": {"tool_calls": 2}}, "engagement:started"
+)
+REPEATED = [*SEARCHED, scharge(1), reject(1, "search_repeated")]
 
 
 def test_a_valid_scouting_log_folds_to_experimenting():  # the control for every plant below
@@ -668,6 +674,42 @@ PLANTS = {
         *INTERVIEWED,
         scharge(0),
         reject(0, "tool_budget_exhausted"),
+    ],
+    # #208: a refused repeat needs an earlier search and a tool call left, and spends one
+    "search_repeated with no earlier search": [
+        *INTERVIEWED,
+        scharge(0),
+        tool(0, "t1", "list_documents", None, []),
+        scharge(1),
+        reject(1, "search_repeated"),
+    ],
+    "search_repeated with the tools spent": [
+        ONE_TOOL,
+        *SEARCHED[1:],
+        scharge(1),
+        reject(1, "search_repeated"),
+    ],
+    "search_repeated with the tools spent by a repeat": [
+        TWO_TOOLS,
+        *REPEATED[1:],
+        scharge(2),
+        reject(2, "search_repeated"),
+    ],
+    "a tool_called after repeats spent the tools": [
+        TWO_TOOLS,
+        *REPEATED[1:],
+        scharge(2),
+        tool(2, "t2", "list_documents", None, []),
+    ],
+    "a detail on search_repeated": [
+        *SEARCHED,
+        scharge(1),
+        reject(1, "search_repeated", "invalid_value"),
+    ],
+    "search_repeated during interviewing": [
+        begun(),
+        charge(),
+        ireject(0, "search_repeated", None),
     ],
     "a second findings_reported": [*REPORTED, scharge(3), found(3)],
     "a scout event after findings_reported": [*REPORTED, scharge(3)],
@@ -1102,3 +1144,167 @@ def test_resume_checks_a_charge_whose_history_the_cap_degraded(monkeypatch):
     calls = len(adapter.calls)
     assert shows(raised(go, gateway, eid), "event_malformed:invalid_value")
     assert len(adapter.calls) == calls  # the same prompt, one character over: nothing is sent
+
+
+# --- #208: a search whose results the prompt still shows is not run again ---
+
+
+def codes(eid: str) -> list[str]:
+    return [p["code"] for p in payloads(eid, "proposal_rejected")]
+
+
+def scout_prompts(adapter) -> list[str]:
+    return [c[1]["content"] for c in adapter.calls if c[0]["content"] == scout.SYSTEM]
+
+
+def test_a_refused_repeat_folds_and_counts_as_a_tool_call():
+    folded = fold([*REPEATED, scharge(2), tool(2, "t2", "list_documents", None, [])])
+    assert folded.repeats == 1 and [c.tool_id for c in folded.tool_calls] == ["t1", "t2"]
+    spent = [TWO_TOOLS, *REPEATED[1:], scharge(2), reject(2, "tool_budget_exhausted")]
+    assert fold(spent).last_rejection == "tool_budget_exhausted"  # one call and one repeat
+
+
+def test_a_search_still_shown_is_refused_charged_and_noted(monkeypatch):
+    script = [DONE, SEARCH, search("QUIETHOURS!"), REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert go(gateway, eid).tool_calls == 1
+    assert rejection(eid) == {
+        "code": "search_repeated",
+        "detail": None,
+        "output_sha256": rejection(eid)["output_sha256"],
+    }
+    charged = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
+    assert [i for i in charged if i.startswith("scout:")] == [
+        f"scout:scouting:{n}:call:0" for n in range(3)
+    ]
+    last = scout_prompts(adapter)[-1]
+    assert scout.REPEAT_NOTE in last and "Tool calls left: 6" in last
+    # the control: one word more is another search
+    eid, gateway, _ = begin(monkeypatch, DONE, SEARCH, search("quietHours range"), REPORT)
+    assert go(gateway, eid).tool_calls == 2 and codes(eid) == []
+
+
+def test_a_search_no_longer_shown_may_be_repeated(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, SEARCH, LIST, LIST, SEARCH, REPORT)
+    assert go(gateway, eid).tool_calls == 4 and codes(eid) == []
+    eid, gateway, _ = begin(monkeypatch, DONE, SEARCH, LIST, SEARCH, REPORT)  # still the last two
+    assert go(gateway, eid).tool_calls == 2 and codes(eid) == ["search_repeated"]
+
+
+def test_shown_means_the_prompt_the_scout_got(monkeypatch):
+    listed = engine._view("t2", "list_documents", None, TOOLS)
+    searched = engine._view("t1", "search", "quietHours", TOOLS)
+    view = scout.View(REQUEST, (), (searched, listed), 6, None)
+    cap = sum(len(m["content"]) for m in scout._messages(view, 1))  # room for one result
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", cap)
+    eid, gateway, adapter = begin(monkeypatch, DONE, SEARCH, LIST, SEARCH, REPORT)
+    assert go(gateway, eid).tool_calls == 3 and codes(eid) == []
+    third = scout_prompts(adapter)[2]
+    assert f"[t1] search: quietHours {scout.OLDER_NOTE}" in third
+
+
+class Looping(FakeAdapter):
+    """A scout that sends the same search until its prompt says no tool call is left."""
+
+    def complete(self, model, parameters, messages, schema=None, tools=None):
+        if messages[0]["content"] != scout.SYSTEM:
+            return super().complete(model, parameters, messages, schema, tools)
+        self.calls.append([dict(m) for m in messages])
+        spent = "Tool calls left: 0" in messages[1]["content"]
+        return Completion(REPORT if spent else SEARCH, "stop")
+
+
+def test_a_scout_that_only_repeats_still_reports(monkeypatch):
+    adapter = Looping([Completion(text, "stop") for text in (DONE, EXPERIMENT, DRAFT)])
+    gateway = make_gateway(monkeypatch, adapter)
+    eid = engine.start(gateway, REQUEST, None, corpus=CORPUS, bench=BENCH)
+    result = go(gateway, eid)
+    assert (result.phase, result.tool_calls) == ("done", 1)
+    assert codes(eid) == ["search_repeated"] * 7
+
+
+def test_a_repeat_resets_the_malformed_streak_and_stores_only_a_hash(monkeypatch):
+    first, again = search("zzsentinel quietHours"), search("QuietHours ZZSENTINEL")
+    eid, gateway, _ = begin(monkeypatch, DONE, first, BAD, BAD, again, BAD, REPORT)
+    assert go(gateway, eid).phase == "done"
+    refused = payloads(eid, "proposal_rejected")[2]
+    assert set(refused) == {"code", "detail", "output_sha256"}
+    assert (refused["code"], refused["detail"]) == ("search_repeated", None)
+    assert "QuietHours ZZSENTINEL" not in json.dumps([e.payload for e in events_of(eid)])
+    eid, gateway, _ = begin(monkeypatch, DONE, first, BAD, BAD, BAD)  # the control
+    assert go(gateway, eid).reason == "malformed_limit"
+
+
+def test_a_repeat_hidden_by_its_own_note_runs_and_the_log_verifies(monkeypatch):
+    searched = engine._view("t1", "search", "quietHours", TOOLS)
+    view = scout.View(REQUEST, (), (searched,), 7, None)
+    cap = sum(len(m["content"]) for m in scout._messages(view, 1))  # no room for the note
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", cap)
+    eid, gateway, adapter = begin(monkeypatch, DONE, SEARCH, SEARCH, SEARCH, REPORT)
+    assert go(gateway, eid).tool_calls == 2 and codes(eid) == ["search_repeated"]
+    assert f"[t1] search: quietHours {scout.OLDER_NOTE}" in scout_prompts(adapter)[2]
+    assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "done"
+
+
+def test_an_interrupt_after_a_refused_repeat_resumes_with_the_same_prompt(monkeypatch):
+    script = [DONE, SEARCH, SEARCH, KeyboardInterrupt(), REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    assert go(gateway, eid).phase == "done"
+    interrupted, repeated = scout_prompts(adapter)[2:]
+    assert interrupted == repeated and "Tool calls left: 6" in repeated
+
+
+@pytest.mark.parametrize("tool_proposal", [SEARCH, LIST])
+def test_refused_repeats_spend_the_tool_budget(monkeypatch, tool_proposal):
+    script = [DONE, SEARCH, SEARCH, tool_proposal, REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script, budget=Budget(tool_calls=2))
+    assert go(gateway, eid).tool_calls == 1
+    assert codes(eid) == ["search_repeated", "tool_budget_exhausted"]
+    third = scout_prompts(adapter)[2]  # no call left after the repeat: ask for the report
+    assert "Tool calls left: 0" in third and scout.TOOLS_NOTE in third
+    assert scout.REPEAT_NOTE not in third
+    assert closed(raised(go, gateway, eid))  # every resume check passes on this log
+
+
+def forged_search(monkeypatch, query: str, *first: str):
+    """A real run left with the tool calls of `first` made and nothing open, then a charge and a
+    search for `query` forged after them, with its true result: only the resume check can tell."""
+    eid, gateway, _ = begin(monkeypatch, DONE, *first, REPORT)
+    n = len(first)
+    real = interrupts(monkeypatch, "scouting", lambda s: len(s.tool_calls) == n)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    monkeypatch.setitem(engine.STEPS, "scouting", real)
+    returned = [locator for locator, _ in TOOLS.search(query)]
+    call, event_id = tool_event(f"t{n + 1}", "search", query, returned, n)
+    forge(
+        eid,
+        charge_of("scout", "scouting", n=n),
+        (event_id, "scout", "tool_called", call),
+    )
+    return gateway, eid
+
+
+def test_resume_checks_a_logged_repeat_against_the_prompt(monkeypatch):
+    gateway, eid = forged_search(monkeypatch, "QUIETHOURS", SEARCH)
+    assert shows(raised(go, gateway, eid), "event_malformed:invalid_value")
+    gateway, eid = forged_search(monkeypatch, "quietHours range", SEARCH)  # other words
+    assert go(gateway, eid).phase == "done"
+    gateway, eid = forged_search(monkeypatch, "QUIETHOURS", SEARCH, LIST, LIST)  # not shown
+    assert go(gateway, eid).phase == "done"
+
+
+def test_a_changed_repeat_note_aborts_the_resume(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT)
+    monkeypatch.setattr(scout, "REPEAT_NOTE", "Be brief.")
+    assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
+
+
+@pytest.mark.parametrize(
+    "tools",  # a query with no word equals the empty argument of a listing, which is no search
+    [(LIST, search("???")), (search("???"), LIST)],
+    ids=["a listing is not an earlier search", "a listing is not a repeat"],
+)
+def test_only_a_search_repeats_a_search(monkeypatch, tools):
+    eid, gateway, _ = begin(monkeypatch, DONE, *tools, REPORT)
+    assert go(gateway, eid).tool_calls == 2 and codes(eid) == []
