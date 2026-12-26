@@ -784,6 +784,9 @@ def test_a_stopped_report_refuses_a_draft_or_records_its_phase_cannot_hold(monke
         {"baseline": None},
         {"findings": None},
         {"phase": "done"},
+        {"phase": "interviewing"},  # records an earlier phase can't hold
+        {"phase": "scouting"},
+        {"phase": "experimenting"},
     ]
     for plant in plants:
         with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):

@@ -389,14 +389,14 @@ def render_stopped(engagement_id: str, state: State, report: DataReport, reason:
     can't hold, or lacks, is `event_malformed:invalid_value`."""
     phase = state.phase
     base, proposed, measured = state.baseline, state.proposed, state.measured
-    held = {  # what the fold guarantees of each phase a stop can happen in
-        "interviewing": (),
-        "scouting": (),
-        "experimenting": (state.findings, base),
-        "specifying": (state.findings, base, proposed, measured),
+    holds = {  # what the fold guarantees at a stop: findings, baseline, proposal, measurement
+        "interviewing": (False, False, False, False),
+        "scouting": (False, False, False, False),
+        "experimenting": (True, True, False, False),
+        "specifying": (True, True, True, True),
     }.get(phase)
-    unpaired = (proposed is None) != (measured is None)
-    if held is None or None in held or state.draft is not None or unpaired:
+    records = (state.findings, base, proposed, measured)
+    if state.draft is not None or tuple(record is not None for record in records) != holds:
         raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
     reported = phase in ("experimenting", "specifying")
     no_result = ENDED_HERE if phase == "specifying" else NOT_REACHED
