@@ -88,7 +88,7 @@ def test_the_file_is_the_render_and_the_hash_is_of_its_bytes(monkeypatch):
     assert text.endswith("\n") and "\r" not in text
     headings = [line for line in text.split("\n") if line.startswith("#")]
     assert headings == list(spec_md.HEADINGS)  # all of them, in the fixed order
-    assert text.startswith("# Specification\n\nv0.1 demo")
+    assert text.startswith("# Specification\n\nA demo")
 
 
 # --- every number comes from the records ---

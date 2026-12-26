@@ -4,13 +4,13 @@
 
 Specwalk is a multi-agent discovery system for AI projects. It interviews stakeholders, checks their claims against the real data, and turns a vague AI request into a data-checked spec, a golden evaluation set and architecture decisions written as testable predictions, then proves those decisions with a downstream RAG build.
 
-**Status:** v0.1 is a vertical slice: one command, `specwalk discover`, runs the whole path once, from a typed request to a `spec.md`. It is a demo, not the pre-registered evaluation, and it makes no research claim (see [Limitations](#limitations)). A live run and its weak spots are in [`docs/demo-run/2026-12-26/`](docs/demo-run/2026-12-26/README.md); its interview answers were drafted by an AI assistant, so it is not a real stakeholder interview. The evaluation protocol is pre-registered before any held-out data is collected.
+**Status:** v0.2 is a vertical slice: one command, `specwalk discover`, runs the whole path once, from a typed request to a `spec.md`. It is a demo, not the pre-registered evaluation, and it makes no research claim (see [Limitations](#limitations)). v0.2 makes a run easier to check: it can be verified offline, and `spec.md` shows what each requirement cites. It has not been independently audited, and the effect of its prompt changes on spec quality is unmeasured. A live run of v0.1 and its weak spots are in [`docs/demo-run/2026-12-26/`](docs/demo-run/2026-12-26/README.md); its interview answers were drafted by an AI assistant, so it is not a real stakeholder interview. The evaluation protocol is pre-registered before any held-out data is collected.
 
 - Plan: [`docs/plan.md`](docs/plan.md)
 - Pre-registration: [`docs/pre-registration.md`](docs/pre-registration.md)
 - Protocol timestamps: GitHub issue #1 (written by CI on every protocol change)
 
-## What v0.1 does
+## What v0.2 does
 
 You are the stakeholder. `specwalk discover` reads a request you wrote, then:
 
@@ -19,7 +19,7 @@ You are the stakeholder. `specwalk discover` reads a request you wrote, then:
 3. **Experiments**: code measures one retrieval setting on your own question set, an experiment model proposes one typed change (a larger `retrieval_top_k` or a higher `bm25_weight`), code checks and measures it, and the verdict is `improved`, `unchanged` or `worse`.
 4. **Specifies**: a generator model drafts the goal, requirements and open questions, and code renders `runs/<id>/spec.md`, writing every number of the data coverage, experiment and provenance sections itself, and, under Findings, whether the generator saw each finding and how many blocks a gap's searches returned.
 
-Every model call sends the request, your answers and excerpts of the docs to Groq. Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server and the supervisor are not in v0.1 (ADR 0052 "Deferred", ADR 0056 "Deferred"), and neither is the golden evaluation set. The decisions behind this slice are ADRs 0050, 0052, 0054 to 0061, 0069 to 0071, 0073 and 0075 to 0078 in [`docs/adr/`](docs/adr/).
+Every model call sends the request, your answers and excerpts of the docs to Groq. Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server and the supervisor are not in v0.2 (ADR 0052 "Deferred", ADR 0056 "Deferred"), and neither is the golden evaluation set. The decisions behind this slice are ADRs 0050, 0052, 0054 to 0061, 0069 to 0071, 0073 and 0075 to 0078 in [`docs/adr/`](docs/adr/).
 
 ## Setup
 
@@ -288,12 +288,12 @@ flowchart LR
 - The source gate is the one place a demo file or the corpus is read. It refuses `data/`, `sealed/`, `holdout/`, key files and anything else it does not know (ADR 0041, ADR 0052).
 - Models propose, and code decides. Budgets, the prompt cap, the phase order, provenance and the verdict are enforced in code, not by prompts. A scout finding may cite only a locator that a tool call returned.
 - Text from documents is untrusted data: it is quoted, escaped and labelled, never followed as an instruction.
-- The `resolving` phase of ADR 0050 is not run in v0.1.
+- The `resolving` phase of ADR 0050 is not run in v0.2.
 - Every run records a fingerprint: the corpus, chunker, tools, role bindings, prompt templates, embedder and question set. A resume under a different one aborts.
 
 ## Limitations
 
-1. **No research claim.** v0.1 demo, not the section 11 evaluation. It makes no research claim: there is no holdout, no baseline comparison, and the spec calls are not generator runs for section 11 (ADR 0055 Context, ADR 0056 Context and "The role", ADR 0052 Consequences "Deferred").
+1. **No research claim.** A demo, not the section 11 evaluation. It makes no research claim: there is no holdout, no baseline comparison, and the spec calls are not generator runs for section 11 (ADR 0055 Context, ADR 0056 Context and "The role", ADR 0052 Consequences "Deferred").
 2. **A demo-only question set.** The experiment's questions are written by the owner from the docs. A hit means the expected section is among the top blocks retrieved, which is the owner's judgement and not checked. It is one change with no significance test, and `larger_top_k` cannot come out worse. The gained and lost questions describe this question set only. The question set is recorded as its count and a hash, and each measurement as the IDs that hit, never a question's text (ADR 0055 "Independent source" and "Known limits", ADR 0076).
 3. **Free-tier limits (unverified).** As the owner read them on Groq's rate-limits page on 2026-12-14 for `openai/gpt-oss-120b`: 10 requests a minute, 100 requests a day, 8K tokens a minute and 200K tokens a day (the owner's comment on #148). They were not re-checked, and they change, so check them before a run.
    - At most 31 model calls are charged per run, so 100 requests a day allows about 3 worst-case runs. A typical run is about 60k tokens, so 200K a day is also about 3. The worst case in ADR 0058 is about 161k tokens, which is one run a day.

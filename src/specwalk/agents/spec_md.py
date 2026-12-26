@@ -40,7 +40,7 @@ HEADINGS = (
     "## Limitations",
     "## Provenance",
 )
-INTRO = "v0.1 demo, not the section 11 evaluation. It makes no research claim."
+INTRO = "A demo, not the section 11 evaluation. It makes no research claim."
 YOURS = "The owner's words, quoted."
 INTERVIEW = "The interviewer's questions are model text; the answers are the owner's."
 GOAL = "Written by the generator model. Not checked against the documents."
