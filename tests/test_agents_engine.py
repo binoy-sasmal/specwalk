@@ -1155,7 +1155,11 @@ def closed(error):
 def test_a_question_with_no_listed_topic_does_not_fold():
     whole = asked().payload
     missing = {k: v for k, v in whole.items() if k != "topic"}
-    for payload, detail in ((missing, "missing_field"), ({**whole, "topic": "x"}, "invalid_value")):
+    for payload, detail in (
+        (missing, "missing_field"),
+        ({**whole, "topic": "x"}, "invalid_value"),
+        ({**whole, "topic": None}, "invalid_value"),
+    ):
         planted = ev("interviewer", "question_asked", payload, asked().event_id)
         assert shows(raised(fold, [begun(), charge(), planted]), f"event_malformed:{detail}")
     assert fold([begun(), charge(), asked()]).topics == ("other",)  # the control

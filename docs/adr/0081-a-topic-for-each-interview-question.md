@@ -21,7 +21,7 @@ Nothing made the interview cover what matters, and nothing showed what it missed
 
 - **The proposal.** The interviewer's proposal gains `topic`, after `question`, so the model labels a question it has already written. `ask` requires a listed topic and `done` takes none. Anything else is `proposal_malformed:invalid_value`, charged and counted as any rejection is. An unknown topic is not turned into `other`, which would hide a bad reply.
 - **The prompt** names the topics and their meanings, asks first where the answer could change what is built, tells the model never to suggest an answer, and shows `done` with its two null fields, as strict mode sends it. The interviewer is not shown its earlier labels.
-- **The log and the fold.** `question_asked` gains a required `topic`. The fold keeps the topics apart from the transcript, which three other prompts read, so a topic reaches no prompt.
+- **The log and the fold.** `question_asked` gains a required `topic`. The fold keeps the topics apart from the transcript, which three prompts read (the interviewer's, the scout's and the generator's), so a topic reaches no prompt.
 - **The report** (`spec-md-v8`, both `spec.md` and `stopped.md`). Each question shows its topic, labelled as the interviewer model's. Code then lists the named topics no question was filed under, in the list's order, or `None.` `other` is shown on its question and never listed. A note says that the label is not checked, that filing a question under a topic does not show the topic was covered or answered well, and that a topic with none filed under it may still be covered elsewhere. Topics that don't match the answers in number abort `event_malformed:invalid_value`.
 - **Nothing is enforced.** `done` is accepted with no question asked, and no topic steers a budget or a stop.
 
@@ -42,12 +42,18 @@ The scout's and the generator's pinned sizes do not move.
 - **ADR 0052:** the shape of the `ask` proposal, which now holds a topic.
 - **ADR 0058:** the interviewer's "about 10.9k" at maximum inputs, now 10,351 for the largest prompt sent and 11,361 with 8 answers.
 - **ADR 0059:** what the proposal's validator checks.
-- **ADR 0069:** "all four schemas have been accepted live" no longer covers the interviewer's.
+- **ADR 0069:** "all four schemas have been accepted live" no longer covers the interviewer's; see "Checked live" below.
 - **ADR 0080:** `spec.md` and `stopped.md` are now `spec-md-v8`, and their Interview section changes.
 
-## Not yet checked live
+## Checked live, and what was not
 
-The topic goes out as a nullable enum, `anyOf` of a string enum and `null`, which no role has sent live. **Whether Groq accepts the new schema is not yet checked live.** A live test of at most 4 requests, with invented text, is planned before the merge. If Groq refused the schema, a run would abort `provider_request_rejected` at its first model call. If it refuses a reply under it, that is `proposal_malformed:refused_output`, as today.
+The topic goes out as a nullable enum, `anyOf` of a string enum and `null`, which no role had sent live. On 2026-12-26 this prompt and schema were sent to Groq in 7 requests with invented text, approved by the owner, with no retries.
+
+- **Accepted:** all 7 replies came back HTTP 200 and passed the parser. Each was a question with a listed topic (`workflow` 3, `evidence` 3, `decision` 1).
+- **Never seen: `done`.** The model asked another question every time, also in the 3 requests whose last answer said there was nothing to add. **So whether it leaves `topic` null on `done` is not known.** If it fills the topic in, the reply is `proposal_malformed:invalid_value`, charged, and three in a row stop the run `malformed_limit`.
+- **`done` was rare before this change too:** the six live interviews on the owner's machine that finished, all from before it, used all 8 questions, and code ended each one (`questions_exhausted`).
+
+If Groq refuses a reply under the schema, that is `proposal_malformed:refused_output`, as today. Whether the labels are right was not judged.
 
 ## Consequences
 
