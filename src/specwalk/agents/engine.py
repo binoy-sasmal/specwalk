@@ -728,6 +728,9 @@ def _specify(
         cited = {ident for requirement in draft.requirements for ident in requirement.findings}
         if not cited <= shown:  # a finding its prompt hid is as unknown as one the report lacks
             return _reject(log, actor, step, "finding_unknown", None, sha)
+        given = {"request", *(f"q{n}" for n in range(1, len(state.transcript) + 1))}
+        if not {s for requirement in draft.requirements for s in requirement.stated_in} <= given:
+            return _reject(log, actor, step, "answer_unknown", None, sha)
         payload = {**draft.model_dump(mode="json"), "output_sha256": sha}
         drafted = validated(SpecDrafted, payload, Reason.EVENT_MALFORMED, error=AgentAborted)
         record(log, f"{step}:proposal", actor, "spec_drafted", drafted)

@@ -154,7 +154,7 @@ class QuestionAsked(BaseModel):
 REJECTION_DETAILS: dict[str, frozenset[str]] = {
     "proposal_malformed": DETAILS[Reason.PROPOSAL_MALFORMED],
     "experiment_invalid": DETAILS[Reason.EXPERIMENT_INVALID],
-}  # `finding_unknown` takes none (ADR 0056)
+}  # `finding_unknown` and `answer_unknown` take none (ADR 0056, ADR 0078)
 # the rejection codes each phase can record: only a schema failure is a *malformed* output; the
 # others are a rule saying no to a valid proposal
 REJECTIONS = {
@@ -165,7 +165,7 @@ REJECTIONS = {
     "experimenting": frozenset(
         {"proposal_malformed", "intervention_unsupported", "experiment_invalid"}
     ),
-    "specifying": frozenset({"proposal_malformed", "finding_unknown"}),
+    "specifying": frozenset({"proposal_malformed", "finding_unknown", "answer_unknown"}),
 }
 
 
@@ -183,6 +183,7 @@ class ProposalRejected(BaseModel):
         "intervention_unsupported",
         "experiment_invalid",
         "finding_unknown",
+        "answer_unknown",
     ]
     detail: (
         Literal[
@@ -389,16 +390,18 @@ def _distinct(items: list[str]) -> list[str]:
 
 _Prose = Annotated[str, AfterValidator(_prose)]
 _FindingId = Annotated[str, Field(pattern=r"^f[1-9][0-9]?$")]
+_Source = Annotated[str, Field(pattern=r"^(request|q[1-9][0-9]?)$")]
 
 
 class Requirement(BaseModel):
-    """One requirement of a spec draft: model prose and the finding IDs it rests on, if any.
-    `spec_writer.Requirement` is the same shape."""
+    """One requirement of a spec draft: model prose, the finding IDs it rests on and where the
+    stakeholder stated it, if anywhere. `spec_writer.Requirement` is the same shape."""
 
     model_config = STRICT
 
     text: Annotated[_Prose, Field(min_length=1, max_length=REQUIREMENT_MAX)]
     findings: Annotated[list[_FindingId], Field(max_length=CITES_MAX), AfterValidator(_distinct)]
+    stated_in: Annotated[list[_Source], Field(max_length=CITES_MAX), AfterValidator(_distinct)]
 
 
 class SpecDrafted(BaseModel):
@@ -731,8 +734,11 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
         case "spec_drafted":
             cited = {int(f[1:]) for r in payload.requirements for f in r.findings}
             known = 0 if state.findings is None else len(state.findings.findings)
+            sources = {s for r in payload.requirements for s in r.stated_in}
+            answers = [int(s[1:]) for s in sources - {"request"}]
             ok = state.open_call and event_id == f"{step}:proposal"
             ok = ok and max(cited, default=0) <= known
+            ok = ok and max(answers, default=0) <= len(state.transcript)
             return _next(state, draft=payload) if ok else _bad()
         case "spec_written":
             ok = state.draft is not None and not state.open_call

@@ -16,7 +16,7 @@ CAP = 12_000  # the shipped cap per role (gateway.MAX_PROMPT_CHARS)
 def body(**change) -> dict:
     base = {
         "goal": "Suggest sensible defaults.",
-        "requirements": [{"text": "Offer a starter set.", "findings": ["f1"]}],
+        "requirements": [{"text": "Offer a starter set.", "findings": ["f1"], "stated_in": []}],
         "open_questions": ["Which teams come first?"],
     }
     return base | change
@@ -36,7 +36,7 @@ def test_a_valid_draft_passes_and_is_the_control_for_every_refusal_below():
     result = outcome(body())
     assert isinstance(result, Proposed) and result.proposal.goal == "Suggest sensible defaults."
     assert isinstance(outcome(body(open_questions=[])), Proposed)  # none is allowed
-    cites = [{"text": "From the interview.", "findings": []}]
+    cites = [{"text": "From the interview.", "findings": [], "stated_in": []}]
     assert isinstance(outcome(body(requirements=cites)), Proposed)  # none cited is allowed
 
 
@@ -59,7 +59,7 @@ def test_a_number_in_prose_is_invalid_value_and_its_control_passes(where, refuse
         if where == "goal":
             return body(goal=text)
         if where == "requirement":
-            return body(requirements=[{"text": text, "findings": []}])
+            return body(requirements=[{"text": text, "findings": [], "stated_in": []}])
         return body(open_questions=[text])
 
     assert detail(make(refused)) == "invalid_value"
@@ -92,27 +92,64 @@ def test_every_text_shape_that_breaks_the_rule_is_invalid_value():
     for goal in ("two\nlines", "", "   ", "tab\there", "sep x"):
         assert detail(body(goal=goal)) == "invalid_value"
     assert detail(body(requirements=[])) == "invalid_value"
-    one = {"text": "T.", "findings": []}
+    one = {"text": "T.", "findings": [], "stated_in": []}
     assert detail(body(requirements=[one] * 11)) == "invalid_value"
     assert isinstance(outcome(body(requirements=[one] * 10)), Proposed)  # the control: the cap
     assert detail(body(open_questions=["q"] * 11)) == "invalid_value"
     assert isinstance(outcome(body(open_questions=["q"] * 10)), Proposed)
     six = [f"f{n}" for n in range(1, 7)]
-    assert detail(body(requirements=[{"text": "T.", "findings": six}])) == "invalid_value"
-    five = {"text": "T.", "findings": six[:5]}
+    over = {"text": "T.", "findings": six, "stated_in": []}
+    assert detail(body(requirements=[over])) == "invalid_value"
+    five = {"text": "T.", "findings": six[:5], "stated_in": []}
     assert isinstance(outcome(body(requirements=[five])), Proposed)
     for findings in (["f1", "f1"], ["f0"], ["f100"], ["g1"], ["f01"], ["f1\n"]):
-        assert detail(body(requirements=[{"text": "T.", "findings": findings}])) == "invalid_value"
-    assert isinstance(outcome(body(requirements=[{"text": "T.", "findings": ["f20"]}])), Proposed)
+        planted = {"text": "T.", "findings": findings, "stated_in": []}
+        assert detail(body(requirements=[planted])) == "invalid_value"
+    last = {"text": "T.", "findings": ["f20"], "stated_in": []}
+    assert isinstance(outcome(body(requirements=[last])), Proposed)
 
 
 def test_an_extra_or_missing_field_has_its_own_detail():
     assert detail({**body(), "extra": 1}) == "unknown_field"
     assert detail({k: v for k, v in body().items() if k != "goal"}) == "missing_field"
-    assert detail(body(requirements=[{"text": "T.", "findings": [], "x": 1}])) == "unknown_field"
-    assert detail(body(requirements=[{"findings": []}])) == "missing_field"
+    extra = {"text": "T.", "findings": [], "stated_in": [], "x": 1}
+    assert detail(body(requirements=[extra])) == "unknown_field"
+    assert detail(body(requirements=[{"findings": [], "stated_in": []}])) == "missing_field"
     assert isinstance(rejected := parse("not json", spec_writer.Draft), Rejected)
     assert rejected.detail == "not_json"
+
+
+NONE_CITED = {"text": "T.", "findings": [], "stated_in": []}
+
+
+def drafted_as_logged(data: dict) -> bool:
+    """The payload model's answer for the same draft."""
+    try:
+        state.SpecDrafted.model_validate({**data, "output_sha256": H})
+    except ValidationError:
+        return False
+    return True
+
+
+def test_the_two_requirement_models_agree_on_stated_in():
+    six = ["request", "q1", "q2", "q3", "q4", "q5"]
+    refused = [["q1", "q1"], ["q0"], ["Q1"], ["q01"], ["q100"], ["q1\n"], ["answer"], six]
+    for stated_in in refused:
+        data = body(requirements=[{**NONE_CITED, "stated_in": stated_in}])
+        assert detail(data) == "invalid_value", stated_in
+        assert not drafted_as_logged(data), stated_in
+    for stated_in in ([], ["request"], ["q1"], ["q99"], six[:5]):  # the controls
+        data = body(requirements=[{**NONE_CITED, "stated_in": stated_in}])
+        assert isinstance(outcome(data), Proposed) and drafted_as_logged(data), stated_in
+    data = body(requirements=[{"text": "T.", "findings": []}])
+    assert detail(data) == "missing_field" and not drafted_as_logged(data)
+
+
+def test_the_prompt_shows_the_ids_a_draft_may_cite():
+    view = spec_writer.View("R", (("Who?", "Us."),), (), None)
+    user = spec_writer.messages(view, CAP)[1]["content"]
+    assert "q1: Who?\nA1: Us." in user
+    assert "Q1: " not in user  # the schema refuses an upper-case ID, so none is shown
 
 
 def test_the_caps_equal_the_state_payload_caps_with_one_over_on_both_models():
@@ -131,13 +168,13 @@ def test_the_caps_equal_the_state_payload_caps_with_one_over_on_both_models():
     for data, ok in (
         (body(goal="g" * state.GOAL_MAX), True),
         (body(goal="g" * (state.GOAL_MAX + 1)), False),
-        (body(requirements=[{"text": "t" * state.REQUIREMENT_MAX, "findings": []}]), True),
-        (body(requirements=[{"text": "t" * (state.REQUIREMENT_MAX + 1), "findings": []}]), False),
+        (body(requirements=[{**NONE_CITED, "text": "t" * state.REQUIREMENT_MAX}]), True),
+        (body(requirements=[{**NONE_CITED, "text": "t" * (state.REQUIREMENT_MAX + 1)}]), False),
         (body(open_questions=["q" * state.OPEN_QUESTION_MAX]), True),
         (body(open_questions=["q" * (state.OPEN_QUESTION_MAX + 1)]), False),
         (body(goal="Node 20"), False),
         (body(goal="OAuth2"), True),
-        (body(requirements=[{"text": "T.", "findings": ["f1", "f1"]}]), False),
+        (body(requirements=[{**NONE_CITED, "findings": ["f1", "f1"]}]), False),
         (body(goal="two\nlines"), False),
     ):
         assert drafted(data) is ok
@@ -157,18 +194,20 @@ def test_the_prompt_shows_ids_and_kinds_and_neutralises_a_claim_that_closes_its_
     assert user.count("</doc>") == 2  # one per finding: the claim's own is escaped
     assert "&lt;/doc>" in user and "&lt;DOC" in user
     assert spec_writer.INVALID_NOTE not in user and spec_writer.FINDING_NOTE not in user
+    assert spec_writer.ANSWER_NOTE not in user
 
 
 def test_each_rejection_code_has_its_own_note_and_the_notes_name_the_number_rule():
     for code, note in (
         ("proposal_malformed", spec_writer.INVALID_NOTE),
         ("finding_unknown", spec_writer.FINDING_NOTE),
+        ("answer_unknown", spec_writer.ANSWER_NOTE),
     ):
         view = spec_writer.View("R", (), (), code)
         assert note in spec_writer.messages(view, CAP)[1]["content"]
-        assert "letter" in note and "findings arrays" in note
+        assert "letter" in note and "findings and stated_in arrays" in note
     assert spec_writer.note("experiment_invalid") == "" and spec_writer.note(None) == ""
-    assert "findings arrays" in spec_writer.SYSTEM and "letter" in spec_writer.SYSTEM
+    assert "findings and stated_in arrays" in spec_writer.SYSTEM and "letter" in spec_writer.SYSTEM
 
 
 # --- audit A12 for the generator (ADR 0058): findings are hidden from the tail until it fits ---
@@ -228,10 +267,11 @@ def test_at_maximum_inputs_the_prompt_fits_and_is_not_stopped():
     assert size(none, CAP) <= CAP
 
 
-FLOORS = {"finding_unknown": 11_620, "proposal_malformed": 11_636}  # of 12 000
+# of 12 000
+FLOORS = {"finding_unknown": 11_902, "proposal_malformed": 11_918, "answer_unknown": 11_932}
 
 
-@pytest.mark.parametrize("rejection", ["finding_unknown", "proposal_malformed"])
+@pytest.mark.parametrize("rejection", FLOORS)
 def test_the_worst_case_retry_prompt_fits_with_every_finding_hidden(rejection):
     """ADR 0059: a draft citing a hidden finding is refused and retried with a note. At the
     default budget (8 questions), every input at its maximum and 20 findings reported, the
@@ -246,7 +286,7 @@ def test_the_worst_case_retry_prompt_fits_with_every_finding_hidden(rejection):
     assert spec_writer.OMITTED_NOTE in floor[1]["content"]
     assert spec_writer.note(rejection) in floor[1]["content"]
     assert prompt_chars(floor) <= CAP and fits("generator", floor)
-    assert prompt_chars(floor) == FLOORS[rejection]  # measured: the figures ADR 0075 gives
+    assert prompt_chars(floor) == FLOORS[rejection]  # measured: the figures ADR 0078 gives
     prompt = spec_writer.messages(view, CAP)
     assert prompt_chars(prompt) <= CAP and fits("generator", prompt)
 
@@ -273,7 +313,8 @@ def test_shown_is_the_count_messages_shows():
 def test_shown_and_the_gateways_fits_agree_at_the_role_cap():
     cap = MAX_PROMPT_CHARS["generator"]
     pairs = tuple(("q" * 500, "a" * state.ANSWER_MAX) for _ in range(8))
-    big = findings_view(20, request="r" * state.REQUEST_MAX, pairs=pairs)
+    # short claims: at maximum inputs no finding of the longest claim fits (ADR 0078)
+    big = findings_view(20, claim="c" * 100, request="r" * state.REQUEST_MAX, pairs=pairs)
     assert spec_writer.shown(big, cap) > 0  # some are shown, and the prompt fits the cap
     prompt = spec_writer.messages(big, cap)
     assert prompt_chars(prompt) <= cap and fits("generator", prompt)

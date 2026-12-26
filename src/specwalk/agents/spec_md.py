@@ -22,7 +22,7 @@ from specwalk.agents.state import DataReport, SpecDrafted, State, paired
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v4"
+SPEC_RENDER_VERSION = "spec-md-v5"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",
@@ -58,15 +58,17 @@ UNCITED = "shown, cited by no requirement"
 CITED = "shown, cited by {items}"
 REQUIREMENTS = "Written by the generator model. A number in a requirement is not checked."
 QUESTIONS = "Written by the generator model. A number in a question is not checked."
-NO_CITE = "no document cited (from the interview)"
+NO_CITE = "no source cited: no finding, no answer and not the request"
+NO_QUESTION = "No question was asked."
 NONE = "None."
 EXPERIMENT_NOTE = (
     "For larger_top_k the verdict can only be improved or unchanged: the larger list holds the "
     "smaller one."
 )
 LIMITATIONS = (
-    "- The goal, the requirements and the open questions are model text. Only the finding IDs "
-    "they cite are checked to exist; their truth is not checked.",
+    "- The goal, the requirements and the open questions are model text. Only the IDs a "
+    "requirement cites (findings, answers, the request) are checked to exist. Whether a source "
+    "supports the requirement, and whether the text is true, is not checked.",
     "- A finding is the scout model's claim. Its locators were returned by code-run tools over "
     "the pinned corpus; that the claim follows from them is not checked.",
     "- The experiment measures one retrieval setting on the owner's questions: a hit is an "
@@ -83,6 +85,8 @@ F_QUESTION = "- Question {n} (asked by the interviewer model):"
 F_ANSWER = "- Answer {n} (typed by the owner):"
 F_REQUIREMENT = "- R{n}: {text}"
 F_CITE = "- R{n} cites {id} ({kind}): {where}"
+F_CITE_REQUEST = "- R{n} cites the request"
+F_CITE_ANSWER = "- R{n} cites answer {answer}"
 F_FINDING = "- {id} ({kind}): {where}"
 F_LOCATORS = "locators {items}"
 F_SEARCHES = "searches {items}"
@@ -127,6 +131,7 @@ TEMPLATE = (
     REQUIREMENTS,
     QUESTIONS,
     NO_CITE,
+    NO_QUESTION,
     NONE,
     EXPERIMENT_NOTE,
     *LIMITATIONS,
@@ -135,6 +140,8 @@ TEMPLATE = (
     F_ANSWER,
     F_REQUIREMENT,
     F_CITE,
+    F_CITE_REQUEST,
+    F_CITE_ANSWER,
     F_FINDING,
     F_LOCATORS,
     F_SEARCHES,
@@ -232,7 +239,7 @@ def render(engagement_id: str, state: State, report: DataReport, shown: frozense
     found = {f.id: f.finding for f in report.findings}
     out: list[str] = [HEADINGS[0], "", INTRO, F_ENGAGEMENT.format(id=engagement_id), ""]
     out += [HEADINGS[1], "", YOURS, *quote(state.started.request), ""]
-    out += [HEADINGS[2], "", INTERVIEW]
+    out += [HEADINGS[2], "", INTERVIEW if state.transcript else NO_QUESTION]
     for n, (asked, answer) in enumerate(state.transcript, 1):
         out += [F_QUESTION.format(n=n), *quote(asked), F_ANSWER.format(n=n), *quote(answer)]
     out += ["", HEADINGS[3], "", GOAL, *quote(draft.goal), "", HEADINGS[4], "", REQUIREMENTS]
@@ -244,7 +251,15 @@ def render(engagement_id: str, state: State, report: DataReport, shown: frozense
                 raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
             where = _where(item.locators, item.searches)
             out.append(F_CITE.format(n=n, id=ident, kind=item.kind, where=where))
-        if not requirement.findings:
+        for source in requirement.stated_in:
+            if source == "request":
+                out.append(F_CITE_REQUEST.format(n=n))
+                continue
+            answer = int(source[1:])  # `qN`: the payload's pattern
+            if answer > len(state.transcript):  # the fold checks this: a plant
+                raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+            out.append(F_CITE_ANSWER.format(n=n, answer=answer))
+        if not requirement.findings and not requirement.stated_in:
             out.append(ITEM + NO_CITE)
     out += ["", HEADINGS[5], "", CLAIMS, "", LINKS, ""]
     searched = {call.tool_id: call for call in state.tool_calls if call.tool == "search"}
