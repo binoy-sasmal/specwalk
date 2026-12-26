@@ -99,8 +99,9 @@ READ_SITES = {
     ("log.py", "spec_sha256", "path.read_bytes"),
     ("gateway.py", "from_registry", "load_registry"),
 }
-# The only function that writes: `Log.write_spec` (ADR 0056). A call that writes, by any of the
-# spellings below, is flagged anywhere else (ADR 0057, audit A11): a method named like a writer, a
+# The only function that writes: `Log.write_spec`, for `spec.md` (ADR 0056) or `stopped.md`
+# (ADR 0080). A call that writes, by any of the spellings below, is flagged anywhere else (ADR 0057,
+# audit A11): a method named like a writer, a
 # resolved `os` function (through `import os as o` and `from os import replace`), `Path.replace`
 # (a leaf `replace` with one positional argument; `str.replace` takes two), and `open` with a
 # mode that writes or can't be read. `shutil` is a banned module, so `shutil.move` can't appear.

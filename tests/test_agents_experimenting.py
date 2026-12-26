@@ -415,6 +415,34 @@ def test_a_closed_engagement_is_refused_without_measuring_again(monkeypatch):
     assert counting.sent == [] and (run.run_folder(eid) / "spec.md").read_bytes() == spec
 
 
+@pytest.mark.parametrize("true", [False, True], ids=["false baseline", "true baseline"])
+def test_a_repair_measures_again_before_it_writes_a_stopped_report(monkeypatch, true):
+    # a forged baseline, then a stop: the control is the same path with the true numbers (#189)
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, BAD, BAD, BAD)
+    crash_at(monkeypatch, gateway, eid, BASELINE_AT, BENCH)
+    forge(eid, forged("baseline hits", BENCH, true=true))
+    with monkeypatch.context() as patch:  # the run that stops is let past the check
+        patch.setattr(engine, "_check_measurements", lambda state, bench: None)
+        assert go(gateway, eid).phase == "stopped"
+    path = run.run_folder(eid) / "stopped.md"
+    data = path.read_bytes()
+
+    def resumed(bench) -> str:
+        return str(raised(go, gateway, eid, bench))
+
+    if true:
+        assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "stopped"
+        path.unlink()
+        assert resumed(BENCH) == "engagement_closed" and path.read_bytes() == data
+        return
+    with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
+        engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH)  # the file matches the log
+    path.unlink()
+    assert resumed(BENCH) == "event_malformed:invalid_value" and not path.exists()
+    path.write_bytes(b"damaged")
+    assert resumed(BENCH) == "event_malformed:invalid_value" and path.read_bytes() == b"damaged"
+
+
 def test_an_interrupted_candidate_resumes_remeasuring_the_baseline_and_embedding_once(
     monkeypatch,
 ):

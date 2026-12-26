@@ -11,6 +11,7 @@ import pytest
 from conftest import assert_no_sentinel
 from support_agents import (
     ASK,
+    BAD,
     BENCH,
     CORPUS,
     DONE,
@@ -1030,3 +1031,175 @@ def test_verify_of_an_empty_log_aborts_event_malformed(monkeypatch):
     open_log(eid, "rwc").close()
     error = raised(verify, make_gateway(monkeypatch, scripted()), eid)
     assert str(error) == "event_malformed:invalid_value"
+
+
+# --- a stop leaves `stopped.md` (#189) ---
+
+DRAFT_SENTINEL = "SENTINEL-draft-7b1c"
+CLAIM_SENTINEL = "SENTINEL-claim-90de"
+REFUSED_DRAFT = draft(goal=f"Node 20 {DRAFT_SENTINEL} is the target.")
+# a stop before the baseline, and one after it
+EARLY = [BAD, BAD, BAD]
+LATE = [*TWO, EXPERIMENT, REFUSED_DRAFT, REFUSED_DRAFT, REFUSED_DRAFT]
+
+
+def stopped_path(eid: str) -> Path:
+    return run.run_folder(eid) / "stopped.md"
+
+
+def stop_run(monkeypatch, script):
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    result = go(gateway, eid)
+    assert result.phase == "stopped"
+    return eid, gateway, adapter, result
+
+
+def rendered(eid: str) -> bytes:
+    events = events_of(eid)
+    before = fold(events[:-1])
+    report_ = engine.data_report(before, ScoutTools.build(CORPUS))
+    return spec_md.render_stopped(eid, before, report_, events[-1].payload["reason"]).encode()
+
+
+def counted():
+    """A bench that has embedded nothing yet, and the embedder that records what it is sent."""
+    counting = CountingFake()
+    return make_bench(CORPUS, QUESTIONS, counting, BASELINE), counting
+
+
+def refused_closed(gateway, eid, bench=BENCH) -> None:
+    assert str(raised(go, gateway, eid, bench)) == "engagement_closed"
+
+
+def test_three_refused_drafts_leave_the_experiment_and_none_of_their_text(monkeypatch):
+    script = [DONE, search("quietHours"), report(evidence(R0, claim=CLAIM_SENTINEL)), EXPERIMENT]
+    eid, _, _, result = stop_run(monkeypatch, [*script, *[REFUSED_DRAFT] * 3])
+    data = stopped_path(eid).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == result.stopped_sha256
+    assert b"- Baseline: hits 3/3 (" in data and b"- Candidate: hits 3/3 (" in data
+    assert b"- Verdict: unchanged\n" in data
+    assert DRAFT_SENTINEL.encode() not in data and not spec_path(eid).exists()
+    assert CLAIM_SENTINEL.encode() in data  # the control: model text the log holds is there
+    assert not (run.run_folder(eid) / "stopped.md.tmp").exists()
+
+
+def test_a_crash_between_the_stop_and_the_write_is_repaired_on_resume(monkeypatch):
+    # the ticket's negative control
+    eid, gateway, adapter = begin(monkeypatch, *LATE)
+    with monkeypatch.context() as patch:
+
+        def dying(self, text, name="spec.md"):
+            raise KeyboardInterrupt
+
+        patch.setattr(Log, "write_spec", dying)
+        assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    assert kinds(eid)[-1] == "engagement_stopped" and not stopped_path(eid).exists()
+    events, calls = events_of(eid), len(adapter.calls)
+    with monkeypatch.context() as patch:  # without the write, the resume leaves no file
+        patch.setattr(engine, "_write_stopped", lambda log, events, tools: None)
+        refused_closed(gateway, eid)
+    assert not stopped_path(eid).exists()
+    refused_closed(gateway, eid)
+    assert stopped_path(eid).read_bytes() == rendered(eid)
+    assert events_of(eid) == events and len(adapter.calls) == calls
+
+
+@pytest.mark.parametrize(
+    ("script", "damage", "measures"),
+    [(LATE, False, False), (EARLY, True, False), (LATE, True, True)],
+    ids=["intact after the baseline", "damaged before it", "damaged after it"],
+)
+def test_a_resume_replaces_a_damaged_stopped_report(monkeypatch, script, damage, measures):
+    eid, gateway, adapter, _ = stop_run(monkeypatch, script)
+    data, calls = stopped_path(eid).read_bytes(), len(adapter.calls)
+    bench, counting = counted()
+    if damage:
+        stopped_path(eid).write_bytes(data + b"an owner's note\n")
+    else:  # an intact file is not written again
+        monkeypatch.setattr(Log, "write_spec", None)
+    refused_closed(gateway, eid, bench)
+    assert stopped_path(eid).read_bytes() == data
+    assert bool(counting.sent) == measures and len(adapter.calls) == calls
+
+
+def test_a_failed_stopped_write_has_its_own_code(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *EARLY)
+    real = Path.write_bytes
+
+    def failing(self, data):
+        raise OSError(f"{SECRET} {self}")
+
+    monkeypatch.setattr(Path, "write_bytes", failing)
+    error = raised(go, gateway, eid)
+    assert isinstance(error, AgentAborted) and str(error) == "stopped_write_failed"
+    assert error.__context__ is None and error.__cause__ is None
+    assert_no_sentinel(SECRET, exc=error)
+    assert kinds(eid)[-1] == "engagement_stopped" and not stopped_path(eid).exists()
+    monkeypatch.setattr(Path, "write_bytes", real)
+    refused_closed(gateway, eid)
+    assert stopped_path(eid).read_bytes() == rendered(eid)
+
+
+def test_verify_binds_stopped_md_to_the_log(monkeypatch):
+    eid, gateway, _, result = stop_run(monkeypatch, LATE)
+    path = stopped_path(eid)
+    data = path.read_bytes()
+
+    def fails(detail: str) -> None:
+        bench, counting = counted()
+        error = raised(verify, gateway, eid, bench)
+        assert str(error) == f"stopped_file_unbound:{detail}" and counting.sent == []
+
+    path.write_bytes(data[:-2] + b"X\n")
+    fails("differs")
+    path.unlink()
+    fails("missing")
+    path.mkdir()  # a folder in the file's place
+    fails("missing")
+    assert str(raised(go, gateway, eid)) == "stopped_write_failed"
+    path.rmdir()
+    path.write_bytes(data)
+    bench, counting = counted()  # the control: the same verify does embed
+    checked = verify(gateway, eid, bench)
+    assert checked.phase == "stopped" and counting.sent
+    assert checked.stopped_sha256 == result.stopped_sha256 == hashlib.sha256(data).hexdigest()
+    assert checked.spec_sha256 is None
+
+
+def test_verify_ignores_a_stray_stopped_report(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    assert go(gateway, eid).phase == "done"
+    stopped_path(eid).write_bytes(b"stray\n")
+    assert verify(gateway, eid).stopped_sha256 is None
+    eid, gateway, _ = begin(monkeypatch, ASK)
+    raised(go, gateway, eid, ask=Stakeholder(KeyboardInterrupt()))
+    stopped_path(eid).write_bytes(b"stray\n")
+    checked = verify(gateway, eid)
+    assert checked.phase == "awaiting_answer" and checked.stopped_sha256 is None
+
+
+def test_a_finished_or_open_engagement_never_writes_stopped_md(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, DRAFT)
+    assert go(gateway, eid).stopped_sha256 is None
+    refused_closed(gateway, eid)
+    assert not stopped_path(eid).exists()
+    eid, gateway, _ = begin(monkeypatch, ASK)
+    raised(go, gateway, eid, ask=Stakeholder(KeyboardInterrupt()))
+    assert not stopped_path(eid).exists()
+    eid, gateway, _ = begin(monkeypatch, LlmAborted(LlmReason.PROVIDER_RATE_LIMITED))
+    assert str(raised(go, gateway, eid)) == "provider_rate_limited"
+    assert kinds(eid)[-1] == "model_call_aborted" and not stopped_path(eid).exists()
+
+
+def test_a_stopped_log_from_before_the_report_aborts_on_templates(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-v6")
+        eid, gateway, _, _ = stop_run(patch, EARLY)
+    stopped_path(eid).unlink()
+    for call in (go, verify):
+        assert str(raised(call, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
+    assert not stopped_path(eid).exists()
+    eid, gateway, _, _ = stop_run(monkeypatch, EARLY)  # the control: the current version
+    stopped_path(eid).unlink()
+    refused_closed(gateway, eid)
+    assert stopped_path(eid).exists()

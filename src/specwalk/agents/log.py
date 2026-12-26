@@ -31,6 +31,7 @@ SCHEMA_VERSION = 1
 KNOWN_VERSIONS = {SCHEMA_VERSION}
 DB_NAME = "events.sqlite"
 SPEC_NAME = "spec.md"
+STOPPED_NAME = "stopped.md"
 type Mode = Literal["rwc", "rw", "ro"]
 
 
@@ -233,10 +234,10 @@ class LogReader:
     def head(self) -> int:
         return self._fetch("SELECT COALESCE(MAX(seq), 0) FROM events")[0][0]
 
-    def spec_sha256(self) -> str | None:
-        """The SHA-256 of the engagement's `spec.md`, or None if it is absent or unreadable. The
-        file is read only to be hashed (ADR 0073)."""
-        path = run_folder(self.engagement_id) / SPEC_NAME
+    def spec_sha256(self, name: str = SPEC_NAME) -> str | None:
+        """The SHA-256 of the engagement's `spec.md`, or of the `name` given, or None if the file
+        is absent or unreadable. The file is read only to be hashed (ADR 0073)."""
+        path = run_folder(self.engagement_id) / name
         try:
             data = path.read_bytes()
         except OSError:
@@ -248,12 +249,13 @@ class LogReader:
 
 
 class Log(LogReader):
-    def write_spec(self, text: str) -> tuple[str, int]:
-        """The one place a file is written (ADR 0056): `spec.md` in the engagement's folder, as
-        UTF-8 bytes (no newline translation, so the hash is of what is on disk). It goes through a
-        temporary file and `os.replace`, so a reader never sees half a spec. Returns the SHA-256
-        and the size of the bytes. A write that fails is `spec_write_failed`, with no path.
-        shortcut: a failed write can leave `spec.md.tmp` behind (the next write replaces it), and
+    def write_spec(self, text: str, name: str = SPEC_NAME) -> tuple[str, int]:
+        """The one place a file is written (ADR 0056): `spec.md`, or a stopped engagement's
+        `stopped.md` (ADR 0080), in the engagement's folder, as UTF-8 bytes (no newline
+        translation, so the hash is of what is on disk). It goes through a temporary file and
+        `os.replace`, so a reader never sees half a file. Returns the SHA-256 and the size of the
+        bytes. A write that fails is `spec_write_failed`, or `stopped_write_failed`, with no path.
+        shortcut: a failed write can leave `<name>.tmp` behind (the next write replaces it), and
         two resumes at once would share it; one owner uses one terminal, so a unique name is due
         with MCP."""
         data, failed = b"", False
@@ -264,14 +266,15 @@ class Log(LogReader):
         if failed:
             raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
         folder = run_folder(self.engagement_id)
-        temporary = folder / f"{SPEC_NAME}.tmp"
+        temporary = folder / f"{name}.tmp"
         try:
             temporary.write_bytes(data)
-            os.replace(temporary, folder / SPEC_NAME)
+            os.replace(temporary, folder / name)
         except OSError:
             failed = True
         if failed:
-            raise AgentAborted(Reason.SPEC_WRITE_FAILED)
+            code = Reason.SPEC_WRITE_FAILED if name == SPEC_NAME else Reason.STOPPED_WRITE_FAILED
+            raise AgentAborted(code)
         return hashlib.sha256(data).hexdigest(), len(data)
 
     def append(

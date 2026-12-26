@@ -222,11 +222,15 @@ The one outcome an arm records per case: an answer, or `no_output` after the ret
 ## Agents
 
 **Engagement**:
-One discovery run for one stakeholder: a request in, an interview, a scouting pass, at most one typed experiment and a spec out. Its handle is `run-eng-` and 26 hex digits, and everything it did is in one event log (ADR 0050).
+One discovery run for one stakeholder: a request in, an interview, a scouting pass, at most one typed experiment and a spec out. Its handle is `run-eng-` and 26 hex digits, and everything it did is in one event log (ADR 0050). One that stops has no spec, and leaves a stopped report.
 _Avoid_: Session, run (a run is a RAG run)
 
 **Spec**:
 `runs/<engagement_id>/spec.md`, written by `Log.write_spec` once an engagement's experiment is measured. Code writes every number, locator, fingerprint and hash of it from the log; the generator model writes only the goal, the requirements and the open questions, which are labelled as not checked. It is not the section 11 evaluation and makes no research claim (ADR 0056).
+
+**Stopped report**:
+`runs/<engagement_id>/stopped.md`, written by code from the log when an engagement stops: why it stopped and what it reached. It holds no goal or requirements, its title and first line say it is not a specification, and no event records it: a resume writes a missing or changed one again, after it measures the logged numbers again (ADR 0080).
+_Avoid_: Spec, partial spec
 
 **Spec draft**:
 The `spec_drafted` event: the generator's goal, requirements (each citing finding IDs `f1`.. of the data report and, in `stated_in`, where the generator says the stakeholder stated it, if anywhere: `request` or the question IDs `q1`.. of the answers; code does not check that claim) and open questions, as STRICT JSON. Its prose holds no number (a digit is allowed only right after a letter or `_`), and a cited ID its prompt did not show (the report lacks it, or the prompt hid it to fit the cap) is refused (`finding_unknown`; a resume checks a logged draft the same way, ADR 0059), and so is a cited answer the interview does not hold (`answer_unknown`, checked by the fold too, ADR 0078). Replay re-renders `spec.md` from it with no model call (ADR 0056).
@@ -247,7 +251,7 @@ A `question_asked` event with no `answer_recorded` yet. After a crash or Ctrl-C 
 The checks every open of an event log runs, in order, each failing as `event_log_corrupt:<detail>`: the stored schema (`schema`), exactly one `meta` row (`meta`), a known version (`schema_version`), the folder's engagement (`engagement`), a sequence of 1..n (`sequence`) and the hash chain (`chain`). Cutting events off the end of the log is not detected: nothing outside the file anchors its head (ADR 0050). A head receipt catches a cut before its sequence number (`event_log_corrupt:head`), but it is not an on-open check.
 
 **Engagement verification**:
-`specwalk discover --verify <id>`: an offline, read-only check of an engagement in any phase, where everything its fingerprint records still matches. It runs verify on open, the head receipt if one is given, the checks of a resume without the closed refusal, the spec record and `spec.md` against the log, and every logged measurement again. A pass says the log and the files agree with each other and with the corpus and question set, not that any model text is true. Without a receipt it also does not say that nothing was cut off the end or that the chain was not rebuilt; with one, that still holds only after the receipt's sequence number (ADR 0073, ADR 0074).
+`specwalk discover --verify <id>`: an offline, read-only check of an engagement in any phase, where everything its fingerprint records still matches. It runs verify on open, the head receipt if one is given, the checks of a resume without the closed refusal, the spec record and `spec.md` against the log, a stopped engagement's stopped report against the log, and every logged measurement again. A pass says the log and the files agree with each other and with the corpus and question set, not that any model text is true. Without a receipt it also does not say that nothing was cut off the end or that the chain was not rebuilt; with one, that still holds only after the receipt's sequence number (ADR 0073, ADR 0074).
 _Avoid_: Verify on open (only the log's own checks)
 
 **Head receipt**:

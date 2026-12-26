@@ -1,5 +1,6 @@
-"""The renderer of `spec.md` (ADR 0056): a pure function of the fold, the data report and the
-finding IDs the generator was shown.
+"""The renderers of `spec.md` (ADR 0056), a pure function of the fold, the data report and the
+finding IDs the generator was shown, and of `stopped.md` (ADR 0080), the report of a stopped
+engagement, from the same sections.
 
 Code writes the numbers, counts, locators, fingerprints and hashes of the Data coverage,
 Retrieval experiment and Provenance sections, read from the records, and under Findings what
@@ -31,7 +32,7 @@ from specwalk.agents.state import (
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v6"
+SPEC_RENDER_VERSION = "spec-md-v7"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",
@@ -70,6 +71,16 @@ QUESTIONS = "Written by the generator model. A number in a question is not check
 NO_CITE = "no source cited: no finding, no answer and not the request"
 NO_QUESTION = "No question was asked."
 NONE = "None."
+# a stopped engagement's report (`stopped.md`): never one of the headings of a specification
+STOPPED_TITLE = "# Stopped engagement: not a specification"
+NOT_REACHED = "Not reached."
+ENDED_HERE = "The engagement stopped in this phase."
+STOPS = {  # the closed map from a stop's reason to what it means
+    "budget_exhausted": "the phase's call budget was spent",
+    "malformed_limit": "too many unusable replies in a row",
+    "no_output": "the model service gave no answer to any attempt",
+    "prompt_too_large": "the next prompt was over its size limit",
+}
 EXPERIMENT_NOTE = (
     "For larger_top_k the verdict can only be improved or unchanged: the larger list holds the "
     "smaller one."
@@ -123,6 +134,7 @@ F_CORPUS = "- Corpus: {sha} ({variant}, {files} files)"
 F_REQUEST_SHA = "- Request sha256: {sha}"
 F_DRAFT_SHA = "- Spec draft output sha256: {sha}"
 F_RENDER = "- Render version: {version}"
+F_STOPPED = "- Stopped in the {phase} phase: {reason} ({why}). This is not a specification."
 TEMPLATE = (
     *HEADINGS,
     QUOTE,
@@ -170,6 +182,11 @@ TEMPLATE = (
     F_REQUEST_SHA,
     F_DRAFT_SHA,
     F_RENDER,
+    STOPPED_TITLE,
+    NOT_REACHED,
+    ENDED_HERE,
+    *STOPS.values(),
+    F_STOPPED,
 )
 _SURROGATE = re.compile("[\ud800-\udfff]")
 _ESCAPED = re.compile(r"([\\`*_\[\]()#|!~])")
@@ -363,4 +380,45 @@ def render(engagement_id: str, state: State, report: DataReport, shown: frozense
     out += [F_ITEM.format(text=md(text)) for text in draft.open_questions] or [NONE]
     out += ["", HEADINGS[12], "", *LIMITATIONS, ""]
     out += _provenance(state, F_DRAFT_SHA.format(sha=draft.output_sha256))
+    return "\n".join(out) + "\n"
+
+
+def render_stopped(engagement_id: str, state: State, report: DataReport, reason: str) -> str:
+    """The text of `stopped.md`: what a stopped engagement reached. `state` is the state before
+    the stop, which still has its phase; the phase alone picks the sections. A record the phase
+    can't hold, or lacks, is `event_malformed:invalid_value`."""
+    phase = state.phase
+    base, proposed, measured = state.baseline, state.proposed, state.measured
+    held = {  # what the fold guarantees of each phase a stop can happen in
+        "interviewing": (),
+        "scouting": (),
+        "experimenting": (state.findings, base),
+        "specifying": (state.findings, base, proposed, measured),
+    }.get(phase)
+    unpaired = (proposed is None) != (measured is None)
+    if held is None or None in held or state.draft is not None or unpaired:
+        raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+    reported = phase in ("experimenting", "specifying")
+    no_result = ENDED_HERE if phase == "specifying" else NOT_REACHED
+    why = STOPS[reason]
+    out = [STOPPED_TITLE, "", F_STOPPED.format(phase=phase, reason=reason, why=why), ""]
+    out += [INTRO, F_ENGAGEMENT.format(id=engagement_id), "", *_asked(state)]
+    out += [HEADINGS[3], "", no_result, "", HEADINGS[4], "", no_result, ""]
+    if reported:
+        out += _found(state, report, (CLAIMS,), lambda ident: [])
+    else:
+        out += [HEADINGS[5], "", ENDED_HERE if phase == "scouting" else NOT_REACHED, ""]
+    out += [HEADINGS[9], "", NOT_REACHED] if phase == "interviewing" else _coverage(report)
+    out += ["", HEADINGS[10], ""]
+    if base is None:
+        out.append(NOT_REACHED)
+    elif proposed is None or measured is None:
+        out += [_result("Baseline", base)]
+        out += [F_FINGERPRINT.format(label="Baseline", sha=base.fingerprint), _question_set(state)]
+        out += ["", ENDED_HERE]
+    else:
+        out += _experiment(state, base, proposed, measured)
+    out += ["", HEADINGS[11], "", no_result, "", HEADINGS[12], ""]
+    out += [LIMITATIONS[1]] * reported + [LIMITATIONS[2]] * (measured is not None)
+    out += [*LIMITATIONS[3:], "", *_provenance(state)]
     return "\n".join(out) + "\n"

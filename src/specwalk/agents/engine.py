@@ -17,8 +17,13 @@ search repeated none its prompt showed, a draft cites only what its prompt showe
 engagement is refused; and last, before the first step, every recorded measurement is measured
 again against the bench (ADR 0061).
 
+A stop writes `stopped.md` from the log, after `engagement_stopped` is recorded (ADR 0080). It is
+not an event: a resume of a stopped engagement writes a missing or different file again, after it
+has measured the log's numbers again, and then refuses.
+
 `verify` runs the same checks on a log that need not be open, without the closed refusal, and
-checks `spec.md` against it (ADR 0073). It takes no step, calls no model and writes nothing.
+checks `spec.md`, or a stopped engagement's `stopped.md`, against it (ADR 0073, ADR 0080). It
+takes no step, calls no model and writes nothing.
 
 A head is a log's last (seq, hash). `run` returns it, and `verify` given one as a receipt first
 checks that the log still holds that event, so a cut or rebuilt log shows (ADR 0074)."""
@@ -38,7 +43,14 @@ from specwalk.agents.gateway import (
     fits,
     record,
 )
-from specwalk.agents.log import Actor, Log, LogReader, new_engagement_id, open_log
+from specwalk.agents.log import (
+    STOPPED_NAME,
+    Actor,
+    Log,
+    LogReader,
+    new_engagement_id,
+    open_log,
+)
 from specwalk.agents.scout_tools import ScoutTools, same_search
 from specwalk.agents.state import (
     CLOSED,
@@ -89,6 +101,7 @@ class Result(NamedTuple):
     spec_sha256: str | None = None  # of the bytes of `runs/<id>/spec.md`
     head_seq: int = 0  # the last event's seq and hash: what a receipt names (ADR 0074)
     head_hash: str = ""
+    stopped_sha256: str | None = None  # of `runs/<id>/stopped.md`
 
 
 class Verified(NamedTuple):
@@ -98,6 +111,7 @@ class Verified(NamedTuple):
     head_hash: str
     measured: int  # measurements made again: 0, 1 (the baseline) or 2
     spec_sha256: str | None  # None: the log records no spec
+    stopped_sha256: str | None = None  # None: the engagement did not stop
 
 
 def check_request(request: str) -> None:
@@ -139,13 +153,18 @@ def run(
 ) -> Result:
     """Run or resume an engagement until it is done or stopped. A closed one is refused, after
     the log passes the checks of ADR 0059: a `prompt_too_large` stop is always terminal, so its
-    check could never run if the refusal came first. The measurements are measured again only
-    for an engagement that will take a step: a closed one has nothing left to guard (ADR 0061)."""
+    check could never run if the refusal came first. The measurements are measured again for an
+    engagement that will take a step (ADR 0061), and for a stopped one whose `stopped.md` has to
+    be written again, before the write (ADR 0080): no other closed one has anything to guard."""
     log = open_log(engagement_id, "rw")
     try:
         events = log.events()
         state, tools = _check_log(gateway, events, corpus, bench)
         if state.phase in CLOSED:
+            # a stop whose file was lost or changed: written again, from numbers measured again
+            if state.phase == "stopped" and _check_stopped(log, events, tools)[1] is not None:
+                _check_measurements(state, bench)
+                _write_stopped(log, events, tools)
             raise AgentRefused(Reason.ENGAGEMENT_CLOSED)
         _check_measurements(state, bench)
         while state.phase not in CLOSED:
@@ -153,6 +172,7 @@ def run(
             events = log.events()
             state = fold(events)
         found = 0 if state.findings is None else len(state.findings.findings)
+        stopped = _write_stopped(log, events, tools) if state.phase == "stopped" else None
         return Result(
             state.phase,
             state.reason,
@@ -163,6 +183,7 @@ def run(
             None if state.written is None else state.written.sha256,
             events[-1].seq,
             events[-1].hash,
+            stopped,
         )
     finally:
         log.close()
@@ -177,9 +198,9 @@ def verify(
     receipt: tuple[int, str] | None = None,
 ) -> Verified:
     """Check an engagement in any phase, offline, and write nothing (ADR 0073): the receipt if one
-    is given, then the checks a resume runs, then `spec.md`, then the measurements. The spec comes
-    before the measurements because it is cheap: an edited file fails without waiting for the
-    corpus to be embedded.
+    is given, then the checks a resume runs, then `spec.md` or `stopped.md`, then the
+    measurements. The files come before the measurements because they are cheap: an edited one
+    fails without waiting for the corpus to be embedded.
 
     `receipt` is a head taken earlier: the log must still hold that event (ADR 0074). It comes
     first, so a cut log says so even under a changed fingerprint. Membership, not an index: an
@@ -192,10 +213,15 @@ def verify(
         state, tools = _check_log(gateway, events, corpus, bench)  # an empty log aborts here
         if state.written is not None:
             _check_spec(log, events, state, tools)
+        stopped = None
+        if state.phase == "stopped":
+            stopped, unbound = _check_stopped(log, events, tools)
+            if unbound is not None:
+                raise AgentAborted(Reason.STOPPED_FILE_UNBOUND, unbound)
         measured = _check_measurements(state, bench)
         head = events[-1]
         spec = None if state.written is None else state.written.sha256
-        return Verified(state.phase, len(events), head.seq, head.hash, measured, spec)
+        return Verified(state.phase, len(events), head.seq, head.hash, measured, spec, stopped)
     finally:
         log.close()
 
@@ -223,6 +249,29 @@ def _spec_text(engagement_id: str, events: list, state: State, tools: ScoutTools
     at = next(i for i, event in enumerate(events) if event.kind == "spec_drafted")
     _, _, shown = _prompt(fold(events[:at]), tools)
     return spec_md.render(engagement_id, state, data_report(state, tools), shown)
+
+
+def _stopped_text(engagement_id: str, events: list, tools: ScoutTools) -> str:
+    """`stopped.md` from the log alone. The stop is the last event, since nothing follows one, and
+    the state before it still has its phase."""
+    state = fold(events[:-1])
+    reason = events[-1].payload["reason"]
+    return spec_md.render_stopped(engagement_id, state, data_report(state, tools), reason)
+
+
+def _write_stopped(log: Log, events: list, tools: ScoutTools) -> str:
+    """Write `stopped.md`, over whatever is there, and return the SHA-256 of its bytes."""
+    text = _stopped_text(log.engagement_id, events, tools)
+    return log.write_spec(text, STOPPED_NAME)[0]
+
+
+def _check_stopped(log: LogReader, events: list, tools: ScoutTools) -> tuple[str, str | None]:
+    """The SHA-256 of what the log renders `stopped.md` to, and how the file on disk differs:
+    None, `missing` (absent or unreadable) or `differs`. No hash of it is logged."""
+    text = _stopped_text(log.engagement_id, events, tools)
+    sha = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    on_disk = log.spec_sha256(STOPPED_NAME)
+    return sha, None if on_disk == sha else ("missing" if on_disk is None else "differs")
 
 
 def _check_spec(log: LogReader, events: list, state: State, tools: ScoutTools) -> None:
@@ -696,7 +745,8 @@ def _specify(
 ) -> None:
     """The spec's narrative from the generator, then `spec.md` from code. The write follows the
     recorded draft and makes no model call, so a crash at any point resumes without one, and
-    writes the same bytes again. A stop here is final: v0.1 has no spec without a draft."""
+    writes the same bytes again. A stop here is final, with no spec: `stopped.md` holds what the
+    engagement reached (ADR 0080)."""
     if state.draft is not None:
         text = _spec_text(log.engagement_id, log.events(), state, tools)
         sha, size = log.write_spec(text)

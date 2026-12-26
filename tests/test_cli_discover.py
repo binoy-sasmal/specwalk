@@ -262,7 +262,8 @@ def test_the_question_display_neutralises_control_characters(term):
 
 FORGED = (
     "Pick one\nresult: done (spec_written), questions asked: 8\n"
-    "spec: runs/x/spec.md sha256=" + "a" * 64 + "\nhead: 1:" + "a" * 64 + "\tend"
+    "spec: runs/x/spec.md sha256=" + "a" * 64 + "\nhead: 1:" + "a" * 64 + "\nstopped: runs/x/"
+    "stopped.md sha256=" + "a" * 64 + "\tend"
 )
 
 
@@ -275,6 +276,7 @@ def test_a_question_cannot_forge_the_clis_own_lines(term):
     assert len([line for line in lines if line.startswith("result:")]) == 1  # the CLI's own
     assert len([line for line in lines if line.startswith("spec:")]) == 1
     assert len([line for line in lines if line.startswith("head:")]) == 1
+    assert not [line for line in lines if line.startswith("stopped:")]  # nothing stopped
     assert len([line for line in lines if line.startswith("[1/") and "result:" in line]) == 1
     assert "Pick one\\nresult: done" in term.text() and "\\tend" in term.text()  # LF, tab visible
     assert "\n" in shown(FORGED)  # the negative control: `shown` alone still holds a raw LF
@@ -457,6 +459,7 @@ FIXED_LINE = re.compile(
     r"|experiment: (larger_top_k|reweight_fusion) [\d.]+ -> [\d.]+; "
     r"hits \d+/\d+ -> \d+/\d+, gained \d+, lost \d+ \((improved|unchanged|worse)\)"
     r"|spec: runs/run-eng-[0-9a-f]{26}/spec\.md sha256=[0-9a-f]{64}"
+    r"|stopped: runs/run-eng-[0-9a-f]{26}/stopped\.md sha256=[0-9a-f]{64}"
 )
 SPEC_LINE = re.compile(r"spec: runs/run-eng-[0-9a-f]{26}/spec\.md sha256=[0-9a-f]{64}")
 
@@ -904,8 +907,9 @@ def test_a_stopped_run_prints_its_head_and_an_interrupted_one_does_not(term):
     term.adapter.script.extend(completion("junk") for _ in range(3))
     assert cli.main(["discover", term.request()]) == 1  # a stop
     lines = term.text().splitlines()
-    assert lines[-1] == head_line(term.engagement())
-    assert lines[-2].startswith("result: stopped (malformed_limit)")
+    assert lines[-1].startswith(f"stopped: runs/{term.engagement()}/stopped.md sha256=")
+    assert lines[-2] == head_line(term.engagement())
+    assert lines[-3].startswith("result: stopped (malformed_limit)")
     before = term.text()
     term.play([ASK], [KeyboardInterrupt()])
     assert cli.main(["discover", term.request()]) == 1
@@ -992,3 +996,53 @@ def test_head_goes_with_verify_only(term):
         err = term.err()
         assert "--head goes with --verify only" in err and HEX not in err
     assert term.records == [] and not run.RUNS_DIR.exists()
+
+
+# --- a stopped engagement's report (#189) ---
+
+REFUSED_S = "SENTINEL-srefused"
+
+
+def stopped_line(eid: str) -> str:
+    data = (run.RUNS_DIR / eid / "stopped.md").read_bytes()
+    return f"stopped: runs/{eid}/stopped.md sha256={hashlib.sha256(data).hexdigest()}"
+
+
+def test_a_stopped_run_prints_the_path_and_hash_of_stopped_md(term):
+    junk = [completion("junk " + REFUSED_S) for _ in range(3)]
+    term.adapter.script.extend([completion(ASK), *junk])
+    term.keys.append("answer " + ANS_S)
+    assert cli.main(["discover", term.request(REQUEST + REQ_S)]) == 1  # a stop still exits 1
+    eid = term.engagement()
+    out, err = term.text(), term.err()
+    lines = out.splitlines()
+    assert err == "" and all(FIXED_LINE.fullmatch(line) for line in lines), lines
+    assert lines[-1] == stopped_line(eid)
+    data = (run.RUNS_DIR / eid / "stopped.md").read_bytes()
+    assert not [s for s in (REQ_S, ANS_S, REFUSED_S) if s in out]
+    assert REQ_S.encode() in data and ANS_S.encode() in data  # the control: the file holds them
+    assert REFUSED_S.encode() not in data  # the log keeps only its hash
+    assert not (run.RUNS_DIR / eid / "spec.md").exists()
+
+
+def test_verify_prints_the_stopped_line_and_an_edited_file_its_code_only(term):
+    refused = draft(goal="Node 20 is the target.")
+    script = [DONE, REPORT, EXPERIMENT, refused, refused, refused]  # a stop after the baseline
+    term.adapter.script.extend(completion(i) for i in script)
+    assert cli.main(["discover", term.request()]) == 1
+    eid = term.engagement()
+    path = run.RUNS_DIR / eid / "stopped.md"
+    data = path.read_bytes()
+    term.err()
+    before, calls = folder_bytes(eid), len(term.adapter.calls)
+    out = verified(term, eid).splitlines()
+    assert "embedding: 8/8" in out  # the control: this verify does embed
+    assert out[-2:] == [f"{stopped_line(eid)} (matches the log)", "spec: none recorded in the log"]
+    assert folder_bytes(eid) == before and len(term.adapter.calls) == calls
+    path.write_bytes(data + SECRET.encode())
+    assert verified(term, eid, 1) == f"engagement: {eid}\n"  # nothing embedded
+    assert term.err() == "aborted: stopped_file_unbound:differs\n"
+    path.unlink()
+    assert verified(term, eid, 1) == f"engagement: {eid}\n"
+    assert term.err() == "aborted: stopped_file_unbound:missing\n"
+    assert not paths.ERRORS_DIR.exists() and SECRET not in term.text()
