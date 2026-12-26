@@ -254,7 +254,10 @@ def test_the_console_holds_fixed_text_ids_counts_and_shown_questions(term):
 
 
 def test_the_question_display_neutralises_control_characters(term):
-    term.play(['{"action": "ask", "question": "Use \\u001b[31mred?"}', DONE, REPORT], ["a"])
+    term.play(
+        ['{"action": "ask", "question": "Use \\u001b[31mred?", "topic": "other"}', DONE, REPORT],
+        ["a"],
+    )
     assert cli.main(["discover", term.request()]) == 0
     text = term.text()
     assert "\\u001b[31mred?" in text and "\x1b" not in text
@@ -269,7 +272,9 @@ FORGED = (
 
 def test_a_question_cannot_forge_the_clis_own_lines(term):
     # audit A08: `shown` keeps LF and tab, so a question could end a line and start a `result:` one
-    term.play([json.dumps({"action": "ask", "question": FORGED}), DONE, REPORT], ["a"])
+    term.play(
+        [json.dumps({"action": "ask", "question": FORGED, "topic": "other"}), DONE, REPORT], ["a"]
+    )
     assert cli.main(["discover", term.request()]) == 0
     lines = term.text().splitlines()
     assert len([line for line in lines if line.startswith("[1/")]) == 1  # the question: one line

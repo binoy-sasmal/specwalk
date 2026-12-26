@@ -655,7 +655,7 @@ PLANTS = {
         ev(
             "interviewer",
             "question_asked",
-            {"question_id": "q1", "question": "Q?", "output_sha256": H},
+            {"question_id": "q1", "question": "Q?", "topic": "other", "output_sha256": H},
             f"{sc(0)}:proposal",
         ),
     ],
@@ -812,7 +812,9 @@ def test_the_body_reaches_the_model_and_never_the_log(monkeypatch):
     assert_no_sentinel(BODY, folder=run.RUNS_DIR)
     # the check bites: a payload that held the body would fail the folder scan
     log = open_log(eid, "rw")
-    planted = state.QuestionAsked(question_id="q9", question=f"leak {BODY}", output_sha256=H)
+    planted = state.QuestionAsked(
+        question_id="q9", question=f"leak {BODY}", topic="other", output_sha256=H
+    )
     engine.record(log, "plant", Actor.STAKEHOLDER, "question_asked", planted)
     log.close()
     with pytest.raises(AssertionError):
@@ -1076,12 +1078,11 @@ def test_the_interviewer_at_maximum_inputs_fits_its_cap():
     pairs = tuple(("q" * 500, "a" * state.ANSWER_MAX) for _ in range(7))
     view = interviewer.View("r" * state.REQUEST_MAX, pairs, 1, 2)
     size = gateway_module.prompt_chars(interviewer.messages(view))
-    assert size <= gateway_module.MAX_PROMPT_CHARS["interviewer"]
+    assert size == 10_351 <= gateway_module.MAX_PROMPT_CHARS["interviewer"]
     eight = interviewer.View("r" * state.REQUEST_MAX, (*pairs, pairs[0]), 0, 2)
-    assert (
-        gateway_module.prompt_chars(interviewer.messages(eight))
-        <= (gateway_module.MAX_PROMPT_CHARS["interviewer"])
-    )  # the budget's 8 questions: a ninth is never asked
+    size = gateway_module.prompt_chars(interviewer.messages(eight))
+    assert size == 11_361 <= gateway_module.MAX_PROMPT_CHARS["interviewer"]
+    # the budget's 8 questions: a ninth is never asked
 
 
 # --- audit A14 for the scout: a resume rebuilds the prompt, tool results included (ADR 0059) ---

@@ -821,6 +821,26 @@ def test_a_log_from_before_the_status_lines_aborts_on_templates(monkeypatch, sta
         assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
 
 
+@pytest.mark.parametrize("started_under", ["spec-md-v7", None])
+def test_a_log_from_before_topics_aborts_on_templates(monkeypatch, started_under):
+    with monkeypatch.context() as patch:
+        if started_under is not None:
+            patch.setattr(spec_md, "SPEC_RENDER_VERSION", started_under)
+        eid, gateway, _ = begin(monkeypatch, KeyboardInterrupt())
+        assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    # past the models, which require the topic now
+    old = state.QuestionAsked.model_construct(question_id="q1", question="Q?", output_sha256=H)
+    forge(eid, ("interviewer:interviewing:0:proposal", "interviewer", "question_asked", old))
+    assert "topic" not in events_of(eid)[-1].payload
+    want = (
+        "event_malformed:missing_field"
+        if started_under is None
+        else "engagement_fingerprint_mismatch:templates"
+    )
+    for call in (go, verify):
+        assert str(raised(call, gateway, eid)) == want
+
+
 # --- a requirement cites the owner's request and answers (#188) ---
 
 ASKED = [ASK, ASK, *TWO, EXPERIMENT]  # two questions, then findings f1 and f2
@@ -831,6 +851,13 @@ def answered(monkeypatch, *script):
     eid, gateway, adapter = begin(monkeypatch, *ASKED, *script)
     result = go(gateway, eid, ask=Stakeholder("First.", "Second."))
     return eid, gateway, adapter, result
+
+
+def test_a_finished_run_with_questions_shows_their_topics_and_verifies(monkeypatch):
+    eid, gateway, _, result = answered(monkeypatch, draft("f1"))
+    text = spec_path(eid).read_text(encoding="utf-8")
+    assert result.phase == "done" and "- Topic 2 (the interviewer model's label): other" in text
+    assert verify(gateway, eid).spec_sha256 == result.spec_sha256
 
 
 def refusals_of(eid: str) -> list:

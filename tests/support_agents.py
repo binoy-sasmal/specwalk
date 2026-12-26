@@ -19,7 +19,7 @@ from specwalk.rag.diagnostics import BASELINE, make_bench
 from specwalk.rag.retrieve import FakeEmbedder
 
 REQUEST = "We want Lanternfile to suggest sensible defaults for new teams."
-ASK = '{"action": "ask", "question": "Which teams will use it first?"}'
+ASK = '{"action": "ask", "question": "Which teams will use it first?", "topic": "other"}'
 DONE = '{"action": "done"}'
 BAD = "not json at all"
 REPORT = '{"action": "report", "findings": []}'

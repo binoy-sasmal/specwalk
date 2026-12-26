@@ -479,6 +479,7 @@ def _interview(
             asked = QuestionAsked(
                 question_id=f"q{state.questions_asked + 1}",
                 question=proposal.question,
+                topic=proposal.topic,
                 output_sha256=outcome.output_sha256,
             )
             record(log, f"{step}:proposal", Actor.INTERVIEWER, "question_asked", asked)

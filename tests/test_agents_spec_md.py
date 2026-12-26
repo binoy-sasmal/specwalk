@@ -51,8 +51,8 @@ HOSTILE = (
 ONE_LINE = "# Forged ![x](https://example.invalid/SENTINEL) <img src=x> ``` [l](u) *b* _i_ ~s~ | |"
 
 
-def ask(question: str) -> str:
-    return json.dumps({"action": "ask", "question": question})
+def ask(question: str, topic: str = "other") -> str:
+    return json.dumps({"action": "ask", "question": question, "topic": topic})
 
 
 class Run:
@@ -60,17 +60,19 @@ class Run:
 
     def __init__(self, monkeypatch, *, request=REQUEST, question="Who?", answer="Us.", claim="c",
                  goal="Suggest defaults.", text="Offer a set.", open_question="Which teams?",
-                 findings=None, query=None):  # fmt: skip
+                 findings=None, query=None, asks=None):  # fmt: skip
         found = findings or [evidence(R0, claim=claim), gap("t1"), contradiction(R0, R1)]
         cites = {"text": text, "findings": ["f1", "f2", "f3"][: len(found)], "stated_in": []}
         spec = json.dumps(
             {"goal": goal, "requirements": [cites], "open_questions": [open_question]}
         )
         searches = [search("quietHours")] + ([] if query is None else [search(query)])
-        script = [ask(question), DONE, *searches, report(*found), EXPERIMENT, spec]
-        gateway = make_gateway(monkeypatch, scripted(*script))
+        asks = [ask(question)] if asks is None else asks
+        script = [*asks, DONE, *searches, report(*found), EXPERIMENT, spec]
+        self.gateway = gateway = make_gateway(monkeypatch, scripted(*script))
         self.eid = engine.start(gateway, request, corpus=CORPUS, bench=BENCH)
-        self.result = engine.run(gateway, self.eid, Stakeholder(answer), corpus=CORPUS, bench=BENCH)
+        answers = Stakeholder(*[answer] * len(asks))
+        self.result = engine.run(gateway, self.eid, answers, corpus=CORPUS, bench=BENCH)
         log = open_log(self.eid, "ro")
         try:
             self.events = log.events()
@@ -154,6 +156,92 @@ def invented(run: Run, candidate_hits: int = 9):
     return state, DataReport(coverage=coverage, findings=run.report.findings)
 
 
+# --- the topic of each question, and the named topics with none (#190) ---
+
+NAMED = ("workflow", "baseline", "costly_error", "decision", "evidence")  # all but `other`
+MEANS = {
+    "workflow": "how the work is done today",
+    "baseline": "how long, how often or how well it is done today",
+    "costly_error": "the mistake that would do the most harm",
+    "decision": "the build decision being considered",
+    "evidence": "what would change the build decision",
+    "other": "anything else",
+}
+BASELINE_MEANS = MEANS["baseline"]
+TOPIC_1 = "- Topic 1 (the interviewer model's label): "
+OTHER_LINE = f"{TOPIC_1}other (anything else)"
+UNFILED = "- Named topics no question was filed under: "
+
+
+def unfiled(*topics: str) -> str:
+    return UNFILED + ("; ".join(f"{t} ({MEANS[t]})" for t in topics) or "None.")
+
+
+def interview(text: str) -> list[str]:
+    return [x for x in text.split("## Interview\n")[1].split("## Goal")[0].split("\n") if x]
+
+
+def test_each_question_shows_its_topic_and_the_rest_are_listed(monkeypatch):
+    asks = [ask("Which error?", "costly_error"), ask("Who does it?", "workflow")]
+    run = Run(monkeypatch, asks=asks)
+    got = interview(run.on_disk().decode("utf-8"))
+    assert got[1:6] == [
+        "- Question 1 (asked by the interviewer model):",
+        "> Which error?",
+        f"{TOPIC_1}costly_error (the mistake that would do the most harm)",
+        "- Answer 1 (typed by the owner):",
+        "> Us.",
+    ]
+    assert got[8] == (
+        "- Topic 2 (the interviewer model's label): workflow (how the work is done today)"
+    )
+    assert got[-2:] == [spec_md.TOPIC_NOTE, unfiled("baseline", "decision", "evidence")]
+    verified = engine.verify(run.gateway, run.eid, corpus=CORPUS, bench=BENCH)
+    assert verified.spec_sha256 == run.result.spec_sha256
+
+
+def test_an_interview_with_no_question_lists_every_named_topic(monkeypatch):
+    got = interview(Run(monkeypatch, asks=[]).render())
+    assert got == [spec_md.NO_QUESTION, spec_md.TOPIC_NOTE, unfiled(*NAMED)]
+
+
+def test_other_is_shown_but_never_listed_and_all_five_give_none(monkeypatch):
+    assert interview(Run(monkeypatch).render())[-1] == unfiled(*NAMED)
+    every = Run(monkeypatch, asks=[ask("Q?", topic) for topic in NAMED])  # the control
+    assert interview(every.render())[-1] == UNFILED + "None."
+
+
+def in_a_quote(text: str, line: str) -> bool:
+    depth = 0
+    for token in parse_markdown(text):
+        depth += {"blockquote_open": 1, "blockquote_close": -1}.get(token.type, 0)
+        if token.type == "inline" and line in token.content:
+            return depth > 0
+    raise AssertionError("the line is in no paragraph")
+
+
+def test_the_topic_note_is_not_part_of_the_owners_quoted_answer(monkeypatch):
+    text = Run(monkeypatch).render()
+    assert not in_a_quote(text, spec_md.TOPIC_NOTE)
+    glued = text.replace("\n\n" + spec_md.TOPIC_NOTE, "\n" + spec_md.TOPIC_NOTE)
+    assert glued != text and in_a_quote(glued, spec_md.TOPIC_NOTE)  # the control: the blank line
+
+
+def test_topics_that_do_not_match_the_answers_abort(monkeypatch):
+    run = Run(monkeypatch)
+    for plant in ((), ("other", "other")):
+        with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
+            run.render(run.before._replace(topics=plant))
+    assert run.render()  # the control
+
+
+def test_the_topic_texts_are_fingerprinted():
+    for line in (spec_md.TOPIC_NOTE, spec_md.F_NAMED, spec_md.F_TOPIC, spec_md.F_UNASKED):
+        assert line in spec_md.TEMPLATE
+    for topic, meaning in MEANS.items():
+        assert f"{topic} ({meaning})" in spec_md.TEMPLATE
+
+
 def test_every_number_comes_from_the_records(monkeypatch):
     run = Run(monkeypatch)
     state, data = invented(run)
@@ -189,7 +277,7 @@ def test_digits_sit_only_in_code_written_lines_or_in_quoted_and_requirement_line
     allowed = r"^(> |- (Documents|Blocks|Tool|Change|Baseline|Candidate|Questions|Gained|Lost|"
     allowed += r"Verdict|Question set|"
     allowed += r"Corpus|Request|Spec draft|Render|Engagement|R\d+ cites|f\d+ (\(|status|search)|"
-    allowed += r"Question \d|"
+    allowed += r"Question \d|Topic \d|"
     allowed += r"Answer \d|R\d+:))"
     for line in text.split("\n"):
         if re.search(r"\d", line) and line not in spec_md.TEMPLATE:
@@ -654,9 +742,10 @@ def test_a_stop_in_each_phase_renders_exactly_what_was_reached(monkeypatch, phas
         spec_md.F_ENGAGEMENT.format(id=run.eid),
     ]
     assert got["## Request"] == [spec_md.YOURS, "> " + REQUEST]
-    asked = [spec_md.INTERVIEW, spec_md.F_QUESTION.format(n=1), "> Who?"]
+    asked = [spec_md.INTERVIEW, spec_md.F_QUESTION.format(n=1), "> Who?", OTHER_LINE]
     asked += [spec_md.F_ANSWER.format(n=1), "> Us."]
-    assert got["## Interview"] == ([spec_md.NO_QUESTION] if phase == "interviewing" else asked)
+    expected = [spec_md.NO_QUESTION] if phase == "interviewing" else asked
+    assert got["## Interview"] == [*expected, spec_md.TOPIC_NOTE, unfiled(*NAMED)]
     for heading in ("## Goal", "## Requirements", "## Open questions"):
         assert got[heading] == no_result
 
@@ -718,6 +807,16 @@ def test_a_stop_in_each_phase_renders_exactly_what_was_reached(monkeypatch, phas
     assert "status:" not in text and "Spec draft" not in text
     assert (spec_md.EXPERIMENT_NOTE in text) == (phase == "specifying")
     assert (spec_md.CLAIMS in text) == listed
+
+
+def test_a_stop_in_the_interview_after_a_question_shows_its_topic(monkeypatch):
+    run = Stopped(monkeypatch, ask("Who?", "baseline"), BAD, BAD, BAD)
+    assert run.state.phase == "interviewing"
+    text = run.render()
+    assert run.on_disk() == text.encode("utf-8")
+    got = headed(text)["## Interview"]
+    assert f"{TOPIC_1}baseline ({BASELINE_MEANS})" in got
+    assert got[-2:] == [spec_md.TOPIC_NOTE, unfiled("workflow", *NAMED[2:])]
 
 
 def test_a_report_with_no_findings_keeps_none_under_each_kind(monkeypatch):

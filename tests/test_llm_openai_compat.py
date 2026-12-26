@@ -162,6 +162,22 @@ def test_the_strict_form_of_the_scout_schema_is_the_one_that_was_tested_live():
     }
 
 
+def test_the_strict_form_of_the_interviewer_schema():
+    string, null = {"type": "string"}, {"type": "null"}
+    names = ["workflow", "baseline", "costly_error", "decision", "evidence", "other"]
+    topic = {"type": "string", "enum": names}
+    assert openai_compat._strict(interviewer.Proposal.model_json_schema()) == {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["ask", "done"]},
+            "question": {"anyOf": [string, null]},
+            "topic": {"anyOf": [topic, null]},
+        },
+        "required": ["action", "question", "topic"],
+        "additionalProperties": False,
+    }
+
+
 def test_a_whole_number_or_a_decimal_goes_out_as_one_number():
     """Groq refuses the union: `integer_number_overlap` (seen live, #202)."""
     strict = openai_compat._strict(experiment.Proposal.model_json_schema())

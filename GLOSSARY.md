@@ -225,6 +225,10 @@ The one outcome an arm records per case: an answer, or `no_output` after the ret
 One discovery run for one stakeholder: a request in, an interview, a scouting pass, at most one typed experiment and a spec out. Its handle is `run-eng-` and 26 hex digits, and everything it did is in one event log (ADR 0050). One that stops has no spec, and leaves a stopped report.
 _Avoid_: Session, run (a run is a RAG run)
 
+**Interview topic**:
+The interviewer model's own label for a question, from a closed list: `workflow`, `baseline`, `costly_error`, `decision`, `evidence` or `other`. It is not checked, and it does not show that the topic was covered. Code lists the named topics no question was filed under (ADR 0081).
+_Avoid_: A scout's search topic
+
 **Spec**:
 `runs/<engagement_id>/spec.md`, written by `Log.write_spec` once an engagement's experiment is measured. Code writes every number, locator, fingerprint and hash of it from the log; the generator model writes only the goal, the requirements and the open questions, which are labelled as not checked. It is not the section 11 evaluation and makes no research claim (ADR 0056).
 

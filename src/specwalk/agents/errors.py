@@ -7,7 +7,7 @@ the other (the architecture test): one definition, so the two can't drift (ADR 0
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field
 
@@ -16,7 +16,9 @@ from specwalk.rag.config import STRICT, canonical_json, validated
 __all__ = [
     "DETAILS",
     "STRICT",
+    "TOPICS",
     "Question",
+    "Topic",
     "AgentAborted",
     "AgentRefused",
     "Reason",
@@ -33,6 +35,17 @@ def _nonblank(text: str) -> str:
 
 # the interviewer's question, as proposed and as logged: 1 to 500 characters, not blank
 Question = Annotated[str, Field(min_length=1, max_length=500), AfterValidator(_nonblank)]
+
+# the topics a question can be filed under, and what each means: the prompt and the report use both
+Topic = Literal["workflow", "baseline", "costly_error", "decision", "evidence", "other"]
+TOPICS: Mapping[Topic, str] = {
+    "workflow": "how the work is done today",
+    "baseline": "how long, how often or how well it is done today",
+    "costly_error": "the mistake that would do the most harm",
+    "decision": "the build decision being considered",
+    "evidence": "what would change the build decision",
+    "other": "anything else",
+}
 
 
 class Reason(StrEnum):
