@@ -344,6 +344,7 @@ def test_no_findings_give_none_and_a_requirement_with_no_citation_is_labelled(mo
     assert spec_md.INTERVIEW not in text and "from the interview" not in text
     asked = Run(monkeypatch).render()  # the control: one question was asked
     assert spec_md.INTERVIEW in asked and spec_md.NO_QUESTION not in asked
+    assert spec_md.NO_CITE not in asked  # findings and no source
 
 
 # --- what became of each finding, and what a gap rests on (#187) ---

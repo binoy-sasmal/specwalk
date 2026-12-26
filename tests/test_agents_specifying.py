@@ -886,7 +886,9 @@ def test_with_no_answers_only_the_request_can_be_cited(monkeypatch):
     eid, gateway, _ = begin(monkeypatch, *script)
     assert go(gateway, eid).phase == "done"
     assert [e.payload["code"] for e in refusals_of(eid)] == ["answer_unknown"]
-    assert "- R1 cites the request\n" in spec_path(eid).read_text(encoding="utf-8")
+    text = spec_path(eid).read_text(encoding="utf-8")
+    assert "- R1 cites the request\n" in text
+    assert spec_md.NO_CITE not in text  # a source and no finding
 
 
 def test_an_unknown_finding_is_reported_before_an_unknown_answer(monkeypatch):
