@@ -37,5 +37,5 @@ This is a small sample on one interview, and the cause is inferred. The note is 
 ## Consequences
 
 - **A refused report is not explained.** With no call left, the next prompt is the same as the last one, so the model isn't told that its report was refused or why. At most four scout calls remain after eight tool calls.
-- **The prompt is 228 characters longer when the report is due.** Near the cap, one result fewer may show in full, or a run that fitted before may stop `prompt_too_large`, which is terminal. With the largest request and answers and no tool result, it is 11,879 of 12,000 characters, which a test pins. With the headers of eight results it was already over the cap: 12,008 for the shortest headers before this change, 12,236 with it.
+- **The prompt is up to 228 characters longer when the report is due.** Near the cap, one result fewer may show in full, or a run that fitted before may stop `prompt_too_large`, which is terminal. With the largest request and answers and no tool result, it is 11,879 of 12,000 characters, which a test pins. With the headers of eight listings it was 12,008 before this change and is 12,236 with it.
 - Logs from before this change no longer resume or verify: `engagement_fingerprint_mismatch:templates`.
