@@ -134,7 +134,7 @@ The last line is `spec: none recorded in the log` if the log records no spec, ev
 
 **What a pass does not prove.** That no events were cut off the end of the log. That nobody rebuilt the whole hash chain with altered but consistent text of yours or of a model. That any model text is true.
 
-**The same setup is needed.** Verify with the build, corpus, question file (`demo/questions.jsonl` as committed for the run), prompt caps, model registry and embedder that wrote the log, or it aborts with `aborted: engagement_fingerprint_mismatch:<field>`. A change to the fold or the renderer without a version bump also shows as `aborted: event_malformed:invalid_value`, and so can an honest log on other hardware or another ONNX version, where a near-tie flips (ADR 0061).
+**The same setup is needed.** Verify with the build, corpus, question file (`demo/questions.jsonl` as committed for the run), prompt caps, model registry and embedder that wrote the log, or it aborts with `aborted: engagement_fingerprint_mismatch:<field>`. A change to the fold or the renderer without a version bump also shows as `aborted: event_malformed:invalid_value`, and so can an honest log on other hardware, where a near-tie flips (ADR 0061).
 
 **Cost.** One embedding pass over the corpus, about six and a half minutes in the demo run on the owner's PC.
 
