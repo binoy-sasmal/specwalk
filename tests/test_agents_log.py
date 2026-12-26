@@ -120,7 +120,7 @@ def test_a_detail_outside_the_closed_map_is_a_bug_and_echoes_nothing(reason, det
 
 def test_the_detail_map_is_closed_and_covers_every_corrupt_detail():
     assert errors.DETAILS[Reason.EVENT_LOG_CORRUPT] == frozenset(
-        {"chain", "sequence", "schema", "schema_version", "engagement", "meta"}
+        {"chain", "sequence", "schema", "schema_version", "engagement", "meta", "head"}
     )
     assert set(errors.DETAILS) <= set(Reason)
     assert len({r.value for r in Reason}) == len(Reason)

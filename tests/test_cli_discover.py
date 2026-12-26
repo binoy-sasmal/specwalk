@@ -32,6 +32,7 @@ from support_agents import (
     search,
 )
 from support_git import commit
+from test_agents_log import raw
 
 from specwalk import attempts, cli, embedding, paths
 from specwalk.agents import engine
@@ -174,6 +175,20 @@ def term(capsys, monkeypatch, tmp_path, connections):  # noqa: F811
     return Terminal(capsys, monkeypatch, tmp_path)
 
 
+def events_of(eid: str) -> list:
+    reader = engine.open_log(eid, "ro")
+    try:
+        return reader.events()
+    finally:
+        reader.close()
+
+
+def head_line(eid: str, at: int = -1) -> str:
+    """The `head:` line of one logged event, read from the log itself."""
+    event = events_of(eid)[at]
+    return f"head: {event.seq}:{event.hash}"
+
+
 def test_discover_runs_an_interview_to_the_end(term):
     term.play([ASK, DONE, REPORT], ["unknown"])
     assert cli.main(["discover", term.request()]) == 0
@@ -184,6 +199,7 @@ def test_discover_runs_an_interview_to_the_end(term):
         "[1/8] Which teams will use it first?",
         "embedding: 8/8",  # the corpus's blocks, once: the candidate reuses them
         "result: done (spec_written), questions asked: 1, tool calls: 0, findings: 0",
+        head_line(term.engagement()),
         "experiment: larger_top_k 5 -> 8; hits 3/3 -> 3/3 (unchanged)",
         lines[-1],  # the spec line: its own test checks the hash
     ]
@@ -246,7 +262,7 @@ def test_the_question_display_neutralises_control_characters(term):
 
 FORGED = (
     "Pick one\nresult: done (spec_written), questions asked: 8\n"
-    "spec: runs/x/spec.md sha256=" + "a" * 64 + "\tend"
+    "spec: runs/x/spec.md sha256=" + "a" * 64 + "\nhead: 1:" + "a" * 64 + "\tend"
 )
 
 
@@ -258,6 +274,7 @@ def test_a_question_cannot_forge_the_clis_own_lines(term):
     assert len([line for line in lines if line.startswith("[1/")]) == 1  # the question: one line
     assert len([line for line in lines if line.startswith("result:")]) == 1  # the CLI's own
     assert len([line for line in lines if line.startswith("spec:")]) == 1
+    assert len([line for line in lines if line.startswith("head:")]) == 1
     assert len([line for line in lines if line.startswith("[1/") and "result:" in line]) == 1
     assert "Pick one\\nresult: done" in term.text() and "\\tend" in term.text()  # LF, tab visible
     assert "\n" in shown(FORGED)  # the negative control: `shown` alone still holds a raw LF
@@ -436,6 +453,7 @@ FIXED_LINE = re.compile(
     r"|\[\d+/8\] .*"
     r"|embedding: \d+/\d+"
     r"|result: (done|stopped) \(\w+\), questions asked: \d+, tool calls: \d+, findings: \d+"
+    r"|head: [1-9]\d*:[0-9a-f]{64}"
     r"|experiment: (larger_top_k|reweight_fusion) [\d.]+ -> [\d.]+; "
     r"hits \d+/\d+ -> \d+/\d+ \((improved|unchanged|worse)\)"
     r"|spec: runs/run-eng-[0-9a-f]{26}/spec\.md sha256=[0-9a-f]{64}"
@@ -743,10 +761,10 @@ def folder_bytes(eid: str) -> dict:
     }
 
 
-def verified(term, eid: str, code: int = 0) -> str:
+def verified(term, eid: str, code: int = 0, *extra: str) -> str:
     """Run `--verify`; what it printed to stdout, this command only."""
     before = term.text()
-    assert cli.main(["discover", "--verify", eid]) == code
+    assert cli.main(["discover", "--verify", eid, *extra]) == code
     return term.text()[len(before) :]
 
 
@@ -846,3 +864,129 @@ def test_verify_of_an_unknown_malformed_or_empty_handle(term, handle, code):
     assert term.err() == f"aborted: {code}\n"
     assert term.text() == ("" if code == "engagement_id_malformed" else f"engagement: {handle}\n")
     assert not run.RUNS_DIR.exists()
+
+
+# --- a head receipt (#185) ---
+
+
+def printed_head(out: str) -> str:
+    (line,) = [x for x in out.splitlines() if x.startswith("head: ")]
+    return line.removeprefix("head: ")
+
+
+def test_the_printed_head_is_a_receipt_that_verifies(term):
+    spec_script(term)
+    assert cli.main(["discover", term.request()]) == 0
+    receipt = printed_head(term.text())
+    eid = term.engagement()
+    events = events_of(eid)
+    assert receipt == f"{events[-1].seq}:{events[-1].hash}"
+    before, calls = folder_bytes(eid), len(term.adapter.calls)
+    term.fake_sys.stdin.tty = term.fake_sys.stdout.tty = False
+    assert "GROQ_API_KEY" not in os.environ
+    out = verified(term, eid, 0, "--head", receipt)
+    spec = hashlib.sha256(before["spec.md"]).hexdigest()
+    assert out.splitlines() == [
+        f"engagement: {eid}",
+        "embedding: 8/8",
+        f"verified: done, events: {len(events)}, measured again: baseline and candidate",
+        f"head: {receipt}",
+        f"receipt: matches event {len(events)}, later events not covered: 0",
+        f"spec: runs/{eid}/spec.md sha256={spec} (matches the log)",
+    ]
+    assert term.err() == ""
+    assert len(term.adapter.calls) == calls and folder_bytes(eid) == before
+
+
+def test_a_stopped_run_prints_its_head_and_an_interrupted_one_does_not(term):
+    term.adapter.script.extend(completion("junk") for _ in range(3))
+    assert cli.main(["discover", term.request()]) == 1  # a stop
+    lines = term.text().splitlines()
+    assert lines[-1] == head_line(term.engagement())
+    assert lines[-2].startswith("result: stopped (malformed_limit)")
+    before = term.text()
+    term.play([ASK], [KeyboardInterrupt()])
+    assert cli.main(["discover", term.request()]) == 1
+    assert "head:" not in term.text()[len(before) :]
+
+
+def test_a_receipt_counts_the_events_it_does_not_cover(term):
+    term.play([ASK, DONE, REPORT], [KeyboardInterrupt()])
+    assert cli.main(["discover", term.request()]) == 1
+    eid = term.engagement()
+    receipt = printed_head(verified(term, eid))
+    seq = len(events_of(eid))
+    term.keys.append("fine")
+    assert cli.main(["discover", "--resume", eid]) == 0
+    added = len(events_of(eid)) - seq
+    assert added > 0
+    out = verified(term, eid, 0, "--head", receipt).splitlines()
+    assert f"receipt: matches event {seq}, later events not covered: {added}" in out
+
+
+def test_a_truncated_log_prints_the_head_code_and_embeds_nothing(term):
+    eid = finished_spec(term)
+    receipt = head_line(eid).removeprefix("head: ")
+    with raw(eid) as connection:  # only `spec_written`: both measurements remain
+        connection.execute("DELETE FROM events WHERE kind = 'spec_written'")
+    before, calls = folder_bytes(eid), len(term.adapter.calls)
+    term.err()
+    out = verified(term, eid)  # the control: the cut log passes without a receipt
+    assert "embedding: " in out and "measured again: baseline and candidate" in out
+    out = verified(term, eid, 1, "--head", receipt)
+    assert out == f"engagement: {eid}\n"
+    assert term.err() == "aborted: event_log_corrupt:head\n"
+    assert len(term.adapter.calls) == calls and folder_bytes(eid) == before
+
+
+HEX = "a" * 64
+MALFORMED_HEADS = {
+    "63 digits": "1:" + "a" * 63,
+    "65 digits": "1:" + "a" * 65,
+    "no colon": "1" + HEX,
+    "sequence 0": "0:" + HEX,
+    "leading zero": "01:" + HEX,
+    "negative": "-1:" + HEX,
+    "ten digits": "1" * 10 + ":" + HEX,
+    "5000 digits": "1" * 5000 + ":" + HEX,
+    "uppercase": "1:" + "A" * 64,
+    "empty": "",
+    "trailing newline": "1:" + HEX + "\n",
+    "full-width digit": "\uff11:" + HEX,
+    "sentinel sequence": SECRET + ":" + HEX,
+    "sentinel hash": "1:" + SECRET,
+}
+
+
+@pytest.mark.parametrize("value", MALFORMED_HEADS.values(), ids=MALFORMED_HEADS.keys())
+def test_a_malformed_head_prints_its_code_only(term, value):
+    term.flush()
+    assert cli.main(["discover", "--verify", "run-eng-" + "0" * 26, f"--head={value}"]) == 1
+    assert term.err() == "aborted: head_malformed\n" and term.text() == ""
+    assert term.records == [] and not paths.ERRORS_DIR.exists()
+
+
+def test_a_well_formed_head_passes_the_shape_check(term):  # the control for the cases above
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+    eid = term.engagement()
+    receipt = head_line(eid).removeprefix("head: ")
+    verified(term, eid, 0, f"--head={receipt}")
+    verified(term, eid, 1, f"--head=999999999:{HEX}")  # nine digits: well formed, not in the log
+    assert term.err() == "aborted: event_log_corrupt:head\n"
+
+
+def test_head_goes_with_verify_only(term):
+    value = "1:" + HEX
+    term.flush()
+    for argv in (
+        ["discover", "r.md", "--head", value],
+        ["discover", "--resume", "run-eng-x", "--head", value],
+        ["discover", "--resume", "run-eng-x", "--head", ""],
+    ):
+        with pytest.raises(SystemExit) as caught:
+            cli.main(argv)
+        assert caught.value.code == 2
+        err = term.err()
+        assert "--head goes with --verify only" in err and HEX not in err
+    assert term.records == [] and not run.RUNS_DIR.exists()

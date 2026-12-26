@@ -1,6 +1,7 @@
 """Command-line entry point. The console shows only fixed codes and IDs, never a traceback."""
 
 import argparse
+import re
 import sys
 import traceback
 import uuid
@@ -117,11 +118,20 @@ def _resume_hint(engagement_id: str | None) -> str:
     return f"; resume with: specwalk discover --resume {engagement_id}" if engagement_id else ""
 
 
-def _print_verified(engagement_id: str, checked: engine.Verified) -> None:
+# a receipt as `head:` prints it. The digit bound keeps `int()` off a huge value, which raises
+_HEAD = re.compile(r"([1-9][0-9]{0,8}):([0-9a-f]{64})")
+
+
+def _print_verified(
+    engagement_id: str, checked: engine.Verified, receipt: tuple[int, str] | None
+) -> None:
     """Fixed text, the phase's name, counts, hashes and the validated handle."""
     again = ("nothing", "baseline", "baseline and candidate")[checked.measured]
     print(f"verified: {checked.phase}, events: {checked.events}, measured again: {again}")
     print(f"head: {checked.head_seq}:{checked.head_hash}")
+    if receipt is not None:  # the parsed number, never the typed value
+        after = checked.events - receipt[0]
+        print(f"receipt: matches event {receipt[0]}, later events not covered: {after}")
     if checked.spec_sha256 is None:
         print("spec: none recorded in the log")
     else:
@@ -133,8 +143,8 @@ def _print_verified(engagement_id: str, checked: engine.Verified) -> None:
 def _discover(args: argparse.Namespace) -> int:
     """`specwalk discover <request.md>` or `--resume <id>`: the owner is the stakeholder, typing
     in this terminal (ADR 0052). `--verify <id>` checks an engagement instead: it asks nothing and
-    calls no model, so it needs no terminal (ADR 0073). The family clauses print fixed codes only
-    (decision rule 4)."""
+    calls no model, so it needs no terminal (ADR 0073), and `--head` adds a receipt to check
+    (ADR 0074). The family clauses print fixed codes only (decision rule 4)."""
     engagement_id = None  # set only once it is a valid handle: raw argv is never printed
     try:
         verifying = args.verify is not None  # an empty handle is still a handle to refuse
@@ -146,6 +156,12 @@ def _discover(args: argparse.Namespace) -> int:
             if not ENGAGEMENT_ID.fullmatch(handle):
                 raise AgentAborted(AgentReason.ENGAGEMENT_ID_MALFORMED)
             engagement_id = handle
+        receipt = None
+        if args.head is not None:  # an empty value is still a value to refuse
+            match = _HEAD.fullmatch(args.head)
+            if match is None:
+                raise AgentAborted(AgentReason.HEAD_MALFORMED)
+            receipt = (int(match[1]), match[2])
         request = None if args.request is None else sources.read_demo_text(args.request)
         if request is not None:
             engine.check_request(request)  # before the corpus and the embedder are loaded
@@ -165,16 +181,17 @@ def _discover(args: argparse.Namespace) -> int:
         assert engagement_id is not None  # set by the handle or the start branch above
         print(f"engagement: {engagement_id}")
         if verifying:
-            _print_verified(
-                engagement_id,
-                engine.verify(gateway, engagement_id, corpus=corpus, bench=bench),
+            checked = engine.verify(
+                gateway, engagement_id, corpus=corpus, bench=bench, receipt=receipt
             )
+            _print_verified(engagement_id, checked, receipt)
             return 0  # every check passed, whatever the phase
         result = engine.run(gateway, engagement_id, _answer, corpus=corpus, bench=bench)
         print(
             f"result: {result.phase} ({result.reason}), questions asked: {result.questions}, "
             f"tool calls: {result.tool_calls}, findings: {result.findings}"
         )
+        print(f"head: {result.head_seq}:{result.head_hash}")
         if result.experiment is not None:
             name, old, new, before, after, total, verdict = result.experiment
             print(
@@ -234,11 +251,17 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("request", nargs="?", help="a markdown file under demo/")
     source.add_argument("--resume", metavar="ID", help="resume an engagement")
     source.add_argument("--verify", metavar="ID", help="check an engagement offline: no model call")
+    # no `type=`: argparse would echo a bad value
+    discover.add_argument(
+        "--head", metavar="SEQ:HASH", help="with --verify: a head printed earlier to check"
+    )
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return 0
     if args.command == "discover":
+        if args.head is not None and args.verify is None:  # else a resume would look checked
+            discover.error("--head goes with --verify only")
         return _discover(args)
     try:
         if args.command == "tune":

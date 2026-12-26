@@ -173,7 +173,9 @@ def test_a_refusal_resets_the_malformed_streak_and_the_budget_is_its_only_bound(
     assert go(gateway, eid).phase == "done"  # two, a refusal, two: the streak never reached 3
     script = [*TWO, EXPERIMENT, refusal, refusal, refusal, refusal, draft("f1")]
     eid, gateway, _ = begin(monkeypatch, *script)  # four refusals spend `spec_calls` (4)
-    assert go(gateway, eid) == engine.Result("stopped", "budget_exhausted", 0, 1, 2, _line(eid))
+    assert finished(go(gateway, eid)) == engine.Result(
+        "stopped", "budget_exhausted", 0, 1, 2, _line(eid)
+    )
     assert events_of(eid)[-1].payload == {"reason": "budget_exhausted", "counter": "spec_calls"}
 
 

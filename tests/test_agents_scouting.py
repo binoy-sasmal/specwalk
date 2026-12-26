@@ -318,7 +318,7 @@ def test_refused_rejections_do_not_count_as_malformed(monkeypatch):
 
 def test_three_malformed_scout_outputs_stop_malformed_limit(monkeypatch):
     eid, gateway, _ = begin(monkeypatch, DONE, BAD, BAD, BAD)
-    assert go(gateway, eid) == engine.Result("stopped", "malformed_limit", 0)
+    assert finished(go(gateway, eid)) == engine.Result("stopped", "malformed_limit", 0)
     assert [p["detail"] for p in payloads(eid, "proposal_rejected")] == ["not_json"] * 3
 
 
@@ -338,7 +338,7 @@ def test_scout_calls_stop_before_the_call(monkeypatch):
     script = [ASK, DONE, LIST, LIST, LIST]  # two interview calls, then the scout's two
     eid, gateway, adapter = begin(monkeypatch, *script, budget=Budget(scout_calls=2))
     result = go(gateway, eid, ask=Stakeholder("a"))
-    assert result == engine.Result("stopped", "budget_exhausted", 1, 2, 0)
+    assert finished(result) == engine.Result("stopped", "budget_exhausted", 1, 2, 0)
     assert len(adapter.calls) == 2 + 2  # the interview calls plus the scout's two
     assert events_of(eid)[-1].payload == {"reason": "budget_exhausted", "counter": "scout_calls"}
     eid, gateway, adapter = begin(  # the control: one call more, and the report is made
@@ -367,7 +367,7 @@ def test_scout_calls_are_counted_apart_from_interview_calls(monkeypatch):
 def test_no_output_in_scouting_stops_no_output(monkeypatch):
     down = ProviderUnavailable()
     eid, gateway, adapter = begin(monkeypatch, DONE, down, down, down, down)
-    assert go(gateway, eid) == engine.Result("stopped", "no_output", 0)
+    assert finished(go(gateway, eid)) == engine.Result("stopped", "no_output", 0)
     assert len(adapter.calls) == 1 + 4
     assert events_of(eid)[-1].payload == {"reason": "no_output", "counter": None}
 
@@ -949,7 +949,7 @@ def test_the_prompt_cap_boundary_for_the_scout(monkeypatch):
     monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "scout", size - 1)
     eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
     result = go(gateway, eid)
-    assert result == engine.Result("stopped", "prompt_too_large", 0)
+    assert finished(result) == engine.Result("stopped", "prompt_too_large", 0)
     assert len(adapter.calls) == 1  # the interviewer's: the scout's was never sent
     kinds = [e.kind for e in events_of(eid)]
     assert kinds == [

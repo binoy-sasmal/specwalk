@@ -38,10 +38,12 @@ Question = Annotated[str, Field(min_length=1, max_length=500), AfterValidator(_n
 class Reason(StrEnum):
     # aborted: the log or a reference was incomplete or malformed (decision rule 1)
     EVENT_LOG_UNREADABLE = "event_log_unreadable"  # the file can't be opened or read as SQLite
-    EVENT_LOG_CORRUPT = "event_log_corrupt"  # it opens, but verification on open fails
+    # it opens, but verification on open fails, or a receipt's event is not in it (ADR 0074)
+    EVENT_LOG_CORRUPT = "event_log_corrupt"
     EVENT_ID_CONFLICT = "event_id_conflict"  # one event_id, a different (actor, kind, payload)
     ENGAGEMENT_UNKNOWN = "engagement_unknown"  # a well-formed handle with no log
     ENGAGEMENT_ID_MALFORMED = "engagement_id_malformed"
+    HEAD_MALFORMED = "head_malformed"  # a `--head` value that isn't `<seq>:<64 lowercase hex>`
     PROPOSAL_MALFORMED = "proposal_malformed"  # model output isn't JSON or fails its schema
     # a stored payload, kind or sequence fails the fold, or a logged decision (a charge, a size
     # stop, a draft's citations) contradicts the prompt the engine rebuilds on resume (ADR 0059), or
@@ -77,7 +79,7 @@ class Reason(StrEnum):
 _SHAPE = frozenset({"unknown_field", "missing_field", "invalid_value"})
 DETAILS: Mapping[Reason, frozenset[str]] = {
     Reason.EVENT_LOG_CORRUPT: frozenset(
-        {"chain", "sequence", "schema", "schema_version", "engagement", "meta"}
+        {"chain", "sequence", "schema", "schema_version", "engagement", "meta", "head"}
     ),
     # `unfinished`: the completion did not end with `stop`, or with a tool call where tools were
     # offered (ADR 0058, audit A04). `refused_output`: the provider refused it (ADR 0070)
