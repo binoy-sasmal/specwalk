@@ -26,7 +26,7 @@ A logged `search_repeated` is not checked against what its prompt showed. The re
 
 ## Measured sizes
 
-Characters of 12,000, by code. The floor is the largest inputs (a 2,000-character request, 8 pairs of 500 and 500) with no tool result.
+Characters of 12,000, by code, before at `bdc3f98` and after with this change. The floor is the largest inputs (a 2,000-character request, 8 pairs of 500 and 500) with no tool result.
 
 | Scout floor under | before | after |
 |---|---|---|
@@ -34,7 +34,7 @@ Characters of 12,000, by code. The floor is the largest inputs (a 2,000-characte
 | the invalid-output note (the longest) | 11,805 | 11,814 |
 | the repeat note (new) | | 11,744 |
 
-The scout's system text goes from 1,456 to 1,465 characters; a test holds it to at most 1,475. A test builds a typical interview (a 252-character request, 8 pairs of 166 and 455, six older searches and two full results of five previews): both results show in full with the repeat note, at 11,971, and with no note, at 11,878. Under the two longer notes one shows, as before.
+The scout's system text goes from 1,456 to 1,465 characters; a test holds it to at most 1,475. A test builds a typical interview (a 252-character request, 8 pairs of 166 and 455, six older searches and two full results of five previews): both results show in full with the repeat note, at 11,971, and with no note, at 11,878 (before: 11,869). Under the invalid-output and provenance notes only one shows, at 12,041 and 12,033 for two, as before (12,032 and 12,024).
 
 The generator's floor with every finding hidden goes from 11,407 to 11,620 (`finding_unknown`) and from 11,423 to 11,636 (`proposal_malformed`), which leaves 364 characters for #188.
 
@@ -59,4 +59,4 @@ One search result was 1,556 to 2,123 characters and the longest locator 182. It 
 
 ## Independent source (decision rule 11)
 
-For the repeat rule, the BM25 tokeniser the index itself uses and the prompt rebuilt from the log with the fingerprinted template and cap: neither is read from the log.
+For the repeat rule: the BM25 tokeniser the index itself uses, the corpus index the replay runs each logged search against, and the fingerprinted template and cap the prompt is rebuilt with. None of these is read from the log. The earlier queries and their order do come from the log, so the check shows that the log is consistent with the rule, not that it is true.
