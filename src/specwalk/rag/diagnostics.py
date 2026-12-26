@@ -243,6 +243,7 @@ class Measurement(NamedTuple):
     hits: int
     total: int  # the questions in the file; the rate is hits / total, never stored as a float
     fingerprint: str
+    hit_ids: tuple[str, ...]  # the questions that hit, in the file's order; `hits` of them
 
 
 def hit(index: Index, target: Target) -> bool:
@@ -272,5 +273,5 @@ def measure(bench: Bench, run_config: RagConfig) -> Measurement:
         },
         Reason.RUN_IDENTITY_INVALID,
     )
-    hits = sum(hit(index, target) for target in bench.questions)
-    return Measurement(hits, len(bench.questions), fingerprint(found))
+    hit_ids = tuple(target.id for target in bench.questions if hit(index, target))
+    return Measurement(len(hit_ids), len(bench.questions), fingerprint(found), hit_ids)

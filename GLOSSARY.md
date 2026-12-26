@@ -425,7 +425,10 @@ The owner's questions about the docs in `demo/questions.jsonl`, each with one to
 The one change the `experiment` role proposes to the baseline retrieval config: `larger_top_k` (a rise in `retrieval_top_k`, at most 20) or `reweight_fusion` (a rise in `bm25_weight`, at most 4.0). Code checks it is a rise inside the cap with exactly one differing leaf, and records a refusal as `intervention_unsupported` or `experiment_invalid` (ADR 0055).
 
 **hit@k (demo)**:
-For one demo question, 1 if any block retrieved at the config's own `retrieval_top_k` lies in any expected section (a section includes its subsections), else 0. A measurement is the hit count and the question total, never a float rate. It is not the section 11 retrieval metric (ADR 0055).
+For one demo question, 1 if any block retrieved at the config's own `retrieval_top_k` lies in any expected section (a section includes its subsections), else 0. A measurement is the hit count, the question total and the IDs of the questions that hit, never a float rate. It is not the section 11 retrieval metric (ADR 0055, ADR 0076).
+
+**Gained and lost questions**:
+The questions only the changed config hits (gained) and only the baseline hits (lost), paired by ID. `spec.md` names them; the console counts them. A larger `retrieval_top_k` loses none (ADR 0076).
 
 **Retrieval identity**:
 What an in-memory retrieval measurement was made with: corpus, parser, chunker, index, embedder, reranker and config. It has no generator fields; its hash is the measurement's fingerprint (ADR 0055).

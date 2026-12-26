@@ -351,7 +351,7 @@ def test_a_changed_generator_template_or_renderer_text_aborts_the_resume_on_temp
         "finding note": lambda m: m.setattr(spec_writer, "FINDING_NOTE", "Be brief."),
         "omitted note": lambda m: m.setattr(spec_writer, "OMITTED_NOTE", "(more not shown)"),
         "renderer text": lambda m: m.setattr(spec_md, "TEMPLATE", (*spec_md.TEMPLATE, "- x")),
-        "version": lambda m: m.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-v3"),
+        "version": lambda m: m.setattr(spec_md, "SPEC_RENDER_VERSION", "spec-md-other"),
         "output schema": lambda m: m.setattr(spec_writer.Draft, "model_json_schema", dict),
     }
     for name, patch in patches.items():

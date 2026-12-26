@@ -200,7 +200,7 @@ def test_discover_runs_an_interview_to_the_end(term):
         "embedding: 8/8",  # the corpus's blocks, once: the candidate reuses them
         "result: done (spec_written), questions asked: 1, tool calls: 0, findings: 0",
         head_line(term.engagement()),
-        "experiment: larger_top_k 5 -> 8; hits 3/3 -> 3/3 (unchanged)",
+        "experiment: larger_top_k 5 -> 8; hits 3/3 -> 3/3, gained 0, lost 0 (unchanged)",
         lines[-1],  # the spec line: its own test checks the hash
     ]
     assert SPEC_LINE.fullmatch(lines[-1])
@@ -455,7 +455,7 @@ FIXED_LINE = re.compile(
     r"|result: (done|stopped) \(\w+\), questions asked: \d+, tool calls: \d+, findings: \d+"
     r"|head: [1-9]\d*:[0-9a-f]{64}"
     r"|experiment: (larger_top_k|reweight_fusion) [\d.]+ -> [\d.]+; "
-    r"hits \d+/\d+ -> \d+/\d+ \((improved|unchanged|worse)\)"
+    r"hits \d+/\d+ -> \d+/\d+, gained \d+, lost \d+ \((improved|unchanged|worse)\)"
     r"|spec: runs/run-eng-[0-9a-f]{26}/spec\.md sha256=[0-9a-f]{64}"
 )
 SPEC_LINE = re.compile(r"spec: runs/run-eng-[0-9a-f]{26}/spec\.md sha256=[0-9a-f]{64}")
@@ -475,7 +475,9 @@ def test_discover_prints_only_counts_and_closed_names(term):
     out, err = term.text(), term.err()
     lines = out.splitlines()
     assert err == "" and all(FIXED_LINE.fullmatch(line) for line in lines), lines
-    assert lines[-2] == "experiment: larger_top_k 5 -> 8; hits 1/1 -> 1/1 (unchanged)"
+    assert lines[-2] == (
+        "experiment: larger_top_k 5 -> 8; hits 1/1 -> 1/1, gained 0, lost 0 (unchanged)"
+    )
     assert SPEC_LINE.fullmatch(lines[-1])
     # a stop: junk model output holding a sentinel never reaches the console either
     term.play([DONE, REPORT, "junk " + MODEL, "junk " + MODEL, "junk " + MODEL], [])

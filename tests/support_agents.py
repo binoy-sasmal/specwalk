@@ -24,8 +24,9 @@ DONE = '{"action": "done"}'
 BAD = "not json at all"
 REPORT = '{"action": "report", "findings": []}'
 EXPERIMENT = '{"intervention": "larger_top_k", "value": 8}'  # a valid change
-# what that change measures on BENCH: (intervention, old, new, base hits, hits, total, verdict)
-MEASURED = ("larger_top_k", 5, 8, 3, 3, 3, "unchanged")
+# what that change measures on BENCH: (intervention, old, new, base hits, hits, total, gained,
+# lost, verdict)
+MEASURED = ("larger_top_k", 5, 8, 3, 3, 3, 0, 0, "unchanged")
 
 
 def draft(*cites: str, goal: str = "Suggest sensible defaults for new teams.") -> str:

@@ -65,6 +65,7 @@ from specwalk.agents.state import (
     State,
     ToolCalled,
     fold,
+    paired,
     request_sha256,
     step_id,
     tools_spent,
@@ -82,8 +83,9 @@ class Result(NamedTuple):
     questions: int
     tool_calls: int = 0
     findings: int = 0
-    # (intervention, old value, new value, baseline hits, candidate hits, total, verdict)
-    experiment: tuple[str, int | float, int | float, int, int, int, str] | None = None
+    # (intervention, old value, new value, baseline hits, candidate hits, total, questions
+    # gained, questions lost, verdict)
+    experiment: tuple[str, int | float, int | float, int, int, int, int, int, str] | None = None
     spec_sha256: str | None = None  # of the bytes of `runs/<id>/spec.md`
     head_seq: int = 0  # the last event's seq and hash: what a receipt names (ADR 0074)
     head_hash: str = ""
@@ -281,8 +283,9 @@ def _check_decisions(events: list, tools: ScoutTools) -> None:
 def _check_measurements(state: State, bench: diagnostics.Bench) -> int:
     """Every recorded measurement against the bench, measured again (ADR 0061, audit A21): the
     fold checks a hit count's bounds, never that it was measured. The configs are the live step's
-    own (the bench's baseline, `typed_change` for the candidate); hits, total and the retrieval
-    fingerprint, which binds the config, must all agree, or the log is not one the engine wrote
+    own (the bench's baseline, `typed_change` for the candidate); hits, total, the retrieval
+    fingerprint, which binds the config, and the IDs that hit, in order, must all agree (ADR 0076),
+    or the log is not one the engine wrote
     on this bench. Nothing is sent to a model, and nothing is written. Returns how many
     measurements it compared."""
     base, proposed, measured = state.baseline, state.proposed, state.measured
@@ -296,7 +299,8 @@ def _check_measurements(state: State, bench: diagnostics.Bench) -> int:
         recorded.append((measured.candidate, change.config))
     for logged, run_config in recorded:
         found = diagnostics.measure(bench, run_config)
-        if (logged.hits, logged.total, logged.fingerprint) != tuple(found):
+        kept = (logged.hits, logged.total, logged.fingerprint, tuple(logged.hit_ids))
+        if kept != tuple(found):
             raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
     return len(recorded)
 
@@ -592,7 +596,11 @@ def data_report(state: State, tools: ScoutTools) -> DataReport:
 
 def _measured(run_config: config.RagConfig, found: diagnostics.Measurement) -> Measured:
     return Measured(
-        config=run_config, hits=found.hits, total=found.total, fingerprint=found.fingerprint
+        config=run_config,
+        hits=found.hits,
+        total=found.total,
+        fingerprint=found.fingerprint,
+        hit_ids=list(found.hit_ids),
     )
 
 
@@ -602,7 +610,9 @@ def _experiment_line(state: State) -> tuple | None:
         return None
     old = getattr(base.config, config.RUNNABLE[proposed.intervention])
     hits = (base.hits, measured.candidate.hits, base.total)
-    return (proposed.intervention, old, proposed.value, *hits, measured.verdict)
+    moved = paired(base, measured.candidate)
+    counts = (len(moved.gained), len(moved.lost))
+    return (proposed.intervention, old, proposed.value, *hits, *counts, measured.verdict)
 
 
 def _experiment(

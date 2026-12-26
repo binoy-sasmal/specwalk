@@ -15,11 +15,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from specwalk.agents.errors import STRICT, AgentAborted, Reason, validated
-from specwalk.agents.state import DataReport, State
+from specwalk.agents.state import DataReport, State, paired
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v2"
+SPEC_RENDER_VERSION = "spec-md-v3"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",
@@ -56,7 +56,8 @@ LIMITATIONS = (
     "- A finding is the scout model's claim. Its locators were returned by code-run tools over "
     "the pinned corpus; that the claim follows from them is not checked.",
     "- The experiment measures one retrieval setting on the owner's questions: a hit is an "
-    "expected section among the top blocks. It is one change, with no significance test.",
+    "expected section among the top blocks. It is one change, with no significance test, and "
+    "the counts describe this question set only.",
     "- A bare URL in model text may become a link in some markdown viewers.",
     "- Only the numbers in Data coverage, Retrieval experiment and Provenance are written by "
     "code from the records; numbers in quoted or model text are not checked.",
@@ -82,6 +83,9 @@ F_CHANGE = "- Change: {name}, {field} {old} -> {new}"
 F_RESULT = (
     "- {label}: hits {hits}/{total} (retrieval_top_k {k}, bm25_weight {bm25}, dense_weight {dense})"
 )
+F_PAIRED = "- Questions: hit in both {both}, gained {gained}, lost {lost}, hit in neither {neither}"
+F_GAINED = "- Gained: {ids}"
+F_LOST = "- Lost: {ids}"
 F_VERDICT = "- Verdict: {verdict}"
 F_FINGERPRINT = "- {label} fingerprint: {sha}"
 F_QUESTIONS = "- Question set: {count} questions, sha256 {sha}"
@@ -116,6 +120,9 @@ TEMPLATE = (
     *F_COVERAGE,
     F_CHANGE,
     F_RESULT,
+    F_PAIRED,
+    F_GAINED,
+    F_LOST,
     F_VERDICT,
     F_FINGERPRINT,
     F_QUESTIONS,
@@ -232,6 +239,11 @@ def render(engagement_id: str, state: State, report: DataReport) -> str:
                 dense=repr(config.dense_weight),
             )
         )
+    moved = paired(base, candidate)
+    counts = {"gained": len(moved.gained), "lost": len(moved.lost)}
+    out.append(F_PAIRED.format(both=moved.both, neither=moved.neither, **counts))
+    out.append(F_GAINED.format(ids=", ".join(moved.gained) or NONE))  # validated `demo-qNN`
+    out.append(F_LOST.format(ids=", ".join(moved.lost) or NONE))
     out.append(F_VERDICT.format(verdict=measured.verdict))
     out.append(F_FINGERPRINT.format(label="Baseline", sha=base.fingerprint))
     out.append(F_FINGERPRINT.format(label="Candidate", sha=candidate.fingerprint))
