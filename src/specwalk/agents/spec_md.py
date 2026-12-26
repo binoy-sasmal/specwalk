@@ -1,13 +1,16 @@
-"""The renderer of `spec.md` (ADR 0056): a pure function of the fold and the data report.
+"""The renderer of `spec.md` (ADR 0056): a pure function of the fold, the data report and the
+finding IDs the generator was shown.
 
 Code writes the numbers, counts, locators, fingerprints and hashes of the Data coverage,
-Retrieval experiment and Provenance sections, read from the records. Model text (the goal, the
-requirements, the open questions, the scout's claims) and the owner's words (the request, the
-answers, the interviewer's questions) are quoted or listed, and each model section carries a
-fixed label saying that a number in it is the model's, not checked (ADR 0058, audit A10). Each
-untrusted line carries a fixed prefix and is escaped, so it can't open a heading, a link, an
-image, an HTML tag, a code fence, an indented code block, a list or a setext underline of its
-own. There is no clock, so rendering the same records twice gives the same bytes."""
+Retrieval experiment and Provenance sections, read from the records, and under Findings what
+became of each finding and how many blocks a gap's searches returned (ADR 0077). Model text (the
+goal, the requirements, the open questions, the scout's claims and queries) and the owner's words
+(the request, the answers, the interviewer's questions) are quoted or listed, and each model
+section carries a fixed label saying that a number in it is the model's, not checked (ADR 0058,
+audit A10). Each untrusted line carries a fixed prefix and is escaped, so it can't open a
+heading, a link, an image, an HTML tag, a code fence, an indented code block, a list or a setext
+underline of its own. There is no clock, so rendering the same records twice gives the same
+bytes."""
 
 import re
 from typing import Annotated, Literal
@@ -15,11 +18,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from specwalk.agents.errors import STRICT, AgentAborted, Reason, validated
-from specwalk.agents.state import DataReport, State, paired
+from specwalk.agents.state import DataReport, SpecDrafted, State, paired
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v3"
+SPEC_RENDER_VERSION = "spec-md-v4"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",
@@ -42,6 +45,17 @@ YOURS = "The owner's words, quoted."
 INTERVIEW = "The interviewer's questions are model text; the answers are the owner's."
 GOAL = "Written by the generator model. Not checked against the documents."
 CLAIMS = "Each claim is the scout model's, quoted. A number in it is the model's, not checked."
+LINKS = (
+    "A citation is a link the generator model chose, not proof that the requirement deals with "
+    "the finding."
+)
+GAPS = (
+    "A gap is unresolved in this corpus until the source owner confirms it. Each query is the "
+    "scout model's, quoted; code counted the blocks it returned."
+)
+HIDDEN = "not shown to the generator (prompt limit)"
+UNCITED = "shown, cited by no requirement"
+CITED = "shown, cited by {items}"
 REQUIREMENTS = "Written by the generator model. A number in a requirement is not checked."
 QUESTIONS = "Written by the generator model. A number in a question is not checked."
 NO_CITE = "no document cited (from the interview)"
@@ -59,8 +73,9 @@ LIMITATIONS = (
     "expected section among the top blocks. It is one change, with no significance test, and "
     "the counts describe this question set only.",
     "- A bare URL in model text may become a link in some markdown viewers.",
-    "- Only the numbers in Data coverage, Retrieval experiment and Provenance are written by "
-    "code from the records; numbers in quoted or model text are not checked.",
+    "- Only the numbers in Data coverage, Retrieval experiment and Provenance, and the block "
+    "counts under Findings, are written by code from the records; numbers in quoted or model "
+    "text are not checked.",
 )
 # the formats of the code-written lines; each starts with the list prefix
 F_ENGAGEMENT = "- Engagement: {id}"
@@ -71,6 +86,8 @@ F_CITE = "- R{n} cites {id} ({kind}): {where}"
 F_FINDING = "- {id} ({kind}): {where}"
 F_LOCATORS = "locators {items}"
 F_SEARCHES = "searches {items}"
+F_STATUS = "- {id} status: {status}"
+F_SEARCH = "- {id} search {search}, blocks returned: {count}, query:"
 F_ITEM = "- {text}"
 F_COVERAGE = (
     "- Documents seen: {documents_seen} of {documents}",
@@ -102,6 +119,11 @@ TEMPLATE = (
     INTERVIEW,
     GOAL,
     CLAIMS,
+    LINKS,
+    GAPS,
+    HIDDEN,
+    UNCITED,
+    CITED,
     REQUIREMENTS,
     QUESTIONS,
     NO_CITE,
@@ -116,6 +138,8 @@ TEMPLATE = (
     F_FINDING,
     F_LOCATORS,
     F_SEARCHES,
+    F_STATUS,
+    F_SEARCH,
     F_ITEM,
     *F_COVERAGE,
     F_CHANGE,
@@ -182,12 +206,21 @@ def _recorded[M: BaseModel](model: type[M], data: object) -> M:
 def _where(locators: list[str], searches: list[str]) -> str:
     if locators:
         return F_LOCATORS.format(items="; ".join(md(locator) for locator in locators))
-    return F_SEARCHES.format(items=", ".join(searches))  # IDs only, never the queries
+    return F_SEARCHES.format(items=", ".join(searches))
 
 
-def render(engagement_id: str, state: State, report: DataReport) -> str:
-    """The text of `spec.md`. A record the document needs and the fold lacks, or holds in the
-    wrong shape, is `event_malformed:invalid_value`."""
+def _status(ident: str, draft: SpecDrafted, shown: frozenset[str]) -> str:
+    """What became of one finding: hidden from the generator, or shown and cited or not."""
+    if ident not in shown:
+        return HIDDEN
+    citing = [f"R{n}" for n, r in enumerate(draft.requirements, 1) if ident in r.findings]
+    return CITED.format(items=", ".join(citing)) if citing else UNCITED
+
+
+def render(engagement_id: str, state: State, report: DataReport, shown: frozenset[str]) -> str:
+    """The text of `spec.md`. `shown` holds the finding IDs the prompt of the accepted draft
+    showed. A record the document needs and the fold lacks, or holds in the wrong shape, is
+    `event_malformed:invalid_value`."""
     base, proposed, measured, draft = state.baseline, state.proposed, state.measured, state.draft
     if base is None or proposed is None or measured is None or draft is None:
         raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
@@ -213,14 +246,25 @@ def render(engagement_id: str, state: State, report: DataReport) -> str:
             out.append(F_CITE.format(n=n, id=ident, kind=item.kind, where=where))
         if not requirement.findings:
             out.append(ITEM + NO_CITE)
-    out += ["", HEADINGS[5], "", CLAIMS, ""]
+    out += ["", HEADINGS[5], "", CLAIMS, "", LINKS, ""]
+    searched = {call.tool_id: call for call in state.tool_calls if call.tool == "search"}
     for heading, kind in zip(HEADINGS[6:9], ("evidence", "gap", "contradiction"), strict=True):
         out += [heading, ""]
-        shown = [(ident, item) for ident, item in found.items() if item.kind == kind]
-        for ident, item in shown:
+        listed = [(ident, item) for ident, item in found.items() if item.kind == kind]
+        if kind == "gap" and listed:
+            out += [GAPS, ""]
+        for ident, item in listed:
             where = _where(item.locators, item.searches)
-            out += [F_FINDING.format(id=ident, kind=kind, where=where), *quote(item.claim)]
-        out += [""] if shown else [NONE, ""]
+            out.append(F_FINDING.format(id=ident, kind=kind, where=where))
+            out.append(F_STATUS.format(id=ident, status=_status(ident, draft, shown)))
+            out += quote(item.claim)
+            for search in item.searches:
+                call = searched.get(search)
+                if call is None:  # the fold checks this: a plant, or a report from another log
+                    raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
+                line = F_SEARCH.format(id=ident, search=search, count=len(call.returned))
+                out += [line, *quote(call.argument or "")]
+        out += [""] if listed else [NONE, ""]
     out += [HEADINGS[9], "", *(line.format(**report.coverage.model_dump()) for line in F_COVERAGE)]
     out += ["", HEADINGS[10], ""]
     old, new = getattr(base.config, field), getattr(candidate.config, field)

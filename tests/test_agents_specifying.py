@@ -743,6 +743,69 @@ def test_resume_checks_a_generator_charge_against_the_cap_with_no_finding_shown(
             assert shows(raised(go, gateway, eid), "event_malformed:invalid_value")
 
 
+# --- the status of each finding is rebuilt from the log (#187) ---
+
+
+def hid_by_the_retry_note(monkeypatch):
+    """A first draft refused for a number: the retry's note leaves no room for f2."""
+    size = full_prompt_size(monkeypatch, LONG_TWO)
+    monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "generator", size)
+    return begin(monkeypatch, *LONG_TWO, EXPERIMENT, NUMBERED, draft("f1"))
+
+
+def test_a_finding_the_retry_note_hid_is_marked_not_shown(monkeypatch):
+    eid, gateway, adapter = hid_by_the_retry_note(monkeypatch)
+    assert go(gateway, eid).phase == "done"
+    first, second = (c[1]["content"] for c in adapter.calls[-2:])
+    assert "[f2] gap" in first and "[f2] gap" not in second
+    text = spec_path(eid).read_text(encoding="utf-8")
+    assert f"- f2 status: {spec_md.HIDDEN}\n" in text
+    assert "- f1 status: shown, cited by R1\n" in text
+    # the control: the final state has no note, so a prompt built from it would show f2
+    assert "f2" in engine._prompt(fold(events_of(eid)), ScoutTools.build(CORPUS))[2]
+
+
+def written_then_crashed(monkeypatch):
+    eid, gateway, adapter = hid_by_the_retry_note(monkeypatch)
+    crash_at(monkeypatch, gateway, eid, "specifying:written", BENCH)
+    return eid, gateway, adapter, spec_path(eid).read_bytes()
+
+
+def test_a_hidden_finding_survives_a_resume_and_a_verify(monkeypatch):
+    eid, gateway, adapter, data = written_then_crashed(monkeypatch)
+    spec_path(eid).unlink()  # the resume writes it again, from the log alone
+    calls = len(adapter.calls)
+    assert go(gateway, eid).phase == "done" and len(adapter.calls) == calls
+    assert spec_path(eid).read_bytes() == data and spec_md.HIDDEN.encode() in data
+    assert verify(gateway, eid).spec_sha256 == hashlib.sha256(data).hexdigest()
+
+
+def test_shown_read_from_the_final_state_would_not_verify(monkeypatch):
+    # the negative control: what was shown is rebuilt from the log before the accepted draft
+    eid, gateway, _, _ = written_then_crashed(monkeypatch)
+    assert go(gateway, eid).phase == "done"
+
+    def from_the_final_state(engagement_id, events, state, tools):
+        shown = engine._prompt(state, tools)[2]
+        return spec_md.render(engagement_id, state, engine.data_report(state, tools), shown)
+
+    monkeypatch.setattr(engine, "_spec_text", from_the_final_state)
+    assert str(raised(verify, gateway, eid)) == "event_malformed:invalid_value"
+
+
+@pytest.mark.parametrize("started_under", ["spec-md-v3", None])
+def test_a_log_from_before_the_status_lines_aborts_on_templates(monkeypatch, started_under):
+    with monkeypatch.context() as patch:
+        if started_under is not None:
+            patch.setattr(spec_md, "SPEC_RENDER_VERSION", started_under)
+        eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, DRAFT)
+        crash_at(monkeypatch, gateway, eid, "specifying:written", BENCH)
+    if started_under is None:
+        assert go(gateway, eid).phase == "done"  # the control: under the current version
+    else:
+        assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
+
+
 # --- verifying an engagement offline (#184) ---
 
 
