@@ -173,7 +173,7 @@ def verify(
     receipt: tuple[int, str] | None = None,
 ) -> Verified:
     """Check an engagement in any phase, offline, and write nothing (ADR 0073): the receipt if one
-    is given, then the log's own checks, then `spec.md`, then the measurements. The spec comes
+    is given, then the checks a resume runs, then `spec.md`, then the measurements. The spec comes
     before the measurements because it is cheap: an edited file fails without waiting for the
     corpus to be embedded.
 

@@ -79,7 +79,7 @@ Run it from the repository root, in a real terminal. If stdin or stdout is not a
 - A git step that fails (`config`, `ls-tree` or `cat-file`) aborts with `aborted: demo_git_failed`.
 
 **Startup order** (`cli.py`), before any model call:
-1. Terminal check (not for `--verify`). A new run then reads the request through the demo gate and checks its size; a resume or a verify checks the handle instead (`engagement_id_malformed`).
+1. Terminal check (not for `--verify`). A new run then reads the request through the demo gate and checks its size; a resume or a verify checks the handle instead (`engagement_id_malformed`), and a verify then checks the shape of `--head` (`head_malformed`).
 2. The corpus (`corpus_missing`).
 3. The question file through the demo gate.
 4. The embedder is loaded and checked against `manifests/embedding.json`. Loading does not embed anything.
@@ -100,7 +100,7 @@ The CLI prints its own hint as `specwalk discover --resume <id>`: add `uv run` i
 
 - You can resume after Ctrl-C, after end of input at an answer prompt (`aborted: answer_input_closed`, which prints no hint), after `provider_rate_limited`, or after any other model-call abort. The handle is on the `engagement:` line.
 - A resume runs the startup again (the handle check, the corpus, the question file, the embedder and the question mapping; not the request file) and then checks the log in this order: the fingerprint (corpus, tools, role bindings and prompt caps, templates, embedder, question set and the rest it records); the fold of the log; a replay of every logged tool call; a check of every logged prompt decision; the closed refusal; and the re-measure.
-- Everything the fingerprint records must match: under a changed corpus, question file, prompt cap, model registry or embedder (or anything else it records), a log fails with `aborted: engagement_fingerprint_mismatch:<field>`. This applies to closed engagements too. The fingerprint holds no commit or code version, so another build works if those fields, the fold and the renderer are unchanged. A log whose hash chain or schema is broken fails with `aborted: event_log_corrupt:<detail>`, one that cannot be opened with `aborted: event_log_unreadable`, and a chain-valid log that is inconsistent (a recorded measurement, tool result or decision the code does not reproduce) with `aborted: event_malformed:<detail>`. A well-formed handle with no log is `aborted: engagement_unknown`. After any of these, start a new engagement.
+- Everything the fingerprint records must match: under a changed corpus, question file, prompt cap, model registry or embedder (or anything else it records), a log fails with `aborted: engagement_fingerprint_mismatch:<field>`. This applies to closed engagements too. The fingerprint holds no commit or code version, so another build works if those fields are unchanged and it reproduces what the log records. A log whose hash chain or schema is broken fails with `aborted: event_log_corrupt:<detail>`, one that cannot be opened with `aborted: event_log_unreadable`, and a chain-valid log that is inconsistent (a recorded measurement, tool result or decision the code does not reproduce) with `aborted: event_malformed:<detail>`. A well-formed handle with no log is `aborted: engagement_unknown`. After any of these, start a new engagement.
 - A done or stopped engagement whose log is intact is refused with `refused: engagement_closed`. A stop is terminal and writes no spec. A closed resume still loads the embedder, but never embeds the corpus. To check a closed engagement, use [`--verify`](#verify).
 - After the baseline is logged, a resume that is not closed measures the baseline again (and the candidate, if its measurement is logged) before its first step. This embeds the corpus once per resume and prints `embedding: n/m` lines, so a Ctrl-C or a rate limit after the scout phase makes the next resume start with a long pass that looks silent between lines. With the real embedder, expect about as long as the first pass (see Run). A resume during the interview or the scout phase does not embed.
 - The re-measure expects the same hits. On other hardware, a near-tie can flip, and the resume aborts with `aborted: event_malformed:invalid_value`. That is terminal for the engagement, and a forged log gives the same message. The remedy is a new engagement (ADR 0061).
@@ -110,15 +110,17 @@ The CLI prints its own hint as `specwalk discover --resume <id>`: add `uv run` i
 
 ```powershell
 uv run specwalk discover --verify run-eng-<26 hex>
+uv run specwalk discover --verify run-eng-<26 hex> --head <seq>:<hash>
 ```
 
 Checks a finished, stopped or open engagement offline (ADR 0073). It calls no model, needs no key and no terminal, asks nothing and writes nothing under `runs/`.
 
 It runs, in this order:
 1. The checks every open of the log runs (schema, identity, sequence, hash chain).
-2. The checks a resume runs: the fingerprint, the fold of the log, the replay of every logged tool call and every logged prompt decision. It does not refuse a closed engagement.
-3. If the log records a spec: code renders it again from the log, and its hash and size must be the logged ones (`event_malformed:invalid_value`). Then `runs/<id>/spec.md` on disk must have the logged hash (`spec_file_unbound:missing` or `:differs`).
-4. Every logged measurement is measured again against your question set, a closed engagement's included.
+2. With `--head`, the receipt, compared as soon as the log has passed the checks of step 1: the log must still hold the event it names (`event_log_corrupt:head`).
+3. The checks a resume runs: the fingerprint, the fold of the log, the replay of every logged tool call and every logged prompt decision. It does not refuse a closed engagement.
+4. If the log records a spec: code renders it again from the log, and its hash and size must be the logged ones (`event_malformed:invalid_value`). Then `runs/<id>/spec.md` on disk must have the logged hash (`spec_file_unbound:missing` or `:differs`).
+5. Every logged measurement is measured again against your question set, a closed engagement's included.
 
 A pass prints:
 
@@ -127,14 +129,19 @@ engagement: run-eng-<26 hex>
 embedding: n/m
 verified: <phase>, events: <n>, measured again: <nothing|baseline|baseline and candidate>
 head: <seq>:<hash>
+receipt: matches event <seq>, later events not covered: <n>
 spec: runs/<id>/spec.md sha256=<hex> (matches the log)
 ```
 
-The last line is `spec: none recorded in the log` if the log records no spec, even if a `spec.md` is on disk (a crash after the write can leave one). The `embedding: n/m` lines appear only if something is measured.
+The `receipt:` line appears only with `--head`. The last line is `spec: none recorded in the log` if the log records no spec, even if a `spec.md` is on disk (a crash after the write can leave one). The `embedding: n/m` lines appear only if something is measured.
 
-**What a pass does not prove.** That no events were cut off the end of the log. That nobody rebuilt the whole hash chain with altered but consistent records, including your text and a model's text or choices. Which build wrote the log. That any model text is true.
+**The head receipt** (ADR 0074). A run that ends, done or stopped, prints `head: <seq>:<hash>`: the number and hash of its log's last event. `--verify` prints the same line for an engagement in any phase. Given back with `--head`, it proves that the log still holds that event. Keep it, with the `engagement:` line, where whoever can edit the log cannot also change it (outside `runs/` at the least). The demo run's receipt is in the published [`manifest.json`](docs/demo-run/2026-12-26/manifest.json) (`head_seq` and `head_hash`).
 
-**What must match.** Everything the fingerprint records, among it the corpus, the question file (`demo/questions.jsonl` as committed for the run), the prompt caps, the model registry and the embedder, or it aborts with `aborted: engagement_fingerprint_mismatch:<field>`. The fingerprint holds no commit or code version, so another build works if those fields, the fold and the renderer are unchanged. A change to the fold or the renderer without a version bump also shows as `aborted: event_malformed:invalid_value`, and so can an honest log on other hardware, where a near-tie flips (ADR 0061).
+The receipt is compared first. `engagement_fingerprint_mismatch`, `event_malformed` and `spec_file_unbound` from a `--head` run mean it matched. Any other failure may mean it was never compared.
+
+**What a pass does not prove.** Without `--head`: that no events were cut off the end of the log, or that nobody rebuilt the whole hash chain with altered but consistent records, including your text and a model's text or choices. With `--head`, both still hold only for events after the receipt's `<seq>`, and nothing is shown about edits or cuts made before the receipt was taken. Either way: which build wrote the log, and that any model text is true.
+
+**What must match.** Everything the fingerprint records, among it the corpus, the question file (`demo/questions.jsonl` as committed for the run), the prompt caps, the model registry and the embedder, or it aborts with `aborted: engagement_fingerprint_mismatch:<field>`. The fingerprint holds no commit or code version, so another build works if those fields are unchanged and it reproduces what the log records. A change to the fold or the renderer without a version bump also shows as `aborted: event_malformed:invalid_value`, and so can an honest log on other hardware, where a near-tie flips (ADR 0061).
 
 **Cost.** For a log with a measurement, one embedding pass over the corpus; the demo run's first pass took about six and a half minutes, and a verify was not timed.
 
@@ -164,7 +171,8 @@ On stdout:
 | `experiment: <intervention> <old> -> <new>; hits a/t -> b/t (<verdict>)` | Printed when the experiment was measured. The verdict is `improved`, `unchanged` or `worse`. |
 | `spec: runs/<id>/spec.md sha256=<hex>` | Printed when the spec was written. `--verify` adds ` (matches the log)`. |
 | `verified: <phase>, events: <n>, measured again: <what>` | `--verify` passed every check. |
-| `head: <seq>:<hash>` | The last event's number and hash, as `--verify` read them. |
+| `head: <seq>:<hash>` | The last event's number and hash: printed when a run ends, and by `--verify`. |
+| `receipt: matches event <seq>, later events not covered: <n>` | `--verify --head`: the log still holds the receipt's event. |
 | `spec: none recorded in the log` | `--verify`: the log records no spec. |
 
 On stderr:
@@ -179,7 +187,7 @@ On stderr:
 | `rate limited; waiting N s` | A 429 that asked for a wait of up to 90 s. A longer one aborts. |
 | `aborted: event_malformed:invalid_value` | On a resume or a verify: a recorded measurement, decision or (verify only) spec record differs from what the code rebuilds. Terminal for a resume. |
 
-**Exit code:** for a run or a resume, 0 only when the engagement is `done` (reason `spec_written`). `--verify` returns 0 when every check passed, whatever the phase. Everything else returns 1: a stop (`budget_exhausted`, `malformed_limit`, `no_output` or `prompt_too_large`), a refusal, an abort and Ctrl-C.
+**Exit code:** for a run or a resume, 0 only when the engagement is `done` (reason `spec_written`). `--verify` returns 0 when every check passed, whatever the phase. A usage error, such as `--head` without `--verify`, exits 2. Everything else returns 1: a stop (`budget_exhausted`, `malformed_limit`, `no_output` or `prompt_too_large`), a refusal, an abort and Ctrl-C.
 
 **Refused and aborted.** *Refused* means a rule judged complete data and said no. *Aborted* means the data or environment was incomplete or malformed (CLAUDE.md decision rule 1; GLOSSARY "Refused" and "Aborted"). Codes you are likely to meet:
 
@@ -195,6 +203,7 @@ On stderr:
 | `answer_input_closed` | aborted | The answer prompt |
 | `engagement_closed` | refused | Resume |
 | `spec_file_unbound:missing`, `:differs` | aborted | Verify |
+| `head_malformed`, `event_log_corrupt:head` | aborted | Verify with `--head` |
 | `engagement_fingerprint_mismatch:<field>`, `event_malformed:<detail>`, `event_log_corrupt:<detail>`, `event_log_unreadable`, `engagement_unknown` | aborted | Resume, verify |
 
 This is not the full list. The enums are the source: `src/specwalk/agents/errors.py`, `src/specwalk/llm/base.py`, `src/specwalk/rag/sources.py`, `src/specwalk/rag/config.py` and `src/specwalk/attempts.py`.
