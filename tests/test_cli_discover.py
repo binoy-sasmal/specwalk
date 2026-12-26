@@ -293,7 +293,12 @@ def test_ctrl_c_prints_the_resume_hint_and_the_resume_completes(term):
 
 
 def test_request_and_resume_are_exclusive(term):
-    for argv in (["discover"], ["discover", "r.md", "--resume", "run-eng-x"]):
+    for argv in (
+        ["discover"],
+        ["discover", "r.md", "--resume", "run-eng-x"],
+        ["discover", "r.md", "--verify", "run-eng-x"],
+        ["discover", "--resume", "run-eng-x", "--verify", "run-eng-x"],
+    ):
         with pytest.raises(SystemExit) as caught:
             cli.main(argv)
         assert caught.value.code == 2
@@ -726,3 +731,118 @@ def test_the_cli_prints_the_stop(term, monkeypatch):
     assert cli.main(["discover", term.request()]) == 1  # a stop exits 1
     assert "result: stopped (prompt_too_large), questions asked: 0" in term.text()
     assert term.err() == "" and term.adapter.calls == []  # nothing was sent
+
+
+# --- verifying an engagement offline (#184) ---
+
+
+def folder_bytes(eid: str) -> dict:
+    folder = run.RUNS_DIR / eid
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()
+    }
+
+
+def verified(term, eid: str, code: int = 0) -> str:
+    """Run `--verify`; what it printed to stdout, this command only."""
+    before = term.text()
+    assert cli.main(["discover", "--verify", eid]) == code
+    return term.text()[len(before) :]
+
+
+def finished_spec(term) -> str:
+    spec_script(term)
+    assert cli.main(["discover", term.request(REQUEST + REQ_S)]) == 0
+    return term.engagement()
+
+
+def test_verify_prints_only_fixed_text_and_needs_no_terminal_or_key(term):
+    eid = finished_spec(term)
+    before, calls = folder_bytes(eid), len(term.adapter.calls)
+    reader = engine.open_log(eid, "ro")
+    events = reader.events()
+    reader.close()
+    term.fake_sys.stdin.tty = term.fake_sys.stdout.tty = False
+    assert "GROQ_API_KEY" not in os.environ
+    out = verified(term, eid)
+    spec = hashlib.sha256(before["spec.md"]).hexdigest()
+    assert out.splitlines() == [
+        f"engagement: {eid}",
+        "embedding: 8/8",
+        f"verified: done, events: {len(events)}, measured again: baseline and candidate",
+        f"head: {events[-1].seq}:{events[-1].hash}",
+        f"spec: runs/{eid}/spec.md sha256={spec} (matches the log)",
+    ]
+    err = term.err()
+    assert err == ""
+    assert len(term.adapter.calls) == calls and folder_bytes(eid) == before
+    for sentinel in (REQ_S, ANS_S, CLAIM_S, GOAL_S):
+        assert sentinel not in out + err
+        assert sentinel.encode() in before["spec.md"]  # the control: the file does hold it
+    assert cli.main(["discover", "--resume", eid]) == 1  # the control: a resume needs a terminal
+    assert term.err() == "refused: stakeholder_not_interactive\n"
+
+
+def test_an_edited_or_deleted_spec_prints_its_code_only(term):
+    eid = finished_spec(term)
+    path = run.RUNS_DIR / eid / "spec.md"
+    data = path.read_bytes()
+    term.err()
+    path.write_bytes(data + SECRET.encode())
+    out = verified(term, eid, 1)
+    assert out == f"engagement: {eid}\n"  # nothing embedded: the spec is checked first
+    assert term.err() == "aborted: spec_file_unbound:differs\n"
+    path.unlink()
+    out = verified(term, eid, 1)
+    assert out == f"engagement: {eid}\n"
+    assert term.err() == "aborted: spec_file_unbound:missing\n"
+    assert not paths.ERRORS_DIR.exists() and SECRET not in term.text()
+    path.write_bytes(data)
+    verified(term, eid)  # the control
+
+
+def test_verify_of_an_open_and_a_stopped_engagement_says_there_is_no_spec(term):
+    term.adapter.script.extend(completion("junk") for _ in range(3))
+    assert cli.main(["discover", term.request()]) == 1  # a stop
+    stopped = term.engagement()
+    out = verified(term, stopped).splitlines()
+    assert out[1].startswith("verified: stopped, events: ")
+    assert out[1].endswith(", measured again: nothing")
+    assert out[-1] == "spec: none recorded in the log"
+    term.play([ASK, DONE, REPORT], [KeyboardInterrupt()])
+    assert cli.main(["discover", term.request()]) == 1
+    opened = ID.findall(term.text())[-1]
+    out = verified(term, opened).splitlines()
+    assert out[1].startswith("verified: awaiting_answer, events: ")
+    assert out[-1] == "spec: none recorded in the log"
+    term.keys.append("fine")
+    assert cli.main(["discover", "--resume", opened]) == 0  # it is still resumable
+
+
+def test_ctrl_c_during_verify_prints_no_resume_hint(term):
+    eid = finished_spec(term)
+    term.err()
+
+    class Dying(FakeEmbedder):
+        def embed(self, texts):
+            raise KeyboardInterrupt
+
+    term.embedder = Dying()
+    verified(term, eid, 1)
+    assert term.err() == "interrupted\n"
+
+
+@pytest.mark.parametrize(
+    ("handle", "code"),
+    [
+        ("run-eng-" + "0" * 26, "engagement_unknown"),
+        ("nonsense", "engagement_id_malformed"),
+        ("", "engagement_id_malformed"),
+    ],
+)
+def test_verify_of_an_unknown_malformed_or_empty_handle(term, handle, code):
+    term.flush()
+    assert cli.main(["discover", "--verify", handle]) == 1
+    assert term.err() == f"aborted: {code}\n"
+    assert term.text() == ("" if code == "engagement_id_malformed" else f"engagement: {handle}\n")
+    assert not run.RUNS_DIR.exists()

@@ -1326,3 +1326,27 @@ def test_a_float_for_an_int_in_the_recorded_fingerprint_aborts_with_no_call(monk
     assert shows(error, "engagement_fingerprint_mismatch:dev_questions")
     assert adapter.calls == [] and head_of(eid) == 1
     assert go(gateway, log_of(current), Stakeholder()).phase == "done"  # the control
+
+
+# --- verifying an engagement offline (#184) ---
+
+
+def verify(gateway, eid):
+    return engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH)
+
+
+def test_verify_runs_the_checks_a_resume_runs(monkeypatch):
+    with monkeypatch.context() as patch:
+        eid, gateway, _ = begin(patch, ASK)
+        raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+        patch.setattr(interviewer, "TEMPLATE", (interviewer.TEMPLATE[0] + " ", "{request}"))
+        assert str(raised(verify, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
+    size = first_prompt_size()
+    for cap, fits in ((size, True), (size - 1, False)):  # the plant, then the control
+        monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "interviewer", cap)  # fingerprinted
+        eid, gateway, _ = begin(monkeypatch)
+        forge(eid, stop_of())  # `prompt_too_large`, whether or not the prompt fitted
+        if fits:
+            assert str(raised(verify, gateway, eid)) == "event_malformed:invalid_value"
+        else:
+            assert verify(gateway, eid).phase == "stopped"

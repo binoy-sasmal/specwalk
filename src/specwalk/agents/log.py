@@ -233,6 +233,16 @@ class LogReader:
     def head(self) -> int:
         return self._fetch("SELECT COALESCE(MAX(seq), 0) FROM events")[0][0]
 
+    def spec_sha256(self) -> str | None:
+        """The SHA-256 of the engagement's `spec.md`, or None if it is absent or unreadable. The
+        file is read only to be hashed (ADR 0073)."""
+        path = run_folder(self.engagement_id) / SPEC_NAME
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        return hashlib.sha256(data).hexdigest()
+
     def close(self) -> None:
         self._conn.close()
 
