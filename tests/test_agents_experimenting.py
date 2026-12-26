@@ -805,3 +805,56 @@ def test_the_experiment_never_sees_a_tool_result_or_the_transcript(monkeypatch):
     assert CHUNK in json.dumps(scouted)  # the control: the scout saw the block
     seen = json.dumps([c for c in adapter.calls if c[0]["content"] == experiment.SYSTEM])
     assert CHUNK not in seen and ANSWER not in seen
+
+
+# --- verifying an engagement offline (#184) ---
+# A closed engagement is not measured again by a resume (ADR 0061). `verify` measures it.
+
+
+def verify(gateway, eid, bench):
+    return engine.verify(gateway, eid, corpus=CORPUS, bench=bench)
+
+
+def counting_bench(bench):
+    counting = CountingFake()
+    return make_bench(CORPUS, QUESTIONS, counting, bench.baseline), counting
+
+
+def closed_over(monkeypatch, plant: str, *, true: bool):
+    """A finished engagement holding the event of `plant`, true or false."""
+    eid, gateway, _, bench = interrupted(monkeypatch, plant)
+    forge(eid, forged(plant, bench, true=true))
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_check_measurements", lambda state, bench: None)
+        assert go(gateway, eid, bench).phase == "done"
+    return eid, gateway, bench
+
+
+@pytest.mark.parametrize("plant", MEASURE_PLANTS)
+def test_verify_remeasures_a_closed_engagement(monkeypatch, plant):
+    eid, gateway, bench = closed_over(monkeypatch, plant, true=False)
+    assert str(raised(verify, gateway, eid, bench)) == "event_malformed:invalid_value"
+    fresh, counting = counting_bench(bench)
+    error = raised(go, gateway, eid, fresh)  # a resume still only refuses it
+    assert isinstance(error, AgentRefused) and error.reason is Reason.ENGAGEMENT_CLOSED
+    assert counting.sent == []
+    with monkeypatch.context() as patch:  # the negative control: without the re-measure it passes
+        patch.setattr(engine, "_check_measurements", lambda state, bench: None)
+        assert verify(gateway, eid, bench).phase == "done"
+
+
+@pytest.mark.parametrize("plant", MEASURE_PLANTS)
+def test_a_closed_log_with_the_true_numbers_verifies(monkeypatch, plant):  # the control
+    eid, gateway, bench = closed_over(monkeypatch, plant, true=True)
+    fresh, counting = counting_bench(bench)
+    checked = verify(gateway, eid, fresh)
+    assert (checked.phase, checked.measured) == ("done", 2)
+    assert counting.sent and len(counting.sent) == len(set(counting.sent))
+
+
+def test_verify_measures_a_lone_baseline(monkeypatch):
+    eid, gateway, _, bench = interrupted(monkeypatch, "candidate hits")  # proposed, not measured
+    fresh, counting = counting_bench(bench)
+    checked = verify(gateway, eid, fresh)
+    assert (checked.phase, checked.measured) == ("experimenting", 1)
+    assert counting.sent

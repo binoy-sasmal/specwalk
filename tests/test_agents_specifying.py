@@ -10,11 +10,13 @@ from pathlib import Path
 import pytest
 from conftest import assert_no_sentinel
 from support_agents import (
+    ASK,
     BENCH,
     CORPUS,
     DONE,
     DRAFT,
     EXPERIMENT,
+    QUESTIONS,
     REPORT,
     REQUEST,
     Stakeholder,
@@ -44,7 +46,14 @@ from test_agents_engine import (
     spent,
     stop,
 )
-from test_agents_experimenting import BASELINE_EVENT, measured, xcharge, xpropose
+from test_agents_experimenting import (
+    BASELINE_EVENT,
+    CountingFake,
+    crash_at,
+    measured,
+    xcharge,
+    xpropose,
+)
 from test_agents_scouting import FINDINGS, R0, SCOUT_DONE, evidence, found, gap, scharge, tool
 
 from specwalk.agents import (
@@ -59,7 +68,7 @@ from specwalk.agents import (
 )
 from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted
-from specwalk.agents.log import Log, open_log
+from specwalk.agents.log import Log, new_engagement_id, open_log
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import Budget
 from specwalk.llm.base import LlmAborted, ProviderUnavailable
@@ -730,3 +739,99 @@ def test_resume_checks_a_generator_charge_against_the_cap_with_no_finding_shown(
             assert go(gateway, eid).phase == "done"
         else:
             assert shows(raised(go, gateway, eid), "event_malformed:invalid_value")
+
+
+# --- verifying an engagement offline (#184) ---
+
+
+def verify(gateway, eid, bench=BENCH):
+    return engine.verify(gateway, eid, corpus=CORPUS, bench=bench)
+
+
+def folder_bytes(eid: str) -> dict:
+    folder = run.run_folder(eid)
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()
+    }
+
+
+def test_verify_passes_a_finished_engagement_and_changes_nothing(monkeypatch):
+    eid, gateway, adapter = begin(monkeypatch, *TWO, EXPERIMENT, draft("f1"))
+    result = go(gateway, eid)
+    events, before, calls = events_of(eid), folder_bytes(eid), len(adapter.calls)
+    opened = []
+
+    def spy(*args, **kwargs):
+        opened.append((args, kwargs))
+        return open_log(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "open_log", spy)
+    assert verify(gateway, eid) == engine.Verified(
+        "done", len(events), events[-1].seq, events[-1].hash, 2, result.spec_sha256
+    )
+    assert opened == [((eid, "ro"), {})]  # one open, read-only
+    assert len(adapter.calls) == calls and folder_bytes(eid) == before
+
+
+def test_verify_binds_spec_md_on_disk_to_the_log(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, EXPERIMENT, DRAFT)
+    assert go(gateway, eid).phase == "done"
+    path, data = spec_path(eid), spec_path(eid).read_bytes()
+    path.write_bytes(data[:-1] + b"?")  # one byte, the same length
+    assert str(raised(verify, gateway, eid)) == "spec_file_unbound:differs"
+    path.unlink()
+    assert str(raised(verify, gateway, eid)) == "spec_file_unbound:missing"
+    path.mkdir()  # unreadable counts as missing
+    assert str(raised(verify, gateway, eid)) == "spec_file_unbound:missing"
+    path.rmdir()
+    path.write_bytes(data)  # the control
+    assert verify(gateway, eid).spec_sha256 == hashlib.sha256(data).hexdigest()
+
+
+def forged_written(monkeypatch, plant: str):
+    """An engagement stopped just before `spec_written`, then given one by hand: (verify args,
+    the logged hash)."""
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, draft("f1"))
+    crash_at(monkeypatch, gateway, eid, "specifying:written", BENCH)
+    assert verify(gateway, eid).spec_sha256 is None  # spec.md is on disk, the log has no record
+    if plant == "another document":  # the disk and the log agree: only the re-render can tell
+        spec_path(eid).write_bytes(b"# Another document\n")
+    data = spec_path(eid).read_bytes()
+    sha = H if plant == "false hash" else hashlib.sha256(data).hexdigest()
+    size = len(data) + (plant == "false size")
+    written_event = state.SpecWritten(name="spec.md", sha256=sha, size=size)
+    forge(eid, ("specifying:written", "engine", "spec_written", written_event))
+    return gateway, eid, sha
+
+
+@pytest.mark.parametrize("plant", ["false hash", "false size", "another document"])
+def test_verify_renders_the_spec_again(monkeypatch, plant):
+    gateway, eid, _ = forged_written(monkeypatch, plant)
+    assert str(raised(verify, gateway, eid)) == "event_malformed:invalid_value"
+
+
+def test_verify_passes_a_spec_record_with_the_true_hash_and_size(monkeypatch):  # the control
+    gateway, eid, sha = forged_written(monkeypatch, "true")
+    assert verify(gateway, eid).spec_sha256 == sha
+
+
+def test_verify_accepts_an_open_and_a_stopped_engagement(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, ASK)
+    assert isinstance(
+        raised(go, gateway, eid, ask=Stakeholder(KeyboardInterrupt())), KeyboardInterrupt
+    )
+    counting = CountingFake()
+    checked = verify(gateway, eid, make_bench(CORPUS, QUESTIONS, counting, BASELINE))
+    assert (checked.phase, checked.measured, checked.spec_sha256) == ("awaiting_answer", 0, None)
+    assert counting.sent == []
+    eid, gateway, _ = begin(monkeypatch, *TWO, EXPERIMENT, NUMBERED, NUMBERED, NUMBERED)
+    assert go(gateway, eid).phase == "stopped"
+    checked = verify(gateway, eid)
+    assert (checked.phase, checked.measured, checked.spec_sha256) == ("stopped", 2, None)
+
+
+def test_verify_of_an_empty_log_aborts_event_malformed(monkeypatch):
+    eid = new_engagement_id()
+    open_log(eid, "rwc").close()
+    error = raised(verify, make_gateway(monkeypatch, scripted()), eid)
+    assert str(error) == "event_malformed:invalid_value"

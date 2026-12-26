@@ -45,14 +45,17 @@ class Reason(StrEnum):
     PROPOSAL_MALFORMED = "proposal_malformed"  # model output isn't JSON or fails its schema
     # a stored payload, kind or sequence fails the fold, or a logged decision (a charge, a size
     # stop, a draft's citations) contradicts the prompt the engine rebuilds on resume (ADR 0059), or
-    # a recorded measurement differs from the bench's measure of it (ADR 0061)
+    # a recorded measurement differs from the bench's measure of it (ADR 0061), or the logged hash
+    # or size of `spec.md` is not what the re-render gives (ADR 0073)
     EVENT_MALFORMED = "event_malformed"
-    ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"  # a resume under changes
+    # a resume or a verify under changes
+    ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"
     ANSWER_MALFORMED = "answer_malformed"  # the stakeholder's answer isn't 1..500 characters
     MODEL_CALL_UNEXPECTED = "model_call_unexpected"  # a non-LLM exception in the call window
     ANSWER_INPUT_CLOSED = "answer_input_closed"  # stdin hit EOF at the answer prompt
     SCOUT_INDEX_INVALID = "scout_index_invalid"  # the scout's index can't carry locators safely
     SPEC_WRITE_FAILED = "spec_write_failed"  # the engagement's folder is there, spec.md can't be
+    SPEC_FILE_UNBOUND = "spec_file_unbound"  # spec.md on disk is not the file the log recorded
     # refused: a rule judged complete data and said no
     PROPOSAL_STALE = "proposal_stale"  # the proposal was made against an older head
     ENGAGEMENT_CLOSED = "engagement_closed"  # resume of a done or stopped engagement
@@ -97,6 +100,7 @@ DETAILS: Mapping[Reason, frozenset[str]] = {
     ),
     Reason.SCOUT_INDEX_INVALID: frozenset({"locator_too_long", "locator_not_unique"}),
     Reason.ANSWER_MALFORMED: frozenset({"invalid_value"}),
+    Reason.SPEC_FILE_UNBOUND: frozenset({"missing", "differs"}),
 }
 
 

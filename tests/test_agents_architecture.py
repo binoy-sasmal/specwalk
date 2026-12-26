@@ -96,6 +96,7 @@ GATEWAY_CALLS = {"run_arms", "save_index", "create_run_dir"}
 # The only calls that read, list, load or connect: (module, function, call) (N8)
 READ_SITES = {
     ("log.py", "open_log", "sqlite3.connect"),
+    ("log.py", "spec_sha256", "path.read_bytes"),
     ("gateway.py", "from_registry", "load_registry"),
 }
 # The only function that writes: `Log.write_spec` (ADR 0056). A call that writes, by any of the
@@ -408,6 +409,11 @@ PLANTS = {
         "engine.py",
         "\ndef extra(p):\n    p.write_bytes(b'')\n",
         "write-call",
+    ),
+    "log reads outside spec_sha256": (
+        "log.py",
+        "\n\ndef extra(path):\n    return path.read_bytes()\n",
+        "read-call",
     ),
     "log writes outside write_spec": (
         "log.py",
