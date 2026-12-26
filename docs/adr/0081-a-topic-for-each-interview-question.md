@@ -37,6 +37,14 @@ Characters against the interviewer's cap of 12,000, measured; the last two are p
 
 The scout's and the generator's pinned sizes do not move.
 
+## What it narrows
+
+- **ADR 0052:** the shape of the `ask` proposal, which now holds a topic.
+- **ADR 0058:** the interviewer's "about 10.9k" at maximum inputs, now 10,351 for the largest prompt sent and 11,361 with 8 answers.
+- **ADR 0059:** what the proposal's validator checks.
+- **ADR 0069:** "all four schemas have been accepted live" no longer covers the interviewer's.
+- **ADR 0080:** `spec.md` and `stopped.md` are now `spec-md-v8`, and their Interview section changes.
+
 ## Not yet checked live
 
 The topic goes out as a nullable enum, `anyOf` of a string enum and `null`, which no role has sent live. **Whether Groq accepts the new schema is not yet checked live.** A live test of at most 4 requests, with invented text, is planned before the merge. If Groq refused the schema, a run would abort `provider_request_rejected` at its first model call. If it refuses a reply under it, that is `proposal_malformed:refused_output`, as today.
@@ -46,7 +54,7 @@ The topic goes out as a nullable enum, `anyOf` of a string enum and `null`, whic
 - **Older logs no longer resume or verify** with a build that has this change, finished, open and stopped ones alike: the fingerprint differs (`templates`, in its `interviewer` and `spec_md` hashes). A build from before it can still check them.
 - The label is the model's own. Code cannot tell whether it is right, and a question that touches two subjects is filed under one.
 - The fold checks that a logged topic is listed, not that the model chose it: only the reply's hash is logged, so a rebuilt log with another listed topic folds. `--verify` does bind `spec.md` and `stopped.md` to the logged topic, and a head receipt taken after the question catches the rebuild.
-- The prompt now says which subject to ask about first. The effect on the interview's quality is unmeasured.
+- The prompt now puts first the questions whose answer could change what is built. The effect on the interview's quality is unmeasured.
 - If the single-agent baseline (#121) is built, it must get the same topics.
 - Pre-registration section 16: no row (this is not an evaluation run).
 
