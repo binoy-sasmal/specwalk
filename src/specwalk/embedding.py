@@ -114,6 +114,7 @@ SENTENCE_TRANSFORMERS = "config_sentence_transformers.json"
 LOADED = (ONNX, TOKENIZER, POOLING_CONFIG, SENTENCE_BERT, SENTENCE_TRANSFORMERS)
 CHECKED = (*LOADED, "tokenizer_config.json", "modules.json", "README.md")  # embedding-check
 HIDDEN = "last_hidden_state"
+_LOG_FATAL = 4  # onnxruntime's severity: fatal only, so a session or a run writes no error text
 _INPUTS = frozenset({"input_ids", "attention_mask", "token_type_ids"})
 _SHA64, _SHA40 = re.compile(r"[0-9a-f]{64}"), re.compile(r"[0-9a-f]{40}")
 _VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]*")
@@ -269,7 +270,18 @@ def _onnx_session(data: bytes) -> Any:
     options.inter_op_num_threads = 1
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     options.use_deterministic_compute = True  # the exact onnxruntime pin guarantees it exists
-    return ort.InferenceSession(data, sess_options=options, providers=["CPUExecutionProvider"])
+    options.log_severity_level = _LOG_FATAL
+    session, failed = None, False
+    try:
+        # fallback off: the wrapper would print the native error to stdout and retry
+        session = ort.InferenceSession(
+            data, sess_options=options, providers=["CPUExecutionProvider"], enable_fallback=0
+        )
+    except Exception:  # the message may quote the model
+        failed = True
+    if failed:  # raised outside the handler (ADR 0057)
+        raise Aborted(Reason.EMBEDDING_RUNTIME_FAILED, Detail.SESSION_LOAD_FAILED)
+    return session
 
 
 def _version(package: str) -> str:
@@ -286,8 +298,12 @@ class OnnxEmbedder:
     def __init__(
         self, session: Any, tokenizer: Any, cls_id: int, inputs: frozenset[str], identity: str
     ):
+        import onnxruntime as ort  # lazy: other commands don't pay the import
+
         self.session, self.tokenizer, self.cls_id = session, tokenizer, cls_id
         self.inputs, self.identity = inputs, identity
+        self.run_options = ort.RunOptions()
+        self.run_options.log_severity_level = _LOG_FATAL
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         return [self._embed_one(text) for text in texts]
@@ -302,7 +318,13 @@ class OnnxEmbedder:
             feeds["attention_mask"] = np.ones((1, n), dtype=np.int64)
         if "token_type_ids" in self.inputs:
             feeds["token_type_ids"] = np.zeros((1, n), dtype=np.int64)
-        outputs = self.session.run([HIDDEN], feeds)
+        outputs, failed = None, False
+        try:
+            outputs = self.session.run([HIDDEN], feeds, self.run_options)
+        except Exception:  # the message may quote the input
+            failed = True
+        if failed:
+            raise Aborted(Reason.EMBEDDING_RUNTIME_FAILED, Detail.INFERENCE_FAILED)
         out = outputs[0] if isinstance(outputs, list) and len(outputs) == 1 else None
         if not (isinstance(out, np.ndarray) and out.dtype.kind == "f" and out.shape == (1, n, DIM)):
             raise Aborted(Reason.EMBEDDING_OUTPUT_INVALID, Detail.HIDDEN_STATE_INVALID)
@@ -364,7 +386,7 @@ def _facts(revision: str, files: dict[str, bytes], session: Any) -> list[str]:
     def doc(name: str) -> object:
         try:
             return json.loads(files[name], object_pairs_hook=_unique_pairs)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
 
     def get(d: object, key: str) -> object:

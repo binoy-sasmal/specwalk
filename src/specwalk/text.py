@@ -10,6 +10,7 @@ identifiers. Nothing read here is printed.
 exists, and writes `manifests/reserve-development.json`: counts and list hashes, never IDs.
 """
 
+import contextlib
 import hashlib
 import json
 import re
@@ -17,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from specwalk import paths, reserve
 from specwalk.attempts import (
@@ -275,10 +276,9 @@ def select_and_fetch(
 
 def _bots(raw: bytes) -> tuple[list[dict], str, str]:
     """(bots, phase 1's attempt, its extraction time) from the gate-verified bots.json."""
-    try:
+    doc: Any = None
+    with contextlib.suppress(ValueError, RecursionError):  # raised below, outside it (ADR 0057)
         doc = json.loads(raw, object_pairs_hook=_unique_pairs)
-    except ValueError:
-        raise Aborted(Reason.BOTS_INVALID, Detail.BOTS_MALFORMED) from None
     bots = doc.get("bots") if isinstance(doc, dict) else None
     additions = doc.get("user_additions") if isinstance(doc, dict) else None
     if not (
@@ -310,12 +310,11 @@ def _listed_by_phase_1(manifests_dir: Path, attempt_id: str) -> int:
     """`counts.listed` from the committed phase 1 manifest, which must name this attempt and its
     raw file. A consistency check, not an attestation: the file isn't gate-verified."""
     differs = Aborted(Reason.METADATA_RAW_UNBOUND, Detail.PHASE1_MANIFEST_DIFFERS)
-    try:
+    doc = None
+    with contextlib.suppress(OSError, ValueError, RecursionError):  # raised below (ADR 0057)
         doc = json.loads(
             (manifests_dir / PHASE_MANIFEST).read_bytes(), object_pairs_hook=_unique_pairs
         )
-    except (OSError, ValueError):
-        raise differs from None
     if not isinstance(doc, dict) or (doc.get("attempt"), doc.get("raw_file")) != (
         attempt_id,
         f"{WINDOW}-{attempt_id}.json",
@@ -330,24 +329,25 @@ def _listed_by_phase_1(manifests_dir: Path, attempt_id: str) -> int:
 
 def _rebuilt(record: object) -> dict:
     """A raw metadata record, rebuilt through phase 1's own projection."""
-    try:
+    rebuilt = None
+    with contextlib.suppress(KeyError, TypeError, AttributeError):  # raised below (ADR 0057)
         comments = [
             _comment(c) | {"replies": [_reply(r) for r in c["replies"]]}
             for c in record["comments"]  # type: ignore[index]
         ]
-        return _discussion(record) | {"comments": comments}  # type: ignore[arg-type]
-    except (KeyError, TypeError, AttributeError):
-        raise Aborted(Reason.METADATA_NODE_INVALID) from None
+        rebuilt = _discussion(record) | {"comments": comments}  # type: ignore[arg-type]
+    if rebuilt is None:
+        raise Aborted(Reason.METADATA_NODE_INVALID)
+    return rebuilt
 
 
 def _raw_metadata(
     raw: bytes, span: Span, category_id: str, listed: int, bots: list[dict]
 ) -> list[dict]:
     """Phase 1's raw records: each rebuilt and in the window, bound to the manifests."""
-    try:
+    records = None
+    with contextlib.suppress(ValueError, RecursionError):  # raised below, outside it (ADR 0057)
         records = json.loads(raw, object_pairs_hook=_unique_pairs)
-    except ValueError:
-        raise Aborted(Reason.METADATA_NODE_INVALID) from None
     if not isinstance(records, list):
         raise Aborted(Reason.METADATA_NODE_INVALID)
     for record in records:
@@ -406,10 +406,11 @@ def _phase_1_input(gh: GitHub, phase: Phase, manifests_dir: Path) -> _Phase1:
     bots, metadata_attempt, metadata_extracted_at = _bots(verified["bots.json"])
     listed = _listed_by_phase_1(manifests_dir, metadata_attempt)
     raw_name = f"{WINDOW}-{metadata_attempt}.json"
-    try:
+    raw = None  # not b"": a missing file must not read as a differing one
+    with contextlib.suppress(OSError):
         raw = (paths.RAW_DIR / "metadata" / raw_name).read_bytes()
-    except OSError:
-        raise Aborted(Reason.METADATA_RAW_UNBOUND, Detail.RAW_FILE_MISSING) from None
+    if raw is None:
+        raise Aborted(Reason.METADATA_RAW_UNBOUND, Detail.RAW_FILE_MISSING)
     records = _raw_metadata(raw, WINDOWS[WINDOW], identities["category_node_id"], listed, bots)
     return _Phase1(
         gate,
@@ -485,10 +486,9 @@ def _frozen_reserve(
     """The gate-verified reserve manifest, checked in order: its shape, its seed and corpus, then
     that it was made from this run's inputs. Returns it; membership is checked by the core."""
     malformed = Aborted(Reason.RESERVE_UNBOUND, Detail.RESERVE_MALFORMED)
-    try:
+    doc = None
+    with contextlib.suppress(ValueError, RecursionError):  # raised below, outside it (ADR 0057)
         doc = json.loads(data, object_pairs_hook=_unique_pairs)
-    except ValueError:
-        raise malformed from None
     if not (isinstance(doc, dict) and set(doc) == _RESERVE_KEYS):
         raise malformed
     counts, hashes, source = doc["counts"], doc["ids_sha256"], doc["metadata_raw"]

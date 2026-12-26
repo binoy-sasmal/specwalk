@@ -52,7 +52,7 @@ uv run python -c "from huggingface_hub import snapshot_download; snapshot_downlo
 uv run specwalk stage-a embedding-check
 ```
 
-The second command is offline: it checks the local files against the record. Missing or changed files give `aborted: embedding_files_unbound:model_file_missing` or `:model_file_differs`.
+The second command is offline: it checks the local files against the record. Missing or changed files give `aborted: embedding_files_unbound (error record: <file>)`, and a failure inside the ONNX runtime `aborted: embedding_runtime_failed (error record: <file>)`. This command does not say which check failed.
 
 > **Do not run `specwalk stage-a embedding`.** It is the one-time stage A step: it rewrites `manifests/embedding.json` and `attempts.jsonl`, contacts GitHub and Hugging Face, and refuses a model folder that is not empty.
 
@@ -112,7 +112,7 @@ The CLI prints its own hint as `specwalk discover --resume <id>`: add `uv run` i
 |---|---|
 | `runs/<id>/events.sqlite` | The append-only, hash-chained event log of the engagement (ADR 0050). Tamper-evident, not tamper-proof. |
 | `runs/<id>/spec.md` | The spec, rendered by code. Its sections are `Specification`, `Request`, `Interview`, `Goal`, `Requirements`, `Findings` (`Evidence`, `Gaps`, `Contradictions`), `Data coverage`, `Retrieval experiment`, `Open questions`, `Limitations` and `Provenance`. A failed write can leave `spec.md.tmp`, which the next write replaces (ADR 0056). |
-| `data/raw/errors/<uuid>.txt` | An error record, written only for `aborted: unexpected_error`. It holds exception type names and frame names, no text. |
+| `data/raw/errors/<uuid>.txt` | An error record: `discover` writes one only for `aborted: unexpected_error`, the other commands for every abort. It holds exception type names, frame names and fixed transport values, no message text. |
 
 `runs/` is gitignored. The log and the spec hold your request, your answers and model text (ADR 0056 "Exposure"), so review them before you share them.
 
@@ -155,6 +155,7 @@ On stderr:
 | `demo_git_failed`, `demo_partial_clone`, `source_unreadable` | aborted | The demo gate |
 | `corpus_missing` | aborted | The corpus |
 | `embedding_files_unbound:model_file_missing`, `:model_file_differs` | aborted | The embedder |
+| `embedding_runtime_failed:session_load_failed`, `:inference_failed` | aborted | The embedder |
 | `expected_unmapped:<detail> (demo-qNN)` | aborted | The question mapping |
 | `provider_key_missing`, `provider_rate_limited`, `provider_request_rejected` | aborted | The model call |
 | `answer_input_closed` | aborted | The answer prompt |
@@ -261,7 +262,7 @@ flowchart LR
 9. **Provenance of owner text rests on the owner.** The terminal check is a tripwire, not a proof. The demo files are committed, which fixes what was read but not where it came from (ADR 0057 O7 (a)).
 10. **Groq's finish-reason list is unverified offline.** The first live call checks it. An unknown value aborts as `provider_response_malformed` (ADR 0057). The scout calls native tools, and the other three roles ask for Groq's strict structured output. A reply Groq refuses as invalid counts as a rejected proposal, and a request it refuses for any other reason aborts as `provider_request_rejected` (ADR 0069, ADR 0070).
 11. **Test isolation is not a sandbox.** The guards that keep tests off `data/` and the network cover this process's Python calls. Native I/O, subprocesses and lexical-path limits remain (ADR 0060 "A11").
-12. **A native embedder failure can end as `unexpected_error`.** If the ONNX session fails to build or run, the run can end as `aborted: unexpected_error (error record: <file>)`. The record holds type and frame names only, and the cost of embedding the whole corpus is unmeasured. The engagement has its handle by then, so it can be resumed, and the resume re-measures (tracked in #150).
+12. **A native embedder failure names no cause.** If the ONNX session cannot be built or run, `discover` ends as `aborted: embedding_runtime_failed:session_load_failed` or `:inference_failed`, with no error record and without the runtime's own message. A load failure comes before a new engagement has its handle. After an inference failure the engagement can be resumed, and the resume re-measures. A crash inside the native library ends the process with no code, and the runtime's default logger is not silenced (ADR 0067).
 
 ## Licence
 

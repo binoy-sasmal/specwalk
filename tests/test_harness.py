@@ -9,6 +9,7 @@ from pathlib import Path
 import conftest
 import pytest
 from support_agents import no_real_embedder  # noqa: F401  (a fixture)
+from test_embedder import ModelFolder
 
 from specwalk import cli, embedding, paths
 from specwalk.attempts import Reason, Refused
@@ -394,11 +395,17 @@ def test_a_swallowed_protected_read_error_still_fails_teardown(isolation_standin
 
 def test_entering_onnx_session_stops_at_native_creation():
     # the real wrapper runs; the bytes never reach the runtime
-    with pytest.raises(AssertionError, match="created a native ONNX session"):
+    with pytest.raises(pytest.fail.Exception, match="created a native ONNX session"):
         embedding._onnx_session(b"not a model")
 
 
+def test_the_runtime_translation_does_not_swallow_the_native_block():
+    folder = ModelFolder()
+    with pytest.raises(pytest.fail.Exception, match="created a native ONNX session"):
+        embedding.load_embedder(folder.bytes())
+
+
 def test_the_opt_in_embedder_block_stops_at_entry_with_its_own_message(no_real_embedder):  # noqa: F811
-    with pytest.raises(AssertionError, match="reached the real ONNX session") as caught:
+    with pytest.raises(pytest.fail.Exception, match="reached the real ONNX") as caught:
         embedding._onnx_session(b"not a model")
     assert "native" not in str(caught.value)

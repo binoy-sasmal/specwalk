@@ -1692,3 +1692,22 @@ def test_the_reserve_check_runs_before_the_first_text_request(monkeypatch):
     with pytest.raises(Aborted) as info:
         core(gh, world, frozen=bad)
     assert info.value.detail == Detail.RESERVE_COUNTS_DIFFER and gh.requests == []
+
+
+# --- pins from before the #150 rewrite: each handler's code, which no test had held
+
+
+def test_a_phase_1_manifest_that_is_not_json_is_unbound(tmp_path):
+    run = Run(tmp_path, WORLD)
+    (run.manifests / collect.PHASE_MANIFEST).write_bytes(b"not json")
+    error = abort_of(run)
+    assert (error.reason, error.detail) == (
+        Reason.METADATA_RAW_UNBOUND,
+        Detail.PHASE1_MANIFEST_DIFFERS,
+    )
+
+
+def test_a_raw_record_without_comments_is_invalid(tmp_path):
+    record = {k: v for k, v in case(1).items() if k != "comments"}
+    run = Run(tmp_path, [case(1)], raw=[record])
+    assert abort_of(run).reason == Reason.METADATA_NODE_INVALID

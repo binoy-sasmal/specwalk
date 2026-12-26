@@ -4,6 +4,7 @@ Metadata only: IDs and creation times. A result outside its slice is kept only a
 or after the window's end aborts the run before its ID or time is stored anywhere.
 """
 
+import contextlib
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
@@ -175,10 +176,9 @@ def find_discussions(
         variables = {"query": query, "first": PAGE, "after": after}
         # Boundary-sensitive: retried only after a failure that carried no data (ADR 0035).
         response = gh.graphql(_SEARCH_QUERY, variables, single_attempt=True)
-        try:
+        connection = None
+        with contextlib.suppress(KeyError, TypeError):  # raised below, outside it (ADR 0057)
             connection = response["data"]["search"]
-        except (KeyError, TypeError):
-            raise Aborted(Reason.SEARCH_RESPONSE_INVALID) from None
         if not isinstance(connection, dict):
             raise Aborted(Reason.SEARCH_RESPONSE_INVALID)
         return connection

@@ -15,9 +15,6 @@ from test_agents_architecture import _aliases, _resolve
 from specwalk.paths import REPO_ROOT
 
 SRC = REPO_ROOT / "src" / "specwalk"
-PACKAGES = ("agents", "llm", "rag")  # the packages whose errors carry fixed codes
-# `load_embedder` is on the CLI's path (audit A06, #156); a module that is missing fails the walk
-MODULES = ("embedding.py",)
 
 
 def raises_in_flight(tree: ast.AST) -> list[int]:
@@ -47,10 +44,18 @@ def raises_in_flight(tree: ast.AST) -> list[int]:
     return found
 
 
+def modules(root: Path) -> list[Path]:
+    """Every module under `root`, the whole package (#150): a list of names would miss a new one."""
+    found = sorted(root.rglob("*.py"))
+    assert found, "no module to walk"  # a wrong root must not pass as clean
+    return found
+
+
 def violations(root: Path) -> list[str]:
+    """shortcut: a helper that raises when called from a handler is not seen; a reviewer reads any
+    new handler that calls one."""
     problems = []
-    files = [m for package in PACKAGES for m in sorted((root / package).rglob("*.py"))]
-    for module in [*files, *(root / name for name in MODULES)]:
+    for module in modules(root):
         tree = ast.parse(module.read_text(encoding="utf-8"))
         problems += [f"{module.relative_to(root).as_posix()}:{n}" for n in raises_in_flight(tree)]
     return problems
@@ -66,6 +71,10 @@ CLEAN = {
     "flag then raise": (
         "def f():\n    failed = False\n    try:\n        x()\n    except OSError:\n"
         "        failed = True\n    if failed:\n        raise E()\n"
+    ),
+    "suppress then raise": (
+        "def f():\n    v = None\n    with suppress(OSError):\n        v = x()\n"
+        "    if v is None:\n        raise E()\n"
     ),
     "a bare re-raise": "def f():\n    try:\n        x()\n    except OSError:\n        raise\n",
     "a raise in the try body": (
@@ -137,19 +146,23 @@ def test_a_function_defined_in_a_handler_is_its_own_scope():
     assert raises_in_flight(ast.parse(source)) == []  # the raise runs later, outside the handler
 
 
-def test_the_walk_reaches_every_module_of_the_three_packages(tmp_path):
-    for package in PACKAGES:
-        (tmp_path / package / "sub").mkdir(parents=True)
-    (tmp_path / "embedding.py").write_text(CLEAN["flag then raise"], encoding="utf-8")
-    (tmp_path / "rag" / "sub" / "m.py").write_text(PLANTS["from None"], encoding="utf-8")
-    assert violations(tmp_path) == ["rag/sub/m.py:5"]
-    (tmp_path / "rag" / "sub" / "m.py").write_text(CLEAN["flag then raise"], encoding="utf-8")
+def test_the_walk_reaches_every_module(tmp_path):
+    (tmp_path / "rag" / "sub").mkdir(parents=True)
+    names = ("text.py", "brand_new.py", "rag/sub/m.py")
+    for name in names:
+        (tmp_path / name).write_text(CLEAN["flag then raise"], encoding="utf-8")
     assert violations(tmp_path) == []  # the control: every module clean
-    (tmp_path / "embedding.py").write_text(PLANTS["from None"], encoding="utf-8")
-    assert violations(tmp_path) == ["embedding.py:5"]  # the module outside the packages
-    (tmp_path / "embedding.py").unlink()
-    with pytest.raises(FileNotFoundError):  # a module that went missing can't be skipped
+    for name in names:
+        (tmp_path / name).write_text(PLANTS["from None"], encoding="utf-8")
+        assert violations(tmp_path) == [f"{name}:5"]
+        (tmp_path / name).write_text(CLEAN["flag then raise"], encoding="utf-8")
+
+
+def test_the_walk_fails_if_it_finds_nothing(tmp_path):
+    with pytest.raises(AssertionError, match="no module to walk"):
         violations(tmp_path)
+    walked = {m.relative_to(SRC).as_posix() for m in modules(SRC)}
+    assert {"text.py", "tuning.py", "embedding.py"} <= walked
 
 
 # --- the answer channel (ADR 0052, O7 (a)): only the owner's terminal supplies an answer ---

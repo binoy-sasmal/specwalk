@@ -180,6 +180,7 @@ class Reason(StrEnum):
     EMBEDDING_FILES_UNBOUND = "embedding_files_unbound"
     EMBEDDING_CONFIG_UNEXPECTED = "embedding_config_unexpected"
     EMBEDDING_OUTPUT_INVALID = "embedding_output_invalid"
+    EMBEDDING_RUNTIME_FAILED = "embedding_runtime_failed"  # the ONNX runtime raised (#150)
 
 
 class Detail(StrEnum):
@@ -268,6 +269,8 @@ class Detail(StrEnum):
     TOKEN_IDS_UNEXPECTED = "token_ids_unexpected"
     HIDDEN_STATE_INVALID = "hidden_state_invalid"
     CLS_VECTOR_INVALID = "cls_vector_invalid"
+    SESSION_LOAD_FAILED = "session_load_failed"
+    INFERENCE_FAILED = "inference_failed"
 
 
 # The details each reason may carry; every other reason carries none (ADR-0019).
@@ -410,6 +413,9 @@ DETAILS: dict[Reason, frozenset[Detail]] = {
     ),
     Reason.EMBEDDING_OUTPUT_INVALID: frozenset(
         {Detail.HIDDEN_STATE_INVALID, Detail.CLS_VECTOR_INVALID}
+    ),
+    Reason.EMBEDDING_RUNTIME_FAILED: frozenset(
+        {Detail.SESSION_LOAD_FAILED, Detail.INFERENCE_FAILED}
     ),
 }
 

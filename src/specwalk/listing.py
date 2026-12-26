@@ -6,6 +6,7 @@ page that crosses the window's end receives at most 10 IDs and times and one cur
 listing. Nothing received past the end is stored, logged or shown.
 """
 
+import contextlib
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 
@@ -74,10 +75,9 @@ def _category_id(value: object) -> bool:
 
 
 def _connection(response: object) -> dict:
-    try:
+    discussions = None
+    with contextlib.suppress(KeyError, TypeError):  # raised below, outside it (ADR 0057)
         discussions = response["data"]["repository"]["discussions"]  # type: ignore[index]
-    except (KeyError, TypeError):
-        raise Aborted(Reason.LISTING_RESPONSE_INVALID) from None
     if not isinstance(discussions, dict) or not isinstance(discussions.get("nodes"), list):
         raise Aborted(Reason.LISTING_RESPONSE_INVALID)
     return discussions
@@ -225,10 +225,9 @@ def check_against_search(
     missing = [node_id for node_id in hits if node_id not in listed]
     for i in range(0, len(missing), _LOOKUP_BATCH):
         batch = missing[i : i + _LOOKUP_BATCH]
-        try:
+        items = None  # per batch: a bad response must not reuse the previous one's
+        with contextlib.suppress(KeyError, TypeError):
             items = gh.graphql(_CATEGORY_QUERY, {"ids": batch})["data"]["nodes"]
-        except (KeyError, TypeError):
-            raise Aborted(Reason.LISTING_RESPONSE_INVALID) from None
         if not isinstance(items, list) or len(items) != len(batch):
             raise Aborted(Reason.LISTING_RESPONSE_INVALID)
         for node_id, item in zip(batch, items, strict=True):

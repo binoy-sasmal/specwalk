@@ -69,7 +69,7 @@ def no_real_embedder(monkeypatch):
     """The real ONNX session is never built: a test that reached it would load model files."""
 
     def refuse(data):
-        raise AssertionError("a test reached the real ONNX session")
+        pytest.fail("a test reached the real ONNX session")  # as conftest._native_blocked
 
     monkeypatch.setattr(embedding, "_onnx_session", refuse)
 
