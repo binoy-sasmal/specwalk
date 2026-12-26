@@ -191,7 +191,7 @@ def _verify(connection: sqlite3.Connection, engagement_id: str) -> str | None:
 
 
 class LogReader:
-    """A verified, read-only view. It has no `append`: a partner's log is opened this way."""
+    """A verified, read-only view. It has no `append`: for `verify` and a partner."""
 
     def __init__(self, connection: sqlite3.Connection, engagement_id: str, clock: Clock):
         self._conn = connection
@@ -363,7 +363,7 @@ def open_log(
 ) -> LogReader | Log:
     """Open and verify an engagement's log; the one place a SQLite connection is made.
 
-    `rwc` starts it (a fresh folder, no `index/`), `rw` resumes it and `ro` reads a partner's.
+    `rwc` starts it (a fresh folder, no `index/`), `rw` resumes, `ro` reads (`verify`, a partner).
     With `first`, `rwc` writes that event in the same transaction as the schema.
     The handle is checked before any path is built; a handle with no log is
     `engagement_unknown`; any other failure to open or read is `event_log_unreadable`. The run

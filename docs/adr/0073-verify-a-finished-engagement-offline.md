@@ -22,7 +22,7 @@ The corpus index (tool replay), the bench measured again (the corpus, the owner'
 
 ## Consequences
 
-- **A pass does not prove** that no events were cut off the end (#185), that nobody rebuilt the whole chain with altered but consistent owner or model text, or that any model text is true.
+- **A pass does not prove** that no events were cut off the end (#185), that nobody rebuilt the whole chain with altered but consistent records, including the owner's text and a model's text or choices, or that any model text is true.
 - **The same setup is needed.** The fingerprint refuses another. A fold or renderer change without a version bump also shows as `event_malformed:invalid_value`, and so can an honest log on other hardware, where a near-tie flips (ADR 0061). The code does not tell these from a forged log.
 - **Cost.** One embedding pass over the corpus for a log with a measurement.
 - **Known limit, from SQLite's documented behaviour and not tested here:** a rollback journal left by a crash cannot be replayed in `ro` mode, so it should show as `event_log_unreadable`.

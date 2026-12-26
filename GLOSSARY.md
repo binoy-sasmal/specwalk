@@ -247,7 +247,7 @@ A `question_asked` event with no `answer_recorded` yet. After a crash or Ctrl-C 
 The checks every open of an event log runs, in order, each failing as `event_log_corrupt:<detail>`: the stored schema (`schema`), exactly one `meta` row (`meta`), a known version (`schema_version`), the folder's engagement (`engagement`), a sequence of 1..n (`sequence`) and the hash chain (`chain`). Cutting events off the end of the log is not detected: nothing outside the file anchors its head (ADR 0050).
 
 **Engagement verification**:
-`specwalk discover --verify <id>`: an offline, read-only check of an engagement in any phase, under the setup that wrote it. It runs verify on open, the checks of a resume without the closed refusal, the spec record and `spec.md` against the log, and every logged measurement again. A pass says the log and the files agree with each other and with the corpus and question set, not that nothing was cut off the end or that any model text is true (ADR 0073).
+`specwalk discover --verify <id>`: an offline, read-only check of an engagement in any phase, where everything its fingerprint records still matches. It runs verify on open, the checks of a resume without the closed refusal, the spec record and `spec.md` against the log, and every logged measurement again. A pass says the log and the files agree with each other and with the corpus and question set, not that nothing was cut off the end or that any model text is true (ADR 0073).
 _Avoid_: Verify on open (only the log's own checks)
 
 **Hash chain**:

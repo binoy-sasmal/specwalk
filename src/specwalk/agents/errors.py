@@ -48,7 +48,8 @@ class Reason(StrEnum):
     # a recorded measurement differs from the bench's measure of it (ADR 0061), or the logged hash
     # or size of `spec.md` is not what the re-render gives (ADR 0073)
     EVENT_MALFORMED = "event_malformed"
-    ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"  # a resume under changes
+    # a resume or a verify under changes
+    ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"
     ANSWER_MALFORMED = "answer_malformed"  # the stakeholder's answer isn't 1..500 characters
     MODEL_CALL_UNEXPECTED = "model_call_unexpected"  # a non-LLM exception in the call window
     ANSWER_INPUT_CLOSED = "answer_input_closed"  # stdin hit EOF at the answer prompt
