@@ -1,0 +1,40 @@
+{
+  "engagement_id": "run-eng-f1118023c558412dbc7b4dcd0a",
+  "code_commit": "cc6271e3801f4557023f1a264e536c4f0a90c112",
+  "started_at": "2026-12-26T11:24:39Z",
+  "finished_at": "2026-12-26T11:41:09Z",
+  "result": "done (spec_written)",
+  "model_calls_charged": 18,
+  "event_log": {
+    "file": "events.sqlite",
+    "committed": false,
+    "sha256": "1339c18f3b7b283e6aec9060156e1cbbb99cf5d2ca5dd01de82f7e993e92c26c",
+    "events": 50,
+    "head_seq": 50,
+    "head_hash": "f7018c1c49737fa6dfc8db4bb8274f01bc033ca2defa958d8ced85c7a2113267"
+  },
+  "files": {
+    "spec.md": "14abe8f1be1ca01aeafad924b94f6071c418ca76e5eb67c5634d952972fd5852",
+    "transcript.md": "1a72d6dda4d1062dc66a40fc565806eaeb2a1e521410cf654aacaeba6a52efb0"
+  },
+  "inputs": {
+    "request_sha256": "ce97e463a44ec69008ee4adc99f751fb775d5245773d3a2ffe0db0302ed4a5e1",
+    "questions": {
+      "count": 15,
+      "sha256": "9969a6a69238d10acf52dba272f99786217a91a82fd6122acfd734b8cadb052b"
+    },
+    "corpus": {
+      "file_count": 73,
+      "sha": "6f9411c7d48238544861baca9b6b484d73899b39",
+      "source": "frozen_corpus",
+      "variant": "usage-md"
+    }
+  },
+  "model": {
+    "experiment": "groq openai/gpt-oss-120b (reasoning effort low)",
+    "generator": "groq openai/gpt-oss-120b (reasoning effort low)",
+    "interviewer": "groq openai/gpt-oss-120b (reasoning effort low)",
+    "scout": "groq openai/gpt-oss-120b (reasoning effort low)"
+  },
+  "embedder": "bge-onnx-cls-v1:model=BAAI/bge-base-en-v1.5;revision=a5beb1e3e68b9ab74eb54cfd186867f64f240e1a;onnx=9bc579acdba21c253c62a9bf866891355a63ffa3442b52c8a37d75b2ccb91848;tokenizer=d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66;pooling=cls;normalise=l2;max_tokens=512;prefix=none;batch=1;threads=1;onnxruntime=1.32.0;tokenizers=0.23.3"
+}
