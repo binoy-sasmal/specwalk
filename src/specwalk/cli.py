@@ -11,7 +11,7 @@ from specwalk.agents import engine
 from specwalk.agents.errors import AgentAborted, AgentRefused
 from specwalk.agents.errors import Reason as AgentReason
 from specwalk.agents.gateway import Gateway
-from specwalk.agents.log import ENGAGEMENT_ID, SPEC_NAME
+from specwalk.agents.log import ENGAGEMENT_ID, SPEC_NAME, STOPPED_NAME
 from specwalk.agents.state import ANSWER_MAX
 from specwalk.attempts import Aborted, Refused, reason_for
 from specwalk.collect import collect_metadata
@@ -84,7 +84,7 @@ def _code(error: BaseException) -> str:
 def _answer(n: int, total: int, question: str) -> str:
     """The stakeholder's answer, typed here. A blank or over-long line is asked again."""
     # `shown` keeps LF and tab: show them as text, so a question is one line and can't forge
-    # the CLI's own `result:`, `head:` or `spec:` lines (ADR 0058, audit A08)
+    # the CLI's own `result:`, `head:`, `spec:` or `stopped:` lines (ADR 0058, audit A08)
     text = shown(question).replace("\n", "\\n").replace("\t", "\\t")
     print(f"[{n}/{total}] {text}")
     while True:
@@ -122,6 +122,10 @@ def _resume_hint(engagement_id: str | None) -> str:
 _HEAD = re.compile(r"([1-9][0-9]{0,8}):([0-9a-f]{64})")
 
 
+def _stopped_line(engagement_id: str, sha: str) -> str:
+    return f"stopped: runs/{engagement_id}/{STOPPED_NAME} sha256={sha}"
+
+
 def _print_verified(
     engagement_id: str, checked: engine.Verified, receipt: tuple[int, str] | None
 ) -> None:
@@ -132,6 +136,8 @@ def _print_verified(
     if receipt is not None:  # the parsed number, never the typed value
         after = checked.events - receipt[0]
         print(f"receipt: matches event {receipt[0]}, later events not covered: {after}")
+    if checked.stopped_sha256 is not None:
+        print(f"{_stopped_line(engagement_id, checked.stopped_sha256)} (matches the log)")
     if checked.spec_sha256 is None:
         print("spec: none recorded in the log")
     else:
@@ -200,6 +206,8 @@ def _discover(args: argparse.Namespace) -> int:
             )
         if result.spec_sha256 is not None:  # the path is built from the validated handle
             print(f"spec: runs/{engagement_id}/{SPEC_NAME} sha256={result.spec_sha256}")
+        if result.stopped_sha256 is not None:
+            print(_stopped_line(engagement_id, result.stopped_sha256))
         return 0 if result.phase == "done" else 1
     except _CODED as error:
         kind = "refused" if isinstance(error, _REFUSED) else "aborted"

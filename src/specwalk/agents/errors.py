@@ -58,6 +58,9 @@ class Reason(StrEnum):
     SCOUT_INDEX_INVALID = "scout_index_invalid"  # the scout's index can't carry locators safely
     SPEC_WRITE_FAILED = "spec_write_failed"  # the engagement's folder is there, spec.md can't be
     SPEC_FILE_UNBOUND = "spec_file_unbound"  # spec.md on disk is not the file the log recorded
+    STOPPED_WRITE_FAILED = "stopped_write_failed"  # stopped.md can't be written
+    # stopped.md on disk is not what the log renders to
+    STOPPED_FILE_UNBOUND = "stopped_file_unbound"
     # refused: a rule judged complete data and said no
     PROPOSAL_STALE = "proposal_stale"  # the proposal was made against an older head
     ENGAGEMENT_CLOSED = "engagement_closed"  # resume of a done or stopped engagement
@@ -107,6 +110,7 @@ DETAILS: Mapping[Reason, frozenset[str]] = {
     Reason.SCOUT_INDEX_INVALID: frozenset({"locator_too_long", "locator_not_unique"}),
     Reason.ANSWER_MALFORMED: frozenset({"invalid_value"}),
     Reason.SPEC_FILE_UNBOUND: frozenset({"missing", "differs"}),
+    Reason.STOPPED_FILE_UNBOUND: frozenset({"missing", "differs"}),
 }
 
 

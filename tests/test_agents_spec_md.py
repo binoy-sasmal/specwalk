@@ -5,10 +5,12 @@ invented text only."""
 import hashlib
 import json
 import re
+from typing import get_args
 
 import pytest
 from markdown_it import MarkdownIt
 from support_agents import (
+    BAD,
     BENCH,
     CORPUS,
     DONE,
@@ -26,10 +28,20 @@ from support_agents import (
 from test_agents_scouting import R0, R1, TOOLS, contradiction, evidence, gap
 
 from specwalk.agents import engine, interviewer, scout, spec_md, spec_writer
+from specwalk.agents import gateway as gateway_module
 from specwalk.agents.errors import AgentAborted
 from specwalk.agents.gateway import Rejected, parse
 from specwalk.agents.log import open_log
-from specwalk.agents.state import Coverage, DataReport, ExperimentMeasured, fold
+from specwalk.agents.state import (
+    Budget,
+    Coverage,
+    DataReport,
+    EngagementStopped,
+    ExperimentMeasured,
+    fold,
+)
+from specwalk.llm.base import ProviderUnavailable
+from specwalk.rag.run import run_folder
 
 pytestmark = pytest.mark.usefixtures("connections", "no_real_embedder")
 HOSTILE = (
@@ -219,15 +231,15 @@ def test_a_numeric_requirement_is_refused_and_a_spelled_one_is_labelled(monkeypa
 # --- model and owner text can't forge structure ---
 
 
-def structure_problems(text: str) -> list[str]:
-    fixed = set(spec_md.TEMPLATE) | set(spec_md.HEADINGS)
+def structure_problems(text: str, expected=spec_md.HEADINGS) -> list[str]:
+    fixed = set(spec_md.TEMPLATE) | set(expected)
     problems = []
     headings = {line for line in text.split("\n") if line.startswith("#")}
-    if headings != set(spec_md.HEADINGS):
+    if headings != set(expected):
         problems.append("headings")
     for line in text.split("\n"):
         ok = line == "" or line in fixed or line.startswith(("> ", "- "))
-        if not ok or line.startswith("# ") and line not in spec_md.HEADINGS:
+        if not ok or line.startswith("# ") and line not in expected:
             problems.append(f"line {line!r}")
     for bad in ("![", "<img", "```", "](u)", "\r", "\t"):
         if bad in text:
@@ -450,7 +462,7 @@ def parse_markdown(text: str):
     return MarkdownIt("commonmark").parse(text)
 
 
-def structure_of(text: str) -> list[str]:
+def structure_of(text: str, expected=spec_md.HEADINGS) -> list[str]:
     """What a CommonMark parser makes of the document, beyond the fixed structure."""
     tokens = parse_markdown(text)
     problems = []
@@ -459,7 +471,7 @@ def structure_of(text: str) -> list[str]:
         for i, t in enumerate(tokens)
         if t.type == "heading_open"
     ]
-    if headings != list(spec_md.HEADINGS):
+    if headings != list(expected):
         problems.append("headings")
     quote_depth = list_depth = 0
     for token in tokens:
@@ -556,3 +568,231 @@ def test_a_hostile_query_from_the_scout_is_quoted_and_inert(monkeypatch):
     text = run.render()
     assert structure_problems(text) == [] and structure_of(text) == []
     assert "> " + spec_md.md(hostile) + "\n" in text  # the control: it is in the file, inert
+
+
+# --- a stopped engagement's report (#189) ---
+
+PHASES = ("interviewing", "scouting", "experimenting", "specifying")
+REFUSED_CHANGE = json.dumps({"intervention": "graph_rag", "value": 1})
+# a report's headings once it lists findings, and before it does
+FULL = (spec_md.STOPPED_TITLE, *spec_md.HEADINGS[1:])
+SHORT = (spec_md.STOPPED_TITLE, *spec_md.HEADINGS[1:6], *spec_md.HEADINGS[9:])
+SEARCHED = [ask("Who?"), DONE, search("quietHours")]
+FOUND = [*SEARCHED, report(evidence(R0, claim="a claim"), gap("t1"))]
+
+
+class Stopped:
+    """One engagement driven to a stop over the Lanternfile corpus, and what it left behind."""
+
+    def __init__(self, monkeypatch, *script, budget=None, request=REQUEST, answer="Us."):
+        gateway = make_gateway(monkeypatch, scripted(*script))
+        self.eid = engine.start(gateway, request, budget, corpus=CORPUS, bench=BENCH)
+        self.result = engine.run(gateway, self.eid, Stakeholder(answer), corpus=CORPUS, bench=BENCH)
+        log = open_log(self.eid, "ro")
+        try:
+            self.events = log.events()
+        finally:
+            log.close()
+        assert self.events[-1].kind == "engagement_stopped"
+        self.state = fold(self.events[:-1])  # the state before the stop still has its phase
+        self.reason = self.events[-1].payload["reason"]
+        self.report = engine.data_report(self.state, TOOLS)
+
+    def render(self, state=None, report_=None) -> str:
+        data = report_ or self.report
+        return spec_md.render_stopped(self.eid, state or self.state, data, self.reason)
+
+    def on_disk(self) -> bytes:
+        return (run_folder(self.eid) / "stopped.md").read_bytes()
+
+
+def headed(text: str) -> dict[str, list[str]]:
+    """Each heading's own lines, blank lines dropped."""
+    out: dict[str, list[str]] = {}
+    body: list[str] = []
+    for line in text.split("\n"):
+        if line.startswith("#"):
+            body = out.setdefault(line, [])
+        elif line:
+            body.append(line)
+    return out
+
+
+def stopped_in(monkeypatch, phase: str) -> Stopped:
+    """A stop in each phase, each for a different reason."""
+    if phase == "interviewing":
+        monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "interviewer", 1)
+        return Stopped(monkeypatch)
+    if phase == "scouting":
+        return Stopped(monkeypatch, *SEARCHED, *[ProviderUnavailable()] * 4)
+    if phase == "experimenting":
+        return Stopped(monkeypatch, *FOUND, REFUSED_CHANGE, budget=Budget(experiment_calls=1))
+    return Stopped(monkeypatch, *FOUND, EXPERIMENT, BAD, BAD, BAD)
+
+
+REASONS = dict(
+    zip(PHASES, ("prompt_too_large", "no_output", "budget_exhausted", "malformed_limit"),
+        strict=True)
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("phase", PHASES)
+def test_a_stop_in_each_phase_renders_exactly_what_was_reached(monkeypatch, phase):
+    run = stopped_in(monkeypatch, phase)
+    assert (run.state.phase, run.reason) == (phase, REASONS[phase])
+    text = run.render()
+    assert run.on_disk() == text.encode("utf-8")
+    assert not (run_folder(run.eid) / "spec.md").exists()
+    listed = phase in ("experimenting", "specifying")
+    got = headed(text)
+    assert tuple(got) == (FULL if listed else SHORT)
+    no_result = [spec_md.ENDED_HERE] if phase == "specifying" else [spec_md.NOT_REACHED]
+    why = spec_md.STOPS[run.reason]
+    assert got[spec_md.STOPPED_TITLE] == [
+        spec_md.F_STOPPED.format(phase=phase, reason=run.reason, why=why),
+        spec_md.INTRO,
+        spec_md.F_ENGAGEMENT.format(id=run.eid),
+    ]
+    assert got["## Request"] == [spec_md.YOURS, "> " + REQUEST]
+    asked = [spec_md.INTERVIEW, spec_md.F_QUESTION.format(n=1), "> Who?"]
+    asked += [spec_md.F_ANSWER.format(n=1), "> Us."]
+    assert got["## Interview"] == ([spec_md.NO_QUESTION] if phase == "interviewing" else asked)
+    for heading in ("## Goal", "## Requirements", "## Open questions"):
+        assert got[heading] == no_result
+
+    if not listed:
+        ended = spec_md.ENDED_HERE if phase == "scouting" else spec_md.NOT_REACHED
+        assert got["## Findings"] == [ended]
+    else:
+        assert got["## Findings"] == [spec_md.CLAIMS]
+        assert got["### Evidence"][0].startswith("- f1 (evidence): locators ")
+        assert got["### Evidence"][1:] == ["> a claim"]
+        assert got["### Gaps"][0] == spec_md.GAPS
+        assert got["### Gaps"][-2:] == [
+            "- f2 search t1, blocks returned: 2, query:",
+            "> quietHours",
+        ]
+        assert got["### Contradictions"] == [spec_md.NONE]
+
+    counts = run.report.coverage.model_dump()
+    coverage = [line.format(**counts) for line in spec_md.F_COVERAGE]
+    assert got["## Data coverage"] == (
+        [spec_md.NOT_REACHED] if phase == "interviewing" else coverage
+    )
+
+    experiment = got["## Retrieval experiment"]
+    base, measured = run.state.baseline, run.state.measured
+    if phase in ("interviewing", "scouting"):
+        assert experiment == [spec_md.NOT_REACHED]
+    elif phase == "experimenting":
+        assert base is not None and measured is None
+        assert experiment[0].startswith(f"- Baseline: hits {base.hits}/{base.total} (")
+        assert experiment[1] == f"- Baseline fingerprint: {base.fingerprint}"
+        assert experiment[2].startswith("- Question set: 3 questions, sha256 ")
+        assert experiment[3:] == [spec_md.ENDED_HERE]
+    else:
+        assert base is not None and measured is not None
+        starts = ("Change", "Baseline", "Candidate", "Questions", "Gained", "Lost", "Verdict")
+        starts += ("Baseline fingerprint", "Candidate fingerprint", "Question set")
+        assert len(experiment) == len(starts) + 1
+        assert all(x.startswith(f"- {s}:") for x, s in zip(experiment, starts, strict=False))
+        assert experiment[-1] == spec_md.EXPERIMENT_NOTE
+        assert f"- Candidate fingerprint: {measured.candidate.fingerprint}" in experiment
+
+    limits = list(spec_md.LIMITATIONS[3:])
+    if phase == "specifying":
+        limits = [spec_md.LIMITATIONS[2], *limits]
+    if listed:
+        limits = [spec_md.LIMITATIONS[1], *limits]
+    assert got["## Limitations"] == limits
+    provenance = got["## Provenance"]
+    assert [line.split(":")[0] for line in provenance] == [
+        "- Corpus",
+        "- Request sha256",
+        "- Render version",
+    ]
+    assert provenance[-1] == f"- Render version: {spec_md.SPEC_RENDER_VERSION}"
+    # nothing that needs a draft, anywhere
+    for absent in (spec_md.LINKS, spec_md.GOAL, spec_md.REQUIREMENTS, spec_md.QUESTIONS):
+        assert absent not in text
+    assert "status:" not in text and "Spec draft" not in text
+    assert (spec_md.EXPERIMENT_NOTE in text) == (phase == "specifying")
+    assert (spec_md.CLAIMS in text) == listed
+
+
+def test_a_report_with_no_findings_keeps_none_under_each_kind(monkeypatch):
+    run = Stopped(monkeypatch, DONE, report(), BAD, BAD, BAD)
+    got = headed(run.render())
+    assert got["## Findings"] == [spec_md.CLAIMS]
+    for heading in ("### Evidence", "### Gaps", "### Contradictions"):
+        assert got[heading] == [spec_md.NONE]
+
+
+def test_a_scouting_stop_with_no_tool_call_is_not_an_interview_stop(monkeypatch):
+    run = Stopped(monkeypatch, DONE, BAD, BAD, BAD)
+    assert headed(run.render())["## Data coverage"][0] == "- Documents seen: 0 of 2"
+    control = Stopped(monkeypatch, BAD, BAD, BAD)
+    assert headed(control.render())["## Data coverage"] == [spec_md.NOT_REACHED]
+
+
+def test_every_stop_reason_has_a_fixed_text():
+    reasons = get_args(EngagementStopped.model_fields["reason"].annotation)
+    assert set(spec_md.STOPS) == set(reasons) and len(reasons) == 4
+    new = (spec_md.STOPPED_TITLE, spec_md.F_STOPPED, spec_md.NOT_REACHED, spec_md.ENDED_HERE)
+    for line in (*new, *spec_md.STOPS.values()):
+        assert line and line in spec_md.TEMPLATE  # all of it is fingerprinted
+        assert not re.search(r"\d", line)
+    assert spec_md.STOPPED_TITLE not in spec_md.HEADINGS  # spec.md's headings are unchanged
+
+
+def test_the_title_and_first_line_say_it_is_not_a_specification(monkeypatch):
+    lines = Stopped(monkeypatch, BAD, BAD, BAD).render().split("\n")
+    assert lines[0] == "# Stopped engagement: not a specification"
+    assert lines[2] == (
+        "- Stopped in the interviewing phase: malformed_limit (too many unusable replies in a "
+        "row). This is not a specification."
+    )
+
+
+def hostile_stop(monkeypatch) -> Stopped:
+    script = [ask(HOSTILE), DONE, search("quietHours"), search(ONE_LINE)]
+    script.append(report(evidence(R0, claim=HOSTILE), gap("t2")))
+    return Stopped(monkeypatch, *script, EXPERIMENT, BAD, BAD, BAD, request=HOSTILE, answer=HOSTILE)
+
+
+def test_hostile_text_stays_inert_in_a_stopped_report(monkeypatch):
+    run = hostile_stop(monkeypatch)
+    text = run.render()
+    assert structure_problems(text, FULL) == [] and structure_of(text, FULL) == []
+    assert "SENTINEL" in text  # the control: the hostile text is in the file, only inert
+    assert run.on_disk() == text.encode("utf-8")
+    with pytest.MonkeyPatch.context() as m:  # the control: the check bites
+        m.setattr(spec_md, "md", lambda text: text)
+        assert structure_problems(run.render(), FULL) and structure_of(run.render(), FULL)
+
+
+def test_a_stopped_report_refuses_a_draft_or_records_its_phase_cannot_hold(monkeypatch):
+    run = Stopped(monkeypatch, *FOUND, EXPERIMENT, BAD, BAD, BAD)
+    assert run.render()  # the control
+    state = run.state
+    done = Run(monkeypatch)
+    plants = [
+        {"draft": done.before.draft},
+        {"measured": None},  # a proposal without its measurement
+        {"proposed": None},  # and the reverse
+        {"proposed": None, "measured": None},  # specifying needs both
+        {"baseline": None},
+        {"findings": None},
+        {"phase": "done"},
+        {"phase": "interviewing"},  # records an earlier phase can't hold
+        {"phase": "scouting"},
+        {"phase": "experimenting"},
+    ]
+    for plant in plants:
+        with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
+            run.render(state._replace(**plant))
+    unmeasured = state._replace(phase="experimenting", proposed=None, measured=None)
+    assert run.render(unmeasured)  # the control: that phase does hold this
+    for plant in ({"baseline": None}, {"findings": None}):
+        with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
+            run.render(unmeasured._replace(**plant))

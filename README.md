@@ -17,9 +17,9 @@ You are the stakeholder. `specwalk discover` reads a request you wrote, then:
 1. **Interviews** you in the terminal: an interviewer model asks at most 8 questions, and you type every answer.
 2. **Scouts** the pinned Renovate usage docs: a scout model asks code-run tools (`list_documents`, `search`, `read_block`) for text, then reports findings that cite what the tools returned.
 3. **Experiments**: code measures one retrieval setting on your own question set, an experiment model proposes one typed change (a larger `retrieval_top_k` or a higher `bm25_weight`), code checks and measures it, and the verdict is `improved`, `unchanged` or `worse`.
-4. **Specifies**: a generator model drafts the goal, requirements and open questions, and code renders `runs/<id>/spec.md`, writing every number of the data coverage, experiment and provenance sections itself, and, under Findings, whether the generator saw each finding and how many blocks a gap's searches returned.
+4. **Specifies**: a generator model drafts the goal, requirements and open questions, and code renders `runs/<id>/spec.md`, writing every number of the data coverage, experiment and provenance sections itself, and, under Findings, whether the generator saw each finding and how many blocks a gap's searches returned. If the run stops instead, code writes `runs/<id>/stopped.md` from the log: what the run reached, and why it stopped.
 
-Every model call sends the request, your answers and excerpts of the docs to Groq. Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server and the supervisor are not in v0.2 (ADR 0052 "Deferred", ADR 0056 "Deferred"), and neither is the golden evaluation set. The decisions behind this slice are ADRs 0050, 0052, 0054 to 0061, 0069 to 0071, 0073 and 0075 to 0079 in [`docs/adr/`](docs/adr/).
+Every model call sends the request, your answers and excerpts of the docs to Groq. Everything is recorded in an append-only event log, so an interrupted engagement can be resumed. The single-agent baseline, the MCP server and the supervisor are not in v0.2 (ADR 0052 "Deferred", ADR 0056 "Deferred"), and neither is the golden evaluation set. The decisions behind this slice are ADRs 0050, 0052, 0054 to 0061, 0069 to 0071, 0073 and 0075 to 0080 in [`docs/adr/`](docs/adr/).
 
 ## Setup
 
@@ -99,9 +99,9 @@ uv run specwalk discover --resume run-eng-<26 hex>
 The CLI prints its own hint as `specwalk discover --resume <id>`: add `uv run` in front.
 
 - You can resume after Ctrl-C, after end of input at an answer prompt (`aborted: answer_input_closed`, which prints no hint), after `provider_rate_limited`, or after any other model-call abort. The handle is on the `engagement:` line.
-- A resume runs the startup again (the handle check, the corpus, the question file, the embedder and the question mapping; not the request file) and then checks the log in this order: the fingerprint (corpus, tools, role bindings and prompt caps, templates, embedder, question set and the rest it records); the fold of the log; a replay of every logged tool call; a check of every logged prompt decision (among them, that no logged search repeats one its prompt showed, ADR 0075); the closed refusal; and the re-measure.
+- A resume runs the startup again (the handle check, the corpus, the question file, the embedder and the question mapping; not the request file) and then checks the log in this order: the fingerprint (corpus, tools, role bindings and prompt caps, templates, embedder, question set and the rest it records); the fold of the log; a replay of every logged tool call; a check of every logged prompt decision (among them, that no logged search repeats one its prompt showed, ADR 0075); the closed refusal; and the re-measure. A stopped engagement whose `stopped.md` is missing or differs is measured again and has the file written before the closed refusal (ADR 0080).
 - Everything the fingerprint records must match: under a changed corpus, question file, prompt cap, model registry or embedder (or anything else it records), a log fails with `aborted: engagement_fingerprint_mismatch:<field>`. This applies to closed engagements too. The fingerprint holds no commit or code version, so another build works if those fields are unchanged and it reproduces what the log records. A log whose hash chain or schema is broken fails with `aborted: event_log_corrupt:<detail>`, one that cannot be opened with `aborted: event_log_unreadable`, and a chain-valid log that is inconsistent (a recorded measurement, tool result or decision the code does not reproduce) with `aborted: event_malformed:<detail>`. A well-formed handle with no log is `aborted: engagement_unknown`. After any of these, start a new engagement.
-- A done or stopped engagement whose log is intact is refused with `refused: engagement_closed`. A stop is terminal and writes no spec. A closed resume still loads the embedder, but never embeds the corpus. To check a closed engagement, use [`--verify`](#verify).
+- A done or stopped engagement whose log is intact is refused with `refused: engagement_closed`. A stop is terminal and writes no spec; what it reached is in `runs/<id>/stopped.md`. A resume of a stopped engagement first writes that file again if it is missing or differs, **over any edits of yours**, and then refuses (ADR 0080). A closed resume still loads the embedder, but never embeds the corpus, with one exception: writing `stopped.md` again for a stop after the baseline measures first, which embeds the corpus once. If a folder has taken the file's place, the resume aborts `stopped_write_failed`: remove the folder and resume again. To check a closed engagement, use [`--verify`](#verify).
 - After the baseline is logged, a resume that is not closed measures the baseline again (and the candidate, if its measurement is logged) before its first step. This embeds the corpus once per resume and prints `embedding: n/m` lines, so a Ctrl-C or a rate limit after the scout phase makes the next resume start with a long pass that looks silent between lines. With the real embedder, expect about as long as the first pass (see Run). A resume during the interview or the scout phase does not embed.
 - The re-measure expects the same questions to hit, not only the same number (ADR 0076). On other hardware, a near-tie can flip, even one that only swaps two questions, and the resume aborts with `aborted: event_malformed:invalid_value`. That is terminal for the engagement, and a forged log gives the same message. The remedy is a new engagement (ADR 0061).
 - `provider_rate_limited` is resumable, but each one spends one more charged call (ADR 0057).
@@ -118,7 +118,7 @@ Checks a finished, stopped or open engagement offline (ADR 0073). It calls no mo
 Opening the log runs the checks every open runs (schema, identity, sequence, hash chain). Then, in this order:
 1. With `--head`, the receipt: the log must still hold the event it names (`event_log_corrupt:head`). On an intact log, that code means the receipt was mistyped or belongs to another engagement.
 2. The checks a resume runs: the fingerprint, the fold of the log, the replay of every logged tool call and every logged prompt decision. It does not refuse a closed engagement.
-3. If the log records a spec: code renders it again from the log, and its hash and size must be the logged ones (`event_malformed:invalid_value`). Then `runs/<id>/spec.md` on disk must have the logged hash (`spec_file_unbound:missing` or `:differs`).
+3. If the log records a spec: code renders it again from the log, and its hash and size must be the logged ones (`event_malformed:invalid_value`). Then `runs/<id>/spec.md` on disk must have the logged hash (`spec_file_unbound:missing` or `:differs`). If the engagement stopped: code renders `stopped.md` from the log, and the file on disk must be those bytes (`stopped_file_unbound:missing` or `:differs`); the log records no hash of it. A missing file, as after a crash at the stop, is written by `--resume`. A `stopped.md` beside a finished or open engagement is ignored.
 4. Every logged measurement is measured again against your question set, a closed engagement's included.
 
 A pass prints:
@@ -129,18 +129,19 @@ embedding: n/m
 verified: <phase>, events: <n>, measured again: <nothing|baseline|baseline and candidate>
 head: <seq>:<hash>
 receipt: matches event <seq>, later events not covered: <n>
+stopped: runs/<id>/stopped.md sha256=<hex> (matches the log)
 spec: runs/<id>/spec.md sha256=<hex> (matches the log)
 ```
 
-The `receipt:` line appears only with `--head`. The last line is `spec: none recorded in the log` if the log records no spec, even if a `spec.md` is on disk (a crash after the write can leave one). The `embedding: n/m` lines appear only if something is measured.
+The `receipt:` line appears only with `--head`, and the `stopped:` line only for a stopped engagement. The last line is `spec: none recorded in the log` if the log records no spec, even if a `spec.md` is on disk (a crash after the write can leave one). The `embedding: n/m` lines appear only if something is measured.
 
 **The head receipt** (ADR 0074). A run that ends, done or stopped, prints `head: <seq>:<hash>`: the number and hash of its log's last event. A passing `--verify` prints the same line for an engagement in any phase. Given back with `--head`, it proves that the log still holds that event. Keep it, with the `engagement:` line, where whoever can edit the log cannot also change it (outside `runs/` at the least). The demo run's receipt is in the published [`manifest.json`](docs/demo-run/2026-12-26/manifest.json) (`head_seq` and `head_hash`). `--verify` of the demo log passed at commit `a8a4b74`. ADR 0075 changed the prompts, so with a build that has it, `--verify` of that log aborts `engagement_fingerprint_mismatch:templates`.
 
-The receipt is compared first. `engagement_fingerprint_mismatch`, `event_malformed` and `spec_file_unbound` from a `--head` run mean it matched. Any other failure may mean it was never compared.
+The receipt is compared first. `engagement_fingerprint_mismatch`, `event_malformed`, `spec_file_unbound` and `stopped_file_unbound` from a `--head` run mean it matched. Any other failure may mean it was never compared.
 
-**What a pass does not prove.** Without `--head`: that no events were cut off the end of the log, or that nobody rebuilt the whole hash chain with altered but consistent records, including your text and a model's text or choices. With `--head`, both still hold only for events after the receipt's `<seq>`, and nothing is shown about edits or cuts made before the receipt was taken. Either way: which build wrote the log, and that any model text is true.
+**What a pass does not prove.** Without `--head`: that no events were cut off the end of the log, or that nobody rebuilt the whole hash chain with altered but consistent records, including your text and a model's text or choices. With `--head`, both still hold only for events after the receipt's `<seq>`, and nothing is shown about edits or cuts made before the receipt was taken. Either way: which build wrote the log, and that any model text is true. For `stopped.md`, a pass shows that it is what this build renders from this log, not that the two were not changed together. If the `engagement_stopped` event is cut off, the log reads as open and the file is ignored: only `--head` catches that, and a receipt printed at the stop names that event.
 
-**What must match.** Everything the fingerprint records, among it the corpus, the question file (`demo/questions.jsonl` as committed for the run), the prompt caps, the model registry and the embedder, or it aborts with `aborted: engagement_fingerprint_mismatch:<field>`. The fingerprint holds no commit or code version, so another build works if those fields are unchanged and it reproduces what the log records. A change to the fold or the renderer without a version bump also shows as `aborted: event_malformed:invalid_value`, and so can an honest log on other hardware, where a near-tie flips (ADR 0061).
+**What must match.** Everything the fingerprint records, among it the corpus, the question file (`demo/questions.jsonl` as committed for the run), the prompt caps, the model registry and the embedder, or it aborts with `aborted: engagement_fingerprint_mismatch:<field>`. The fingerprint holds no commit or code version, so another build works if those fields are unchanged and it reproduces what the log records. A change to the fold or the renderer without a version bump also shows as `aborted: event_malformed:invalid_value` (for `stopped.md`, as `stopped_file_unbound:differs`), and so can an honest log on other hardware, where a near-tie flips (ADR 0061).
 
 **Cost.** For a log with a measurement, one embedding pass over the corpus; the demo run's first pass took about six and a half minutes, and a verify was not timed.
 
@@ -150,9 +151,10 @@ The receipt is compared first. `engagement_fingerprint_mismatch`, `event_malform
 |---|---|
 | `runs/<id>/events.sqlite` | The append-only, hash-chained event log of the engagement (ADR 0050). Tamper-evident, not tamper-proof. |
 | `runs/<id>/spec.md` | The spec, rendered by code. Its sections are `Specification`, `Request`, `Interview`, `Goal`, `Requirements`, `Findings` (`Evidence`, `Gaps`, `Contradictions`), `Data coverage`, `Retrieval experiment`, `Open questions`, `Limitations` and `Provenance`. Each finding says whether the generator was shown it and which requirements cite it, and a gap lists its searches with their queries and block counts (ADR 0077). Each requirement lists the findings it cites and where the generator says the stakeholder stated it, if anywhere: the request or an answer. Code does not check that claim (ADR 0078). A failed write can leave `spec.md.tmp`, which the next write replaces (ADR 0056). |
+| `runs/<id>/stopped.md` | Written by code when an engagement stops, never for a finished one (ADR 0080). Its title and first line say that it is not a specification. It holds why it stopped, the request, the interview, and the findings, data coverage and experiment as far as the run reached them; every other section says that it was not reached, or that the engagement stopped there. |
 | `data/raw/errors/<uuid>.txt` | An error record, written only for `aborted: unexpected_error`. It holds exception type names and frame names, no text. |
 
-`runs/` is gitignored. The log and the spec hold your request, your answers and model text (ADR 0056 "Exposure"), so review them before you share them.
+`runs/` is gitignored. The log, the spec and the stopped report hold your request, your answers and model text (ADR 0056 "Exposure"), so review them before you share them.
 
 The first finished live run is in [`docs/demo-run/2026-12-26/`](docs/demo-run/2026-12-26/README.md): its `spec.md`, a transcript and a manifest. Its interview answers were drafted by an AI assistant, so it is not a real stakeholder interview (ADR 0072). `events.sqlite` is not committed; its SHA-256 is in the manifest.
 
@@ -169,6 +171,7 @@ On stdout:
 | `result: <done\|stopped> (<reason>), questions asked: N, tool calls: N, findings: N` | How the engagement ended. |
 | `experiment: <intervention> <old> -> <new>; hits a/t -> b/t, gained g, lost l (<verdict>)` | Printed when the experiment was measured. `g` and `l` count the questions only the change hits and only the baseline hits; `spec.md` names them by ID. The verdict is `improved`, `unchanged` or `worse`. |
 | `spec: runs/<id>/spec.md sha256=<hex>` | Printed when the spec was written. `--verify` adds ` (matches the log)`. |
+| `stopped: runs/<id>/stopped.md sha256=<hex>` | Printed when a run stops, after the other lines. `--verify` adds ` (matches the log)`. |
 | `verified: <phase>, events: <n>, measured again: <what>` | `--verify` passed every check. |
 | `head: <seq>:<hash>` | The last event's number and hash: printed when a run ends, and by `--verify`. |
 | `receipt: matches event <seq>, later events not covered: <n>` | `--verify --head`: the log still holds the receipt's event. |
@@ -202,6 +205,8 @@ On stderr:
 | `answer_input_closed` | aborted | The answer prompt |
 | `engagement_closed` | refused | Resume |
 | `spec_file_unbound:missing`, `:differs` | aborted | Verify |
+| `stopped_file_unbound:missing`, `:differs` | aborted | Verify, a stopped engagement |
+| `stopped_write_failed` | aborted | A stop, or the resume of one |
 | `head_malformed`, `event_log_corrupt:head` | aborted | Verify with `--head` |
 | `engagement_fingerprint_mismatch:<field>`, `event_malformed:<detail>`, `event_log_corrupt:<detail>`, `event_log_unreadable`, `engagement_unknown` | aborted | Resume, verify |
 
@@ -246,6 +251,8 @@ flowchart TD
         specifying["specifying"]
         done["done"]
         stopped["stopped: terminal, no spec"]
+        report["runs/ID/stopped.md via Log.write_spec"]
+        stopped -->|"code, from the log"| report
         interviewing -->|"question asked"| awaiting
         awaiting -->|"answer recorded"| interviewing
         interviewing --> scouting
@@ -277,13 +284,16 @@ flowchart LR
     r2 --> r3["Tool replay"]
     r3 --> r4["Prompt decision check"]
     r4 --> r5{"Closed?"}
-    r5 -->|"yes"| refused["refused: engagement_closed"]
+    r5 -->|"yes"| r7{"Stopped, and stopped.md missing or different?"}
+    r7 -->|"yes"| r8["Re-measure, then write stopped.md"]
+    r8 --> refused["refused: engagement_closed"]
+    r7 -->|"no"| refused
     r5 -->|"no"| r6["Re-measure: baseline, then candidate"]
     bench2["Bench: embedder and questions"] --> r6
     r6 --> step["First step of the engagement"]
 ```
 
-`--verify` runs the same checks without the closed refusal, checks `spec.md` before the re-measure, and takes no step (ADR 0073).
+`--verify` runs the same checks without the closed refusal, checks `spec.md`, or a stopped engagement's `stopped.md`, before the re-measure, and takes no step (ADR 0073, ADR 0080).
 
 - The source gate is the one place a demo file or the corpus is read. It refuses `data/`, `sealed/`, `holdout/`, key files and anything else it does not know (ADR 0041, ADR 0052).
 - Models propose, and code decides. Budgets, the prompt cap, the phase order, provenance and the verdict are enforced in code, not by prompts. A scout finding may cite only a locator that a tool call returned.
@@ -300,8 +310,8 @@ flowchart LR
    - Retries are requests too: a call makes up to 4 attempts, and each counts against the daily cap.
    - Unverified: if 8K tokens a minute holds, two calls in a row can pass it, and the scout makes up to 12 calls with tool runs between. So waits (`rate limited; waiting N s`) are likely while scouting. A wait of up to 90 s is waited out. Four failed attempts in a row end the call, and the engagement stops as `stopped (no_output)`, which is terminal. A wait hint of over 90 s aborts as `provider_rate_limited`, which is resumable but charged (ADR 0057). A request answered 413 aborts as `provider_request_rejected`.
 4. **Prompt caps bound size, not throughput.** A prompt is capped at 12,000 characters per role. The 3:1 character-to-token ratio is unverified, and code-heavy or non-ASCII text costs more tokens, so the caps do not bound actual token use. The scout shows full text for only its last 2 tool results. It is told to search each topic of the request and answers, and code refuses only a search that uses the same words as one still shown: reworded searches and repeated listings and reads run, and no test shows that the scout or the spec got better (ADR 0075). The generator's findings are hidden from the tail to fit the cap, so at maximum inputs no 300-character finding fits and the draft may be able to cite none. A draft that cites a hidden finding is refused (`finding_unknown`), as is one that cites an answer the interview does not hold (`answer_unknown`), and `spec.md` marks each hidden finding as not shown (ADR 0077, ADR 0078). If every input is at its maximum, a residual scout stop `prompt_too_large` is possible and terminal (ADR 0058 "A12" and its follow-on bullets, ADR 0059).
-5. **A build that changes the fingerprint cannot resume or verify an old log.** Both fail with `engagement_fingerprint_mismatch:<field>`, closed engagements included. A recorded float or boolean where the code now has an integer differs too. To carry on, start a new engagement (ADR 0057, ADR 0058 Consequences, ADR 0061). ADR 0075 is such a change: logs from before it no longer resume or verify with a build that has it. The v0.1 demo log is one: `--verify` passed on it at commit `a8a4b74`. ADR 0076, ADR 0077, ADR 0078 and ADR 0079 are four more.
-6. **A stop is final.** A stop such as `no_output` (a transient outage, see 3) ends the engagement, and a stopped engagement has no spec: the run's calls are lost (ADR 0052, ADR 0056).
+5. **A build that changes the fingerprint cannot resume or verify an old log.** Both fail with `engagement_fingerprint_mismatch:<field>`, closed engagements included. A recorded float or boolean where the code now has an integer differs too. To carry on, start a new engagement (ADR 0057, ADR 0058 Consequences, ADR 0061). ADR 0075 is such a change: logs from before it no longer resume or verify with a build that has it. The v0.1 demo log is one: `--verify` passed on it at commit `a8a4b74`. ADR 0076, ADR 0077, ADR 0078, ADR 0079 and ADR 0080 are five more.
+6. **A stop is final.** A stop such as `no_output` (a transient outage, see 3) ends the engagement, and a stopped engagement has no spec and cannot be carried on. What it reached is in `stopped.md`, which holds no goal or requirements (ADR 0052, ADR 0056, ADR 0080).
 7. **Model text is unchecked.** The goal, requirements, open questions and the scout's claims are model text. Only the IDs a requirement cites (findings, answers, the request) are checked to exist, and a citation is a link the model chose, not proof that the source supports the requirement. Only the numbers in Data coverage, Retrieval experiment and Provenance, and the block counts under Findings, are written by code, and the digit rule on model prose can refuse a draft that is fine (ADR 0056, ADR 0058 "A10").
 8. **A resume or a verify embeds the corpus again.** With the real embedder the first pass took about six and a half minutes in the demo run; neither a resume nor a verify was timed. A near-tie can flip on other hardware and abort an honest one as `event_malformed:invalid_value`, even when the totals stay equal (ADR 0055, ADR 0061, ADR 0076).
 9. **Provenance of owner text rests on the owner.** The terminal check is a tripwire, not a proof. The demo files are committed, which fixes what was read but not where it came from (ADR 0057 O7 (a)).

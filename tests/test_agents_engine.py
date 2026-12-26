@@ -1351,7 +1351,8 @@ def test_verify_runs_the_checks_a_resume_runs(monkeypatch):
         forge(eid, stop_of())  # `prompt_too_large`, whether or not the prompt fitted
         if fits:
             assert str(raised(verify, gateway, eid)) == "event_malformed:invalid_value"
-        else:
+        else:  # the resume writes `stopped.md`, which the verify then checks
+            assert closed(raised(go, gateway, eid, Stakeholder()))
             assert verify(gateway, eid).phase == "stopped"
 
 
