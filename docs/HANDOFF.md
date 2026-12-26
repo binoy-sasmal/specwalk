@@ -6,6 +6,8 @@
 
 *Update 2026-12-19: the v0.1 vertical slice (`specwalk discover`) is built under ADRs 0050, 0052 and 0054–0061; the README says how to run it and what it does not claim.*
 
+*Update 2026-12-25: "Current state" and "Next steps" are rewritten for the A2 milestone. The decisions table below is from the planning phase; where an ADR or the plan differs, that wins.*
+
 ## What Specwalk is
 
 A multi-agent discovery system for the phase before an AI system is built: it interviews stakeholders, checks their claims against the real data, and produces a spec, a golden eval set (development + sealed acceptance) and architecture decisions written as falsifiable predictions. A downstream RAG build, Specwalk's own RAG module, tests those decisions. Goal: an FDE / applied-AI-engineer portfolio project that is also usable by others through an Agent Skill backed by an MCP server.
@@ -37,23 +39,69 @@ A multi-agent discovery system for the phase before an AI system is built: it in
 | Tooling | Claude Code with Karpathy guidelines (baseline), Matt Pocock's skills (workflow), Ponytail lite (code size). TDD mandatory for integrity-critical code. Pin skill versions; avoid silent auto-updates. |
 | Licence | Code: Apache-2.0. Renovate docs are AGPL-3.0: never vendor them into this repo; fetch at build time from the pinned commit. Discussion text is never republished. |
 
-## Current state
+## Current state (2026-12-25)
 
-- Plan v3.7 and pre-registration v3 complete; author inputs filled (attestation and owner decision dated 2026-12-05).
-- Steps 1–3 below are done: the repo is public, issue #1 exists, and the stage A commit (`a0198ed`) is timestamped there.
-- Step 4 is done: `GLOSSARY.md` and ADRs 0001–0010 (in `docs/adr/`). A pre-registration clarification (deviation log, 2026-12-05) must be merged before any development collection.
+Work is paused at the owner's request. No agent is running. `main` is at `2217c6d`.
 
-## Next steps (in order)
+**Releases**
 
-1. First commit: these starter files. Create the public GitHub repo and push.
-2. Create GitHub issue #1 "Protocol timestamps" (the CI workflow comments there).
-3. **Stage A commit** = the commit containing `docs/pre-registration.md` as it is now. Confirm the timestamp workflow commented on issue #1.
-4. In Claude Code: install the skills, run `/setup-matt-pocock-skills` (GitHub Issues), then `/grill-with-docs` on the plan to produce `GLOSSARY.md` and ADRs for the decisions above.
-5. Tickets for stage A setup: the setup script (repository/category/roster IDs, bot list, platform alias list, embedding model revision and digests), then the date-safe development collector (TDD).
-6. Then stage A work per the pre-registration checklist: development collection, P1a reserve, duplicate tuning, gates, judgeability sample.
+| Release | State |
+|---|---|
+| v0.1, `specwalk discover` (#136) | Code built and audited. Needs the owner's demo run, then the `v0.1.0` tag. |
+| v0.2, results that are easier to check (#183: #184–#190) | Tickets written, none started. Starts only after the `v0.1.0` tag. |
+| First full release (P0 → P0.5 → P1a → P3, plan §14) | Needs the sealed holdout (track A) and the rest of C2 (track C). |
+
+**Milestones**
+
+| Milestone | Built | Left |
+|---|---|---|
+| C1, RAG module (#91) | Source gate, corpus and chunker, hybrid retrieval, model layer, three-arm runner | Full corpus (#96); a reranker, pinned at P0.5 |
+| C2, agents (#121) | State machine and event log, interviewer, scout, experiment agent, spec writer (the v0.1 slice) | Supervisor, single-agent baseline, MCP server, approval and decision brief |
+| A1, development data | Setup, collector phases 1 and 2, reserve, pair scoring, labelling tool | Pre-window command (#102) |
+| A2, up to the seal (#171) | Parser (#172), grouping (#173), gate rules (#174 PR 1), not-found fix (#177), workflow raw-data check (#15 part 1) | See "Next steps" |
+
+**Live data.** Only stage A setup (2026-12-08) and development metadata (2026-12-09) have run. No reserve is frozen and no discussion text has been fetched.
+
+**Open pull requests**
+
+- **#198 (#150, exception context and ONNX codes).** Finished at `3255478a81207526b711ee173db6c866e4e1fb9b`, merged with main, CI green on both systems. **Not reviewed.** The builder's follow-ups are in #197.
+- **#200 (§16 row: judgeability sample and counts of a failed holdout gate).** **Do not merge at `71f4542`.** Its review asked for changes. The revised wording is under "Proposed row for #200" below and waits for the owner's approval.
+
+## Next steps
+
+**For the next session, in order** (by `docs/orchestration/PLAYBOOK.md`)
+
+1. #198: independent review, then `merge_pr.py`.
+2. #200, once the owner approves the wording: replace the row, change the title and body from "clarification" to "clarification and one deviation", re-review the diff. The owner merges.
+3. #176 PR 1 (collector demonstrations and leak tests): the plan and binding amendment are on the ticket. Build after #198 merges.
+4. #195 (duplicate thresholds) and #196 (version inputs): each needs a plan and a plan review. #195 changes `tuning.py`, so it follows #198.
+5. #174 PR 2 (`specwalk tune group`): plan and amendment on the ticket. Waits for #198 and #195.
+6. #175 (tracing tool), #176 PR 2 and the holdout workflow (#15; roadmap and open decisions on the ticket).
+7. Small follow-ups: #182, #197.
+8. An independent audit before the first live `collect text`.
+
+**For the owner**
+
+1. Decide on the #200 wording. The row must be merged before any discussion text is fetched.
+2. `uv run specwalk collect reserve`, then merge its manifest PR. This can run now. If fewer than 40 cases are not reserved, the development minimum cannot be met.
+3. The v0.1 demo run: set `GROQ_API_KEY`, run `uv run specwalk discover demo/request.md`, and keep the whole `runs/<id>/` folder (gitignored; #184 needs it). Then the outputs PR and the tag. No agent may do this run (ADRs 0052 and 0057).
+4. After #198 merges and before any live `tune draw`: `uv run specwalk stage-a embedding-check`, and confirm that the identity line is unchanged. The new ONNX session options have not run on the real model yet.
+5. Do not run `specwalk collect text` until #198 and #200 are merged, the reserve is frozen, the version inputs are recorded (#196) and the audit is done.
+6. Two older questions on #98: may a stopped collection run start again from scratch (recommended: yes), and one probe of GitHub's real not-found response on a private scratch repository (recommended; a live call).
+
+**ADR numbers.** 0067 is used by #198 and 0068 is on main. The next free number is 0069.
+
+## Proposed row for #200 (not approved)
+
+The review found that part (3) of the row in #200 departs from section 9, left "the other counts" undefined, allowed the holdout to be used after a failed gate, and could hide existing scores. This version fixes that and defines "judgeable". It is a proposal, not protocol: `docs/pre-registration.md` is unchanged until the owner approves and merges it.
+
+```
+| <date written> | **Clarification and one deviation, made before any discussion text is fetched: the judgeability sample and the counts of a failed holdout gate (sections 8 and 9).** (1) *Which groups.* The 20 groups of the judgeability gate are drawn from all non-reserved development groups left after quarantine (section 7.8), whether or not their representative is primary. A drawn group is judgeable if its representative's label state (section 12; 2026-12-05 row) is anything but undeterminable. (2) *Draw.* It is made once, after the development minimum has passed. The groups are ordered by the lowercase hexadecimal SHA-256 of the UTF-8 string made of the section 7.1 seed, one vertical bar (U+007C), `judge`, one vertical bar (U+007C) and the node ID of the group's representative, ascending, and the first 20 are drawn. No drawn group is replaced. (3) *Counts of a failed holdout gate (a deviation from section 9 and from item (4) of the 2026-12-25 row on the parser, which hold these counts until labels are locked).* If fewer than 25 primary groups survive, whether at collection or later under the incident rule of section 9, the failure closes the Renovate holdout, and the author records this by a dated entry in this log on the same day. From that moment the holdout is not used for any prediction, label or score, and no further prediction is revealed. Before the entry, only what section 9 allows is published: that the gate failed, the total eligible count as recorded at collection and the manifest hashes. This does not delay the log entries or the published reason that the incident rule requires. Within 7 days after the entry, these are published together with the outcome "insufficient sample": the number of surviving primary groups, the per-stratum counts with the version-by-platform table, and the exclusion and removal counts. The outcome is not published without them. Any holdout score that already exists is published with them, marked as supporting no claim. Discussion IDs and URLs are not published. | Section 8 gives no formula for the 20 groups and does not say whether non-primary groups count, and choosing either after seeing the cases would choose the sample. Section 8 requires a failed gate to be reported with its counts, while section 9 holds composition back until labels are locked, which never happens if the gate fails at collection. Approved by the author on <date of approval>. | before B |
+```
 
 ## Open items (by design, filled later)
 
-- Duplicate thresholds: stage B, after tuning on development data.
+- Duplicate thresholds: stage B, after tuning on development data (#195).
+- How the development side of the holdout comparison reaches the CI run: before the stage B commit (#15).
 - Frozen-run provider and generator settings: before P3.
 - Reserve `specwalk` on PyPI with a placeholder release before announcing.
