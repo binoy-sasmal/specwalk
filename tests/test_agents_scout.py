@@ -264,7 +264,7 @@ def test_the_system_text_names_the_forms_and_the_untrusted_data():
 NOTES = {
     "proposal_malformed": scout.INVALID_NOTE,
     "provenance_unseen": scout.PROVENANCE_NOTE,
-    "tool_budget_exhausted": scout.TOOLS_NOTE,
+    "tool_budget_exhausted": scout.REPORT_NOTE,
     "search_repeated": scout.REPEAT_NOTE,
 }
 
@@ -363,11 +363,17 @@ def test_scout_shown_is_the_count_messages_shows():
     assert scout.shown(history(1), CAP) == 1
 
 
-def test_a_repeat_with_no_tool_call_left_asks_for_the_report():
-    spent = content(view(rejection="search_repeated", tools_left=0))
-    assert scout.TOOLS_NOTE in spent and scout.REPEAT_NOTE not in spent
-    left = content(view(rejection="search_repeated", tools_left=1))  # the control
-    assert scout.REPEAT_NOTE in left and scout.TOOLS_NOTE not in left
+@pytest.mark.parametrize("rejection", [None, *NOTES])
+def test_with_no_tool_call_left_the_prompt_asks_for_the_report(rejection):
+    spent = content(view(rejection=rejection, tools_left=0))  # whatever the last outcome was
+    assert spent.endswith(f"Tool calls left: 0\n{scout.REPORT_NOTE}")  # the only note
+    left = content(view(rejection=rejection, tools_left=1))  # the control: a call is left
+    assert left.endswith(f"Tool calls left: 1\n{scout.note(rejection)}")
+
+
+def test_the_report_note_answers_what_the_live_run_got_wrong():
+    for words in ("still allowed", "not counted above", "never in plain text", "exactly as shown"):
+        assert words in scout.REPORT_NOTE
 
 
 # the largest inputs and no result: (prompt characters, of 12 000) under each note
@@ -375,7 +381,7 @@ SCOUT_FLOORS = {
     None: 11_651,
     "proposal_malformed": 11_814,
     "provenance_unseen": 11_806,
-    "tool_budget_exhausted": 11_693,
+    "tool_budget_exhausted": 11_879,
     "search_repeated": 11_744,
 }
 
@@ -384,7 +390,9 @@ SCOUT_FLOORS = {
 def test_the_scout_floor_fits_under_every_note(rejection):
     pairs = (("q" * 500, "a" * state.ANSWER_MAX),) * 8
     v = view(request="r" * state.REQUEST_MAX, transcript=pairs, tools_left=8, rejection=rejection)
-    assert size(v) <= CAP and size(v) == SCOUT_FLOORS[rejection]  # measured: ADR 0075's figures
+    assert size(v) <= CAP and size(v) == SCOUT_FLOORS[rejection]  # measured: ADR 0075, ADR 0079
+    spent = v._replace(tools_left=0)  # one note for every outcome (ADR 0079)
+    assert size(spent) == SCOUT_FLOORS["tool_budget_exhausted"] <= CAP
 
 
 def test_inputs_of_a_typical_interview_keep_two_full_results():
