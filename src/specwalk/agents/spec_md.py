@@ -22,7 +22,7 @@ from specwalk.agents.state import DataReport, SpecDrafted, State, paired
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v5"
+SPEC_RENDER_VERSION = "spec-md-v6"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",

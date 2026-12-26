@@ -225,7 +225,7 @@ The one outcome an arm records per case: an answer, or `no_output` after the ret
 One discovery run for one stakeholder: a request in, an interview, a scouting pass, at most one typed experiment and a spec out. Its handle is `run-eng-` and 26 hex digits, and everything it did is in one event log (ADR 0050).
 _Avoid_: Session, run (a run is a RAG run)
 
-**Spec (v0.1)**:
+**Spec**:
 `runs/<engagement_id>/spec.md`, written by `Log.write_spec` once an engagement's experiment is measured. Code writes every number, locator, fingerprint and hash of it from the log; the generator model writes only the goal, the requirements and the open questions, which are labelled as not checked. It is not the section 11 evaluation and makes no research claim (ADR 0056).
 
 **Spec draft**:
@@ -419,7 +419,7 @@ The rule that every locator and search ID a scout proposal names was returned or
 A scout search whose BM25 words (the lower-case words the index reads) are the same set as those of an earlier search whose results are in full in the prompt the proposal answered. It is not run: a charged rejection (`search_repeated`) that also spends one tool call. A search whose results no longer show may be repeated. Every resume and verify rebuilds the prompt of each logged search and aborts on one that was a repeat (ADR 0075).
 
 **Demo question set**:
-The owner's questions about the docs in `demo/questions.jsonl`, each with one to five expected `(doc, heading)` sections. It is read by `sources.read_demo_records` and nothing else, checked against the corpus before any model call, and recorded in the fingerprint by hash and count only. It is the population of the v0.1 experiment, not an evaluation set (ADR 0055), and, like the request, is accepted only as committed at HEAD at that exact path with no link, byte for byte or differing only by CRLF line endings (ADR 0060).
+The owner's questions about the docs in `demo/questions.jsonl`, each with one to five expected `(doc, heading)` sections. It is read by `sources.read_demo_records` and nothing else, checked against the corpus before any model call, and recorded in the fingerprint by hash and count only. It is the population of the demo experiment, not an evaluation set (ADR 0055), and, like the request, is accepted only as committed at HEAD at that exact path with no link, byte for byte or differing only by CRLF line endings (ADR 0060).
 
 **Typed change**:
 The one change the `experiment` role proposes to the baseline retrieval config: `larger_top_k` (a rise in `retrieval_top_k`, at most 20) or `reweight_fusion` (a rise in `bm25_weight`, at most 4.0). Code checks it is a rise inside the cap with exactly one differing leaf, and records a refusal as `intervention_unsupported` or `experiment_invalid` (ADR 0055).
