@@ -67,6 +67,8 @@ class Reason(StrEnum):
     # refused, recorded as `proposal_rejected` in the log and never raised (ADR 0054)
     PROVENANCE_UNSEEN = "provenance_unseen"  # a locator or search ID no earlier tool call made
     TOOL_BUDGET_EXHAUSTED = "tool_budget_exhausted"  # a tool proposal after tool_calls is spent
+    # a search with the words of one whose results the prompt still showed (ADR 0075)
+    SEARCH_REPEATED = "search_repeated"
     # refused, recorded as `proposal_rejected` and never raised (ADR 0055)
     INTERVENTION_UNSUPPORTED = "intervention_unsupported"  # a catalogue row that can't run in v0.1
     EXPERIMENT_INVALID = "experiment_invalid"  # a runnable row, a value that breaks its rule

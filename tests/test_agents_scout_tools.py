@@ -128,3 +128,17 @@ def test_a_corpus_that_makes_no_chunk_aborts_with_the_rag_code():
 def test_no_public_name_starts_with_a_prefix_the_read_rule_flags():
     names = [n for n in dir(ScoutTools) + dir(scout_tools) if not n.startswith("_")]
     assert not [n for n in names if re.match(r"(read|load|copy)", n)]
+
+
+def test_same_search_compares_the_words_bm25_uses():
+    tools = ScoutTools.build(CORPUS)
+    for one, other in (
+        ("failed job retried", "Retried, JOB failed!"),
+        ("quietHours", "QUIETHOURS quietHours?"),
+    ):
+        assert scout_tools.same_search(one, other)
+        hits = [locator for locator, _ in tools.search(one)]
+        assert hits and hits == [locator for locator, _ in tools.search(other)]
+    assert scout_tools.same_search("???", "!!!")  # no word at all: both find nothing
+    assert not scout_tools.same_search("quiet hours", "quiet hour")
+    assert not scout_tools.same_search("a b", "a")

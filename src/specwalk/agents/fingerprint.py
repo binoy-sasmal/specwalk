@@ -47,7 +47,9 @@ def current(
     system, user = interviewer.TEMPLATE
     asked = (system, f"{user}\n{interviewer.INVALID_NOTE}\n{output(interviewer.Proposal)}")
     system, user = scout.TEMPLATE
-    notes = "\n".join((scout.INVALID_NOTE, scout.PROVENANCE_NOTE, scout.TOOLS_NOTE))
+    notes = "\n".join(
+        (scout.INVALID_NOTE, scout.PROVENANCE_NOTE, scout.TOOLS_NOTE, scout.REPEAT_NOTE)
+    )
     history = f"full_results={scout.FULL_RESULTS}\n{scout.OLDER_NOTE}"  # ADR 0058
     scouted = (system, f"{user}\n{notes}\n{history}\n{json.dumps(scout.TOOLS)}")
     system, user = experiment.TEMPLATE

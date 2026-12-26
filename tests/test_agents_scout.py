@@ -7,8 +7,9 @@ import re
 
 import pytest
 
-from specwalk.agents import scout, state
+from specwalk.agents import scout, spec_writer, state
 from specwalk.agents.gateway import Proposed, Rejected, parse
+from specwalk.agents.scout_tools import TRUNCATED
 from specwalk.rag.prompts import escape_doc, escape_locator
 
 # --- escaping ---
@@ -264,6 +265,7 @@ NOTES = {
     "proposal_malformed": scout.INVALID_NOTE,
     "provenance_unseen": scout.PROVENANCE_NOTE,
     "tool_budget_exhausted": scout.TOOLS_NOTE,
+    "search_repeated": scout.REPEAT_NOTE,
 }
 
 
@@ -273,7 +275,7 @@ def test_the_note_follows_the_last_rejection_code(code):
     assert NOTES[code] in text
     assert not [note for other, note in NOTES.items() if other != code and note in text]
     assert not [note for note in NOTES.values() if note in content(view())]  # none: no note
-    assert len(set(NOTES.values())) == 3
+    assert len(set(NOTES.values())) == 4
 
 
 # --- the history rule (ADR 0058, audit A12): the last results in full, older ones as headers ---
@@ -346,3 +348,82 @@ def test_a_repeated_key_inside_a_finding_is_not_json():
     assert isinstance(result, Rejected) and result.detail == "not_json"
     assert json.loads(plant)  # valid for the standard parser
     assert isinstance(parse(control, scout.Proposal), Proposed)
+
+
+# --- #208: what is shown, the sizes and the wording ---
+
+
+def test_scout_shown_is_the_count_messages_shows():
+    v = history(3, body="x" * 200)
+    sizes = {n: len("".join(m["content"] for m in scout._messages(v, n))) for n in (2, 1, 0)}
+    for cap, count in ((sizes[2], 2), (sizes[2] - 1, 1), (sizes[1] - 1, 0)):
+        assert scout.shown(v, cap) == count
+        assert scout.messages(v, cap) == scout._messages(v, count)
+    assert scout.shown(view(), CAP) == 0  # no results: nothing to show
+    assert scout.shown(history(1), CAP) == 1
+
+
+def test_a_repeat_with_no_tool_call_left_asks_for_the_report():
+    spent = content(view(rejection="search_repeated", tools_left=0))
+    assert scout.TOOLS_NOTE in spent and scout.REPEAT_NOTE not in spent
+    left = content(view(rejection="search_repeated", tools_left=1))  # the control
+    assert scout.REPEAT_NOTE in left and scout.TOOLS_NOTE not in left
+
+
+# the largest inputs and no result: (prompt characters, of 12 000) under each note
+SCOUT_FLOORS = {
+    None: 11_651,
+    "proposal_malformed": 11_814,
+    "provenance_unseen": 11_806,
+    "tool_budget_exhausted": 11_693,
+    "search_repeated": 11_744,
+}
+
+
+@pytest.mark.parametrize("rejection", SCOUT_FLOORS)
+def test_the_scout_floor_fits_under_every_note(rejection):
+    pairs = (("q" * 500, "a" * state.ANSWER_MAX),) * 8
+    v = view(request="r" * state.REQUEST_MAX, transcript=pairs, tools_left=8, rejection=rejection)
+    assert size(v) <= CAP and size(v) == SCOUT_FLOORS[rejection]  # measured: ADR 0075's figures
+
+
+def test_inputs_of_a_typical_interview_keep_two_full_results():
+    preview = "w" * 300 + TRUNCATED
+
+    def searched(n: int, full: bool) -> scout.ToolView:
+        hits = tuple((f"{n}{i}".ljust(90, "l"), preview) for i in range(5)) if full else ()
+        return scout.ToolView(f"t{n}", "search", "s" * 60, hits)
+
+    v = view(
+        request="r" * 252,
+        transcript=(("q" * 166, "a" * 455),) * 8,
+        results=tuple(searched(n, n > 6) for n in range(1, 9)),
+        tools_left=1,
+        rejection="search_repeated",
+    )
+    assert scout.shown(v, CAP) == 2 and size(v) <= CAP
+    text = content(v)
+    assert scout.REPEAT_NOTE in text and text.count(scout.OLDER_NOTE) == 6
+
+
+def test_the_prompts_name_their_rules_and_no_corpus_topic():
+    assert len(scout.SYSTEM) <= 1475  # room under the cap for two full results (ADR 0075)
+    for sentence in (
+        "on the subject matter of the request and answers, not on the system to be built",
+        "Call exactly one of four tools",
+        "Search each topic in words the documents would use.",
+        "Report when they are covered or no tool calls are left.",
+        "To cite a block later, read it: its header keeps the locator.",
+        "A result that no longer shows is not a gap.",
+    ):
+        assert sentence in scout.SYSTEM
+    assert "repeat a search to see" not in scout.SYSTEM
+    for sentence in (
+        "Cover every firm rule the stakeholder stated, including what the system must not do.",
+        "Join related rules within the length limit rather than leave one out.",
+        "If a rule holds a number, leave the number out.",
+        "and only a finding that supports the requirement. If none does, cite none.",
+    ):
+        assert sentence in spec_writer.SYSTEM
+    texts = (scout.SYSTEM, spec_writer.SYSTEM, *NOTES.values(), spec_writer.INVALID_NOTE)
+    assert not [t for t in (*texts, spec_writer.FINDING_NOTE) if "renovate" in t.lower()]

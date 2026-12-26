@@ -9,7 +9,7 @@ from specwalk.agents.errors import AgentAborted, Reason
 from specwalk.rag.chunk import Chunk
 from specwalk.rag.config import Corpus, RagConfig
 from specwalk.rag.prompts import escape_locator
-from specwalk.rag.retrieve import FakeEmbedder, Index
+from specwalk.rag.retrieve import FakeEmbedder, Index, tokens
 
 # dense_weight 0 makes this BM25 only: `fuse` drops zero scores. The embedder is never a signal.
 SCOUT_CONFIG = RagConfig(max_chars=800, retrieval_top_k=5, bm25_weight=1.0, dense_weight=0.0)
@@ -22,6 +22,12 @@ EMBEDDER_DIM = 256
 
 def _cut(text: str, cap: int) -> str:
     return text if len(text) <= cap else text[:cap] + TRUNCATED
+
+
+def same_search(one: str, other: str) -> bool:
+    """Two queries with the same words: BM25 reads a query as its set of words, so they score
+    the same (up to rounding, which can swap near-ties)."""
+    return set(tokens(one)) == set(tokens(other))
 
 
 def locator_maps(chunks: tuple[Chunk, ...]) -> tuple[dict[str, Chunk], dict[str, str]]:

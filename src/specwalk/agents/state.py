@@ -158,7 +158,9 @@ REJECTION_DETAILS: dict[str, frozenset[str]] = {
 # others are a rule saying no to a valid proposal
 REJECTIONS = {
     "interviewing": frozenset({"proposal_malformed"}),
-    "scouting": frozenset({"proposal_malformed", "provenance_unseen", "tool_budget_exhausted"}),
+    "scouting": frozenset(
+        {"proposal_malformed", "provenance_unseen", "tool_budget_exhausted", "search_repeated"}
+    ),
     "experimenting": frozenset(
         {"proposal_malformed", "intervention_unsupported", "experiment_invalid"}
     ),
@@ -176,6 +178,7 @@ class ProposalRejected(BaseModel):
         "proposal_malformed",
         "provenance_unseen",
         "tool_budget_exhausted",
+        "search_repeated",
         "intervention_unsupported",
         "experiment_invalid",
         "finding_unknown",
@@ -526,6 +529,12 @@ class State(NamedTuple):
     measured: ExperimentMeasured | None = None
     draft: SpecDrafted | None = None
     written: SpecWritten | None = None
+    repeats: int = 0  # refused repeated searches: each spent a tool call, none was run
+
+
+def tools_spent(state: State) -> int:
+    """Tool calls run, plus refused repeats: what the tool budget counts (ADR 0075)."""
+    return len(state.tool_calls) + state.repeats
 
 
 def step_id(actor: str, phase: str, n: int) -> str:
@@ -621,9 +630,16 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
             ok = state.open_call and event_id == f"{step}:rejected"
             ok = ok and payload.code in REJECTIONS[stage]
             if payload.code == "tool_budget_exhausted":
-                ok = ok and len(state.tool_calls) >= budget.tool_calls
+                ok = ok and tools_spent(state) >= budget.tool_calls
+            repeats = state.repeats
+            if payload.code == "search_repeated":  # which search, and if it showed: the engine's
+                ok = ok and tools_spent(state) < budget.tool_calls
+                ok = ok and any(c.tool == "search" for c in state.tool_calls)
+                repeats += 1
+            if not ok:
+                return _bad()
             streak = 0 if refused else state.rejections + 1
-            return _next(state, rejections=streak, last_rejection=payload.code) if ok else _bad()
+            return _next(state, rejections=streak, last_rejection=payload.code, repeats=repeats)
         case "question_asked":
             ok = (
                 state.open_call
@@ -650,7 +666,7 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
                 state.open_call
                 and event_id == f"{step}:proposal"
                 and payload.tool_id == f"t{made + 1}"
-                and made < budget.tool_calls
+                and tools_spent(state) < budget.tool_calls
                 and (payload.tool != "read_block" or payload.argument in state.seen)
             )
             if not ok:
