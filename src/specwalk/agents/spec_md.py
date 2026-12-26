@@ -8,10 +8,11 @@ became of each finding and how many blocks a gap's searches returned (ADR 0077).
 goal, the requirements, the open questions, the scout's claims and queries) and the owner's words
 (the request, the answers, the interviewer's questions) are quoted or listed, and each model
 section carries a fixed label saying that a number in it is the model's, not checked (ADR 0058,
-audit A10). Each untrusted line carries a fixed prefix and is escaped, so it can't open a
-heading, a link, an image, an HTML tag, a code fence, an indented code block, a list or a setext
-underline of its own. There is no clock, so rendering the same records twice gives the same
-bytes."""
+audit A10). The topic beside a question is the interviewer model's label, from a closed list, and
+code lists the named topics no question was filed under (ADR 0081). Each untrusted line carries a
+fixed prefix and is escaped, so it can't open a heading, a link, an image, an HTML tag, a code
+fence, an indented code block, a list or a setext underline of its own. There is no clock, so
+rendering the same records twice gives the same bytes."""
 
 import re
 from collections.abc import Callable
@@ -19,7 +20,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-from specwalk.agents.errors import STRICT, AgentAborted, Reason, validated
+from specwalk.agents.errors import STRICT, TOPICS, AgentAborted, Reason, validated
 from specwalk.agents.state import (
     DataReport,
     ExperimentMeasured,
@@ -32,7 +33,7 @@ from specwalk.agents.state import (
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v7"
+SPEC_RENDER_VERSION = "spec-md-v8"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",
@@ -70,6 +71,12 @@ REQUIREMENTS = "Written by the generator model. A number in a requirement is not
 QUESTIONS = "Written by the generator model. A number in a question is not checked."
 NO_CITE = "no source cited: no finding, no answer and not the request"
 NO_QUESTION = "No question was asked."
+TOPIC_NOTE = (
+    "A topic is the interviewer model's own label for its question, and is not checked. A "
+    "question is filed under one topic, though it may touch others. Filing a question under a "
+    "topic does not show that the topic was covered or answered well, and a topic with none "
+    "filed under it may still be covered by another question, the request or an answer."
+)
 NONE = "None."
 # a stopped engagement's report (`stopped.md`): never one of the headings of a specification
 STOPPED_TITLE = "# Stopped engagement: not a specification"
@@ -102,6 +109,10 @@ LIMITATIONS = (
 # the formats of the code-written lines; each starts with the list prefix
 F_ENGAGEMENT = "- Engagement: {id}"
 F_QUESTION = "- Question {n} (asked by the interviewer model):"
+F_NAMED = "{name} ({meaning})"
+F_TOPIC = "- Topic {n} (the interviewer model's label): {topic}"
+F_UNASKED = "- Named topics no question was filed under: {topics}"
+NAMED = {name: F_NAMED.format(name=name, meaning=meaning) for name, meaning in TOPICS.items()}
 F_ANSWER = "- Answer {n} (typed by the owner):"
 F_REQUIREMENT = "- R{n}: {text}"
 F_CITE = "- R{n} cites {id} ({kind}): {where}"
@@ -153,11 +164,16 @@ TEMPLATE = (
     QUESTIONS,
     NO_CITE,
     NO_QUESTION,
+    TOPIC_NOTE,
     NONE,
     EXPERIMENT_NOTE,
     *LIMITATIONS,
     F_ENGAGEMENT,
     F_QUESTION,
+    F_NAMED,
+    F_TOPIC,
+    F_UNASKED,
+    *NAMED.values(),
     F_ANSWER,
     F_REQUIREMENT,
     F_CITE,
@@ -252,11 +268,17 @@ def _status(ident: str, draft: SpecDrafted, shown: frozenset[str]) -> str:
 
 def _asked(state: State) -> list[str]:
     """The request and the interview."""
+    if len(state.topics) != len(state.transcript):  # the fold keeps them in step: a plant
+        raise AgentAborted(Reason.EVENT_MALFORMED, "invalid_value")
     out = [HEADINGS[1], "", YOURS, *quote(state.started.request), ""]
     out += [HEADINGS[2], "", INTERVIEW if state.transcript else NO_QUESTION]
-    for n, (asked, answer) in enumerate(state.transcript, 1):
-        out += [F_QUESTION.format(n=n), *quote(asked), F_ANSWER.format(n=n), *quote(answer)]
-    return [*out, ""]
+    turns = zip(state.topics, state.transcript, strict=True)
+    for n, (topic, (asked, answer)) in enumerate(turns, 1):
+        out += [F_QUESTION.format(n=n), *quote(asked), F_TOPIC.format(n=n, topic=NAMED[topic])]
+        out += [F_ANSWER.format(n=n), *quote(answer)]
+    unasked = [NAMED[t] for t in TOPICS if t != "other" and t not in state.topics]
+    # the blank line keeps the note out of the owner's quoted answer
+    return [*out, "", TOPIC_NOTE, F_UNASKED.format(topics="; ".join(unasked) or NONE), ""]
 
 
 def _found(

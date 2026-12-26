@@ -29,7 +29,15 @@ from pydantic import (
     model_validator,
 )
 
-from specwalk.agents.errors import DETAILS, STRICT, AgentAborted, Question, Reason, validated
+from specwalk.agents.errors import (
+    DETAILS,
+    STRICT,
+    AgentAborted,
+    Question,
+    Reason,
+    Topic,
+    validated,
+)
 from specwalk.rag import config
 from specwalk.rag.config import RagConfig
 
@@ -147,6 +155,7 @@ class QuestionAsked(BaseModel):
 
     question_id: _ID
     question: Question  # the interviewer's rule, one definition (ADR 0059, audit A14)
+    topic: Topic  # the interviewer's own label, not checked (ADR 0081)
     output_sha256: _Hash
 
 
@@ -556,6 +565,7 @@ class State(NamedTuple):
     draft: SpecDrafted | None = None
     written: SpecWritten | None = None
     repeats: int = 0  # refused repeated searches: each spent a tool call, none was run
+    topics: tuple[Topic, ...] = ()  # one per question asked; `transcript` goes into prompts
 
 
 def tools_spent(state: State) -> int:
@@ -675,7 +685,13 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
             if not ok:
                 return _bad()
             pending = Pending(payload.question_id, payload.question)
-            return _next(state, phase="awaiting_answer", pending=pending, questions_asked=n + 1)
+            return _next(
+                state,
+                phase="awaiting_answer",
+                pending=pending,
+                questions_asked=n + 1,
+                topics=(*state.topics, payload.topic),
+            )
         case "answer_recorded":
             ok = (
                 state.pending is not None

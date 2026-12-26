@@ -193,6 +193,49 @@ def test_a_good_proposal_resets_the_malformed_count(monkeypatch):
     assert finished(result) == engine.Result("done", "spec_written", 1, 0, 0, MEASURED)
 
 
+def topical(topic: str | None = None, question: str = "Which teams will use it first?") -> str:
+    """An `ask` reply under that topic, or with no topic field at all."""
+    fields = {} if topic is None else {"topic": topic}
+    return json.dumps({"action": "ask", "question": question, **fields})
+
+
+def test_a_bad_topic_is_charged_and_the_same_question_with_a_topic_is_asked(monkeypatch):
+    bad = (topical(f"{SECRET}-topic"), topical())  # unknown, then missing
+    eid, gateway, _ = begin(monkeypatch, *bad, topical("costly_error"), DONE, REPORT)
+    assert go(gateway, eid, Stakeholder("a")).phase == "done"
+    events = events_of(eid)
+    before = events[: [e.kind for e in events].index("question_asked")]
+    assert [e.kind for e in before].count("model_call_charged") == 3
+    rejected = [e.payload for e in before if e.kind == "proposal_rejected"]
+    assert [(p["code"], p["detail"]) for p in rejected] == [
+        ("proposal_malformed", "invalid_value")
+    ] * 2
+    assert kinds(eid).count("question_asked") == 1
+    assert SECRET not in json.dumps([e.payload for e in events])
+    eid, gateway, _ = begin(monkeypatch, topical("costly_error"), DONE, REPORT)  # the control
+    go(gateway, eid, Stakeholder("a"))
+    assert "proposal_rejected" not in kinds(eid)
+
+
+def test_three_bad_topics_stop_the_run(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, *[topical("budget")] * 3)
+    result = go(gateway, eid, Stakeholder())
+    assert finished(result) == engine.Result("stopped", "malformed_limit", 0)
+    assert "question_asked" not in kinds(eid)
+
+
+def test_the_topic_reaches_no_prompt(monkeypatch):
+    def calls(topic: str, question: str = "Which teams will use it first?") -> list:
+        eid, gateway, adapter = begin(monkeypatch, topical(topic, question), DONE, REPORT)
+        assert go(gateway, eid, Stakeholder("a")).phase == "done"
+        assert len(adapter.calls) == 5  # the interviewer twice, scout, experiment, generator
+        return adapter.calls
+
+    plain = calls("workflow")
+    assert calls("costly_error") == plain
+    assert calls("workflow", "How often?") != plain  # the control: the question does reach them
+
+
 def test_the_note_after_a_rejection_reaches_the_next_call(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, BAD, DONE, REPORT)
     go(gateway, eid, Stakeholder())
@@ -215,14 +258,17 @@ def test_no_output_after_four_service_errors(monkeypatch):
 
 
 def test_ctrl_c_at_the_prompt_resumes_without_a_model_call(monkeypatch):
-    eid, gateway, adapter = begin(monkeypatch, ASK, DONE, REPORT)
+    eid, gateway, adapter = begin(monkeypatch, topical("costly_error"), DONE, REPORT)
     interrupted = raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
     assert isinstance(interrupted, KeyboardInterrupt)
     assert len(adapter.calls) == 1
+    (logged,) = [e for e in events_of(eid) if e.kind == "question_asked"]
+    assert logged.payload["topic"] == "costly_error"
     again = Stakeholder("a")
     assert go(gateway, eid, again).phase == "done"
     assert [s[2] for s in again.shown] == ["Which teams will use it first?"]  # shown again
     assert kinds(eid).count("question_asked") == 1 and len(adapter.calls) == 5
+    assert [e for e in events_of(eid) if e.kind == "question_asked"] == [logged]
 
 
 def test_ctrl_c_inside_the_model_call_repeats_it_uncharged(monkeypatch):
@@ -485,7 +531,7 @@ def charge(n=0, k=0):
 
 
 def asked(n=0, q=1):
-    payload = {"question_id": f"q{q}", "question": "Q?", "output_sha256": H}
+    payload = {"question_id": f"q{q}", "question": "Q?", "topic": "other", "output_sha256": H}
     return ev("interviewer", "question_asked", payload, f"interviewer:interviewing:{n}:proposal")
 
 
@@ -1106,6 +1152,19 @@ def closed(error):
     return isinstance(error, AgentRefused) and error.reason is Reason.ENGAGEMENT_CLOSED
 
 
+def test_a_question_with_no_listed_topic_does_not_fold():
+    whole = asked().payload
+    missing = {k: v for k, v in whole.items() if k != "topic"}
+    for payload, detail in (
+        (missing, "missing_field"),
+        ({**whole, "topic": "x"}, "invalid_value"),
+        ({**whole, "topic": None}, "invalid_value"),
+    ):
+        planted = ev("interviewer", "question_asked", payload, asked().event_id)
+        assert shows(raised(fold, [begun(), charge(), planted]), f"event_malformed:{detail}")
+    assert fold([begun(), charge(), asked()]).topics == ("other",)  # the control
+
+
 def test_a_blank_question_does_not_fold():
     payload = {**asked().payload, "question": " \t "}
     blank = ev("interviewer", "question_asked", payload, asked().event_id)
@@ -1125,8 +1184,10 @@ def test_the_question_rule_is_one_definition(text):
             return False
         return True
 
-    proposed = accepts(lambda: interviewer.Proposal(action="ask", question=text))
-    logged = accepts(lambda: state.QuestionAsked(question_id="q1", question=text, output_sha256=H))
+    proposed = accepts(lambda: interviewer.Proposal(action="ask", question=text, topic="other"))
+    logged = accepts(
+        lambda: state.QuestionAsked(question_id="q1", question=text, topic="other", output_sha256=H)
+    )
     assert proposed == logged == (bool(text.strip()) and len(text) <= 500)
 
 
