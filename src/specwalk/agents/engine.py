@@ -17,7 +17,10 @@ draft cites only what its prompt showed); then a closed engagement is refused; a
 first step, every recorded measurement is measured again against the bench (ADR 0061).
 
 `verify` runs the same checks on a log that need not be open, without the closed refusal, and
-checks `spec.md` against it (ADR 0073). It takes no step, calls no model and writes nothing."""
+checks `spec.md` against it (ADR 0073). It takes no step, calls no model and writes nothing.
+
+A head is a log's last (seq, hash). `run` returns it, and `verify` given one as a receipt first
+checks that the log still holds that event, so a cut or rebuilt log shows (ADR 0074)."""
 
 import hashlib
 from collections.abc import Callable
@@ -80,6 +83,8 @@ class Result(NamedTuple):
     # (intervention, old value, new value, baseline hits, candidate hits, total, verdict)
     experiment: tuple[str, int | float, int | float, int, int, int, str] | None = None
     spec_sha256: str | None = None  # of the bytes of `runs/<id>/spec.md`
+    head_seq: int = 0  # the last event's seq and hash: what a receipt names (ADR 0074)
+    head_hash: str = ""
 
 
 class Verified(NamedTuple):
@@ -134,13 +139,15 @@ def run(
     for an engagement that will take a step: a closed one has nothing left to guard (ADR 0061)."""
     log = open_log(engagement_id, "rw")
     try:
-        state, tools = _check_log(gateway, log.events(), corpus, bench)
+        events = log.events()
+        state, tools = _check_log(gateway, events, corpus, bench)
         if state.phase in CLOSED:
             raise AgentRefused(Reason.ENGAGEMENT_CLOSED)
         _check_measurements(state, bench)
         while state.phase not in CLOSED:
             STEPS[state.phase](gateway, log, state, ask, tools, bench)
-            state = fold(log.events())
+            events = log.events()
+            state = fold(events)
         found = 0 if state.findings is None else len(state.findings.findings)
         return Result(
             state.phase,
@@ -150,20 +157,34 @@ def run(
             found,
             _experiment_line(state),
             None if state.written is None else state.written.sha256,
+            events[-1].seq,
+            events[-1].hash,
         )
     finally:
         log.close()
 
 
 def verify(
-    gateway: Gateway, engagement_id: str, *, corpus: Corpus, bench: diagnostics.Bench
+    gateway: Gateway,
+    engagement_id: str,
+    *,
+    corpus: Corpus,
+    bench: diagnostics.Bench,
+    receipt: tuple[int, str] | None = None,
 ) -> Verified:
-    """Check an engagement in any phase, offline, and write nothing (ADR 0073): the log's own
-    checks, then `spec.md`, then the measurements. The spec comes first because it is cheap: an
-    edited file fails without waiting for the corpus to be embedded."""
+    """Check an engagement in any phase, offline, and write nothing (ADR 0073): the receipt if one
+    is given, then the checks a resume runs, then `spec.md`, then the measurements. The spec comes
+    before the measurements because it is cheap: an edited file fails without waiting for the
+    corpus to be embedded.
+
+    `receipt` is a head taken earlier: the log must still hold that event (ADR 0074). It comes
+    first, so a cut log says so even under a changed fingerprint. Membership, not an index: an
+    empty log is shorter than any receipt, and seq 0 must not read the last event."""
     log = open_log(engagement_id, "ro")
     try:
         events = log.events()
+        if receipt is not None and receipt not in [(e.seq, e.hash) for e in events]:
+            raise AgentAborted(Reason.EVENT_LOG_CORRUPT, "head")
         state, tools = _check_log(gateway, events, corpus, bench)  # an empty log aborts here
         if state.written is not None:
             _check_spec(log, state, tools)

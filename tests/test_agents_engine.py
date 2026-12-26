@@ -27,6 +27,7 @@ from support_agents import (
     no_real_embedder,  # noqa: F401  (a fixture)
     scripted,
 )
+from test_agents_log import raw, rewrite
 
 from specwalk.agents import engine, experiment, fingerprint, interviewer, scout, state
 from specwalk.agents import gateway as gateway_module
@@ -38,7 +39,7 @@ from specwalk.agents.state import RESPONDENT, Budget
 from specwalk.llm import registry
 from specwalk.llm.base import INVALID_OUTPUT, LlmAborted, LlmRefused, ProviderUnavailable
 from specwalk.llm.base import Reason as LlmReason
-from specwalk.rag import run, runner
+from specwalk.rag import config, run, runner
 from specwalk.rag.diagnostics import BASELINE
 
 pytestmark = pytest.mark.usefixtures("connections", "no_real_embedder")
@@ -157,7 +158,7 @@ def test_question_budget_ends_the_phase_normally(monkeypatch, limit, questions):
 def test_call_budget_stops_before_the_call(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, ASK, ASK, ASK, budget=Budget(interview_calls=2))
     result = go(gateway, eid, Stakeholder("a", "b"))
-    assert result == engine.Result("stopped", "budget_exhausted", 2)
+    assert finished(result) == engine.Result("stopped", "budget_exhausted", 2)
     assert len(adapter.calls) == 2
     assert last(eid).payload == {"reason": "budget_exhausted", "counter": "interview_calls"}
     # the control: one call more and the third call is made
@@ -173,7 +174,7 @@ def test_call_budget_stops_before_the_call(monkeypatch):
 def test_three_malformed_in_a_row_stop_and_each_is_charged(monkeypatch):
     eid, gateway, adapter = begin(monkeypatch, BAD, BAD, BAD)
     result = go(gateway, eid, Stakeholder())
-    assert result == engine.Result("stopped", "malformed_limit", 0)
+    assert finished(result) == engine.Result("stopped", "malformed_limit", 0)
     events = events_of(eid)
     charges = [e.event_id for e in events if e.kind == "model_call_charged"]
     rejected = [e.event_id for e in events if e.kind == "proposal_rejected"]
@@ -203,7 +204,7 @@ def test_no_output_after_four_service_errors(monkeypatch):
     down = ProviderUnavailable()
     eid, gateway, adapter = begin(monkeypatch, down, down, down, down)
     result = go(gateway, eid, Stakeholder())
-    assert result == engine.Result("stopped", "no_output", 0)
+    assert finished(result) == engine.Result("stopped", "no_output", 0)
     assert len(adapter.calls) == 4 and kinds(eid).count("model_call_charged") == 1
     assert last(eid).payload["reason"] == "no_output"
     eid, gateway, adapter = begin(monkeypatch, down, down, down, DONE, REPORT)  # the control
@@ -272,7 +273,9 @@ def test_a_resume_loop_after_aborts_ends_in_budget_exhausted(monkeypatch):
     )
     for _ in range(2):
         assert isinstance(raised(go, gateway, eid, Stakeholder()), LlmAborted)
-    assert go(gateway, eid, Stakeholder()) == engine.Result("stopped", "budget_exhausted", 0)
+    assert finished(go(gateway, eid, Stakeholder())) == engine.Result(
+        "stopped", "budget_exhausted", 0
+    )
     assert len(adapter.calls) == 2
 
 
@@ -974,7 +977,7 @@ def test_three_length_finishes_in_a_row_end_the_engagement_as_malformed_limit(mo
     eid, gateway, adapter = begin(monkeypatch, DONE)
     adapter.script[:0] = [completion(ASK, "length")] * 3
     result = go(gateway, eid, Stakeholder())
-    assert result == engine.Result("stopped", "malformed_limit", 0)
+    assert finished(result) == engine.Result("stopped", "malformed_limit", 0)
     details = [e.payload["detail"] for e in events_of(eid) if e.kind == "proposal_rejected"]
     assert details == ["unfinished"] * 3
 
@@ -998,7 +1001,7 @@ def test_the_prompt_cap_boundary_for_the_interviewer(monkeypatch):
     monkeypatch.setitem(gateway_module.MAX_PROMPT_CHARS, "interviewer", size - 1)
     eid, gateway, adapter = begin(monkeypatch, DONE, REPORT)
     result = go(gateway, eid, Stakeholder())
-    assert result == engine.Result("stopped", "prompt_too_large", 0)
+    assert finished(result) == engine.Result("stopped", "prompt_too_large", 0)
     assert len(adapter.calls) == 0 and kinds(eid) == ["engagement_started", "engagement_stopped"]
     assert last(eid).payload == {"reason": "prompt_too_large", "counter": None}
     assert "model_call_charged" not in kinds(eid)  # nothing was charged and nothing sent
@@ -1331,8 +1334,8 @@ def test_a_float_for_an_int_in_the_recorded_fingerprint_aborts_with_no_call(monk
 # --- verifying an engagement offline (#184) ---
 
 
-def verify(gateway, eid):
-    return engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH)
+def verify(gateway, eid, receipt=None):
+    return engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH, receipt=receipt)
 
 
 def test_verify_runs_the_checks_a_resume_runs(monkeypatch):
@@ -1350,3 +1353,100 @@ def test_verify_runs_the_checks_a_resume_runs(monkeypatch):
             assert str(raised(verify, gateway, eid)) == "event_malformed:invalid_value"
         else:
             assert verify(gateway, eid).phase == "stopped"
+
+
+# --- a head receipt (#185) ---
+
+SHORT = "event_log_corrupt:head"
+
+
+def head_of_log(eid):
+    return last(eid).seq, last(eid).hash
+
+
+def cut_after(eid, seq):
+    with raw(eid) as connection:
+        connection.execute("DELETE FROM events WHERE seq > ?", (seq,))
+
+
+def test_a_finished_run_returns_its_head(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT)
+    result = go(gateway, eid, Stakeholder())
+    assert result.phase == "done" and (result.head_seq, result.head_hash) == head_of_log(eid)
+    eid, gateway, _ = begin(monkeypatch, BAD, BAD, BAD)
+    result = go(gateway, eid, Stakeholder())
+    assert result.phase == "stopped" and (result.head_seq, result.head_hash) == head_of_log(eid)
+
+
+def test_a_receipt_from_the_end_verifies(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT)
+    go(gateway, eid, Stakeholder())
+    receipt = head_of_log(eid)
+    checked = verify(gateway, eid, receipt)
+    assert checked.phase == "done" and checked.events - receipt[0] == 0
+
+
+def test_a_receipt_from_a_pending_question_still_verifies_after_the_run(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, ASK, DONE, REPORT)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    pending = verify(gateway, eid)
+    go(gateway, eid, Stakeholder("fine"))
+    added = len(events_of(eid)) - pending.events
+    assert added > 0
+    checked = verify(gateway, eid, (pending.head_seq, pending.head_hash))
+    assert checked.phase == "done" and checked.events - pending.head_seq == added
+
+
+def test_a_truncated_log_fails_only_against_its_receipt(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, ASK, DONE, REPORT)
+    go(gateway, eid, Stakeholder("fine"))
+    events = events_of(eid)
+    end = head_of_log(eid)
+    assert (events[8].seq, events[8].kind) == (9, "phase_done")  # the scout's
+    ninth, tenth = (9, events[8].hash), (10, events[9].hash)
+    cut_after(eid, 9)
+    checked = verify(gateway, eid)  # the control: without a receipt the cut log passes in full
+    assert (checked.phase, checked.events, checked.measured) == ("experimenting", 9, 0)
+    assert shows(raised(verify, gateway, eid, end), SHORT)
+    assert verify(gateway, eid, ninth).events == 9  # the boundary: the last event left
+    assert shows(raised(verify, gateway, eid, tenth), SHORT)
+
+
+def test_a_rebuilt_chain_fails_only_against_its_receipt(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, ASK, ASK)
+    raised(go, gateway, eid, Stakeholder("one", KeyboardInterrupt()))
+    receipt = head_of_log(eid)
+    assert verify(gateway, eid, receipt).phase == "awaiting_answer"  # the receipt, before
+    (answer,) = [e for e in events_of(eid) if e.kind == "answer_recorded"]
+    changed = config.canonical_json({**answer.payload, "text": "two"}).decode()
+    rewrite(eid, {answer.seq: changed})
+    assert verify(gateway, eid).phase == "awaiting_answer"  # the control: without a receipt
+    assert shows(raised(verify, gateway, eid, receipt), SHORT)
+
+
+def test_a_receipt_must_name_both_the_sequence_and_the_hash(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, ASK)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    events = events_of(eid)
+    seq, tip = head_of_log(eid)
+    for wrong in ((seq - 1, tip), (seq, events[0].hash), (0, tip)):
+        assert shows(raised(verify, gateway, eid, wrong), SHORT)
+    assert verify(gateway, eid, (seq, tip)).events == seq  # the control: the true pair
+
+
+def test_the_receipt_is_checked_before_anything_else(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch, ASK)
+    raised(go, gateway, eid, Stakeholder(KeyboardInterrupt()))
+    seq, tip = head_of_log(eid)
+    monkeypatch.setattr(interviewer, "TEMPLATE", (interviewer.TEMPLATE[0] + " ", "{request}"))
+    assert shows(raised(verify, gateway, eid, (seq + 1, tip)), SHORT)
+    for receipt in ((seq, tip), None):
+        error = raised(verify, gateway, eid, receipt)
+        assert shows(error, "engagement_fingerprint_mismatch:templates")
+
+
+def test_an_empty_log_is_shorter_than_any_receipt(monkeypatch):
+    eid, gateway, _ = begin(monkeypatch)
+    receipt = head_of_log(eid)
+    cut_after(eid, 0)
+    assert shows(raised(verify, gateway, eid, receipt), SHORT)

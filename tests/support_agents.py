@@ -110,9 +110,10 @@ def connections(monkeypatch):
 
 
 def finished(result):
-    """A done run's result without its spec hash, which the test has checked is there."""
+    """A run's result without its spec hash and head, which the test has checked are there."""
     assert (result.spec_sha256 is None) == (result.phase != "done")
-    return result._replace(spec_sha256=None)
+    assert result.head_seq > 0 and len(result.head_hash) == 64
+    return result._replace(spec_sha256=None, head_seq=0, head_hash="")
 
 
 def completion(item: str | BaseException, finish: str | None = "stop"):

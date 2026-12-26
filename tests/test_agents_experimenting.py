@@ -174,7 +174,7 @@ def test_a_refused_change_is_charged_but_not_malformed(monkeypatch):
 def test_three_malformed_outputs_in_a_row_stop_the_experiment(monkeypatch):
     eid, gateway, _ = begin(monkeypatch, DONE, REPORT, BAD, BAD, BAD, EXPERIMENT)
     result = go(gateway, eid)
-    assert result == engine.Result("stopped", "malformed_limit", 0)
+    assert finished(result) == engine.Result("stopped", "malformed_limit", 0)
     # the control: refusals between malformed outputs reset the streak
     refusal = proposal("graph_rag", 1)
     script = [DONE, REPORT, BAD, BAD, refusal, BAD, BAD, EXPERIMENT]
@@ -185,7 +185,7 @@ def test_three_malformed_outputs_in_a_row_stop_the_experiment(monkeypatch):
 def test_three_refusals_in_a_row_spend_the_budget_not_the_malformed_limit(monkeypatch):
     refusal = proposal("graph_rag", 1)
     eid, gateway, _ = begin(monkeypatch, DONE, REPORT, refusal, refusal, refusal, EXPERIMENT)
-    assert go(gateway, eid) == engine.Result("stopped", "budget_exhausted", 0)
+    assert finished(go(gateway, eid)) == engine.Result("stopped", "budget_exhausted", 0)
     assert events_of(eid)[-1].payload["counter"] == "experiment_calls"
     assert fold(events_of(eid)).rejections == 0  # a rule said no: no malformed output was counted
 
@@ -212,7 +212,7 @@ def test_the_experiment_budget_is_per_phase(monkeypatch):
     assert go(gateway, eid, ask=Stakeholder("a", "b", "c", "d")).phase == "done"
     one = Budget(experiment_calls=1)
     eid, gateway, adapter = begin(monkeypatch, DONE, REPORT, BAD, EXPERIMENT, budget=one)
-    assert go(gateway, eid) == engine.Result("stopped", "budget_exhausted", 0)
+    assert finished(go(gateway, eid)) == engine.Result("stopped", "budget_exhausted", 0)
     assert events_of(eid)[-1].payload == {
         "reason": "budget_exhausted",
         "counter": "experiment_calls",

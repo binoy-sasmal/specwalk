@@ -235,7 +235,7 @@ The `spec_drafted` event: the generator's goal, requirements (each citing findin
 The append-only SQLite file `runs/<engagement_id>/events.sqlite`: every event an engagement recorded, each with a sequence number, a unique event ID, the head it was proposed against and a place in a hash chain. State is a pure fold of it. SQLite triggers refuse UPDATE and DELETE (ADR 0050).
 
 **Discover command**:
-`specwalk discover <request.md>` starts an engagement and interviews the owner in the terminal; `--resume <id>` continues it. Both refuse unless stdin and stdout are terminals (ADR 0052). `--verify <id>` checks an engagement and needs no terminal (ADR 0073).
+`specwalk discover <request.md>` starts an engagement and interviews the owner in the terminal; `--resume <id>` continues it. Both refuse unless stdin and stdout are terminals (ADR 0052). `--verify <id>` checks an engagement and needs no terminal (ADR 0073); `--head <seq>:<hash>` adds a head receipt to check (ADR 0074).
 
 **Demo request**:
 The markdown file the owner writes under `demo/` from the docs only, read by `sources.read_demo_text` and nothing else. `demo/` is a source-gate root that `Source` and the other readers don't know (ADR 0052). It is accepted only as committed at HEAD at that exact path with no link, byte for byte or differing only by CRLF line endings (ADR 0060): an existing file that isn't is refused `demo_not_committed`. A demo repository that is a partial clone, by `extensions.partialclone`, a `remote.*.promisor` not set false, or any `remote.*.partialclonefilter` whatever its value, is refused `demo_partial_clone` before any object is read (ADR 0061).
@@ -244,11 +244,14 @@ The markdown file the owner writes under `demo/` from the docs only, read by `so
 A `question_asked` event with no `answer_recorded` yet. After a crash or Ctrl-C it is shown again from the log, with no model call (ADR 0052).
 
 **Verify on open**:
-The checks every open of an event log runs, in order, each failing as `event_log_corrupt:<detail>`: the stored schema (`schema`), exactly one `meta` row (`meta`), a known version (`schema_version`), the folder's engagement (`engagement`), a sequence of 1..n (`sequence`) and the hash chain (`chain`). Cutting events off the end of the log is not detected: nothing outside the file anchors its head (ADR 0050).
+The checks every open of an event log runs, in order, each failing as `event_log_corrupt:<detail>`: the stored schema (`schema`), exactly one `meta` row (`meta`), a known version (`schema_version`), the folder's engagement (`engagement`), a sequence of 1..n (`sequence`) and the hash chain (`chain`). Cutting events off the end of the log is not detected: nothing outside the file anchors its head (ADR 0050). A head receipt catches a cut before its sequence number (`event_log_corrupt:head`), but it is not an on-open check.
 
 **Engagement verification**:
-`specwalk discover --verify <id>`: an offline, read-only check of an engagement in any phase, where everything its fingerprint records still matches. It runs verify on open, the checks of a resume without the closed refusal, the spec record and `spec.md` against the log, and every logged measurement again. A pass says the log and the files agree with each other and with the corpus and question set, not that nothing was cut off the end or that any model text is true (ADR 0073).
+`specwalk discover --verify <id>`: an offline, read-only check of an engagement in any phase, where everything its fingerprint records still matches. It runs verify on open, the head receipt if one is given, the checks of a resume without the closed refusal, the spec record and `spec.md` against the log, and every logged measurement again. A pass says the log and the files agree with each other and with the corpus and question set, not that any model text is true. Without a receipt it also does not say that nothing was cut off the end or that the chain was not rebuilt; with one, that still holds only after the receipt's sequence number (ADR 0073, ADR 0074).
 _Avoid_: Verify on open (only the log's own checks)
+
+**Head receipt**:
+A log's last `<seq>:<hash>`, printed when a run ends and by `--verify`. `--verify --head` passes only if the log still holds that event, so a cut end or a rebuilt chain shows, up to that sequence number. It counts only if kept where whoever can edit the log cannot also change it, together with the engagement's handle (ADR 0074).
 
 **Hash chain**:
 Each event's `hash` is the SHA-256 of the previous event's hash (64 zeros for the first) followed by the event's other fields as canonical JSON, so editing any stored event breaks every hash after it (ADR 0050).
