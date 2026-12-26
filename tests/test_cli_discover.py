@@ -952,7 +952,7 @@ MALFORMED_HEADS = {
     "uppercase": "1:" + "A" * 64,
     "empty": "",
     "trailing newline": "1:" + HEX + "\n",
-    "full-width digit": "\uff11:" + HEX,
+    "full-width digit": "1\uff11:" + HEX,
     "sentinel sequence": SECRET + ":" + HEX,
     "sentinel hash": "1:" + SECRET,
 }

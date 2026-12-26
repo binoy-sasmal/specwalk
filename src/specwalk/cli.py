@@ -84,7 +84,7 @@ def _code(error: BaseException) -> str:
 def _answer(n: int, total: int, question: str) -> str:
     """The stakeholder's answer, typed here. A blank or over-long line is asked again."""
     # `shown` keeps LF and tab: show them as text, so a question is one line and can't forge
-    # the CLI's own `result:` or `spec:` lines (ADR 0058, audit A08)
+    # the CLI's own `result:`, `head:` or `spec:` lines (ADR 0058, audit A08)
     text = shown(question).replace("\n", "\\n").replace("\t", "\\t")
     print(f"[{n}/{total}] {text}")
     while True:

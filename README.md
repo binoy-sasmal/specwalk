@@ -116,7 +116,7 @@ uv run specwalk discover --verify run-eng-<26 hex> --head <seq>:<hash>
 Checks a finished, stopped or open engagement offline (ADR 0073). It calls no model, needs no key and no terminal, asks nothing and writes nothing under `runs/`.
 
 Opening the log runs the checks every open runs (schema, identity, sequence, hash chain). Then, in this order:
-1. With `--head`, the receipt: the log must still hold the event it names (`event_log_corrupt:head`).
+1. With `--head`, the receipt: the log must still hold the event it names (`event_log_corrupt:head`). On an intact log, that code means the receipt was mistyped or belongs to another engagement.
 2. The checks a resume runs: the fingerprint, the fold of the log, the replay of every logged tool call and every logged prompt decision. It does not refuse a closed engagement.
 3. If the log records a spec: code renders it again from the log, and its hash and size must be the logged ones (`event_malformed:invalid_value`). Then `runs/<id>/spec.md` on disk must have the logged hash (`spec_file_unbound:missing` or `:differs`).
 4. Every logged measurement is measured again against your question set, a closed engagement's included.
@@ -134,7 +134,7 @@ spec: runs/<id>/spec.md sha256=<hex> (matches the log)
 
 The `receipt:` line appears only with `--head`. The last line is `spec: none recorded in the log` if the log records no spec, even if a `spec.md` is on disk (a crash after the write can leave one). The `embedding: n/m` lines appear only if something is measured.
 
-**The head receipt** (ADR 0074). A run that ends, done or stopped, prints `head: <seq>:<hash>`: the number and hash of its log's last event. `--verify` prints the same line for an engagement in any phase. Given back with `--head`, it proves that the log still holds that event. Keep it, with the `engagement:` line, where whoever can edit the log cannot also change it (outside `runs/` at the least). The demo run's receipt is in the published [`manifest.json`](docs/demo-run/2026-12-26/manifest.json) (`head_seq` and `head_hash`).
+**The head receipt** (ADR 0074). A run that ends, done or stopped, prints `head: <seq>:<hash>`: the number and hash of its log's last event. A passing `--verify` prints the same line for an engagement in any phase. Given back with `--head`, it proves that the log still holds that event. Keep it, with the `engagement:` line, where whoever can edit the log cannot also change it (outside `runs/` at the least). The demo run's receipt is in the published [`manifest.json`](docs/demo-run/2026-12-26/manifest.json) (`head_seq` and `head_hash`).
 
 The receipt is compared first. `engagement_fingerprint_mismatch`, `event_malformed` and `spec_file_unbound` from a `--head` run mean it matched. Any other failure may mean it was never compared.
 
