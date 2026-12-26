@@ -70,8 +70,10 @@ PROVENANCE_NOTE = (
     "Your previous output named a locator or a search ID that no earlier result showed or made. "
     "Cite only locators exactly as shown, and only your own searches."
 )
-TOOLS_NOTE = (
-    "No other tool calls are left. Call report."  # a tool proposal after the budget is spent
+REPORT_NOTE = (  # no tool call is left: tried live in these words (ADR 0079)
+    "Call the report tool now: it is still allowed and is not counted above. Put your findings in "
+    "its arguments, never in plain text. Evidence and a contradiction take locators, exactly as "
+    "shown; a gap takes the IDs of your searches."
 )
 REPEAT_NOTE = (
     "Not run: you could already see the results for those words. Search something else, or report."
@@ -83,7 +85,7 @@ def note(rejection: str | None) -> str:
     notes = {
         "proposal_malformed": INVALID_NOTE,
         "provenance_unseen": PROVENANCE_NOTE,
-        "tool_budget_exhausted": TOOLS_NOTE,
+        "tool_budget_exhausted": REPORT_NOTE,
         "search_repeated": REPEAT_NOTE,
     }
     return notes.get(rejection or "", "")
@@ -207,9 +209,8 @@ def _messages(view: View, shown: int) -> list[dict[str, str]]:
     lines = [f"Q{n}: {q}\nA{n}: {a}" for n, (q, a) in enumerate(view.transcript, 1)]
     cut = len(view.results) - shown
     results = [_result(r, n >= cut) for n, r in enumerate(view.results)]
-    rejection = view.rejection
-    if rejection == "search_repeated" and view.tools_left == 0:  # nothing else to search with
-        rejection = "tool_budget_exhausted"
+    # with no tool call left only the report can follow, whatever the last outcome was (ADR 0079)
+    asked = note(view.rejection) if view.tools_left else REPORT_NOTE
     return [
         {"role": "system", "content": system},
         {
@@ -219,7 +220,7 @@ def _messages(view: View, shown: int) -> list[dict[str, str]]:
                 transcript="\n".join(lines) or "(none)",
                 results="\n".join(results) or "(none yet)",
                 tools_left=view.tools_left,
-                note=note(rejection),
+                note=asked,
             ),
         },
     ]

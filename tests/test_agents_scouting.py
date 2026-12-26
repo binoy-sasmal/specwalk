@@ -56,7 +56,7 @@ from specwalk.agents.log import Actor, Log, open_log
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import Budget, ToolCalled
 from specwalk.llm.adapters.fake import FakeAdapter
-from specwalk.llm.base import Completion, ProviderUnavailable
+from specwalk.llm.base import INVALID_OUTPUT, Completion, ProviderUnavailable
 from specwalk.rag import prompts, run
 from specwalk.rag.config import RagConfig
 
@@ -301,7 +301,7 @@ def test_the_tool_budget_is_checked_before_provenance_and_never_refuses_a_report
     go(gateway, eid)
     codes = [p["code"] for p in payloads(eid, "proposal_rejected")]
     assert codes == ["tool_budget_exhausted", "provenance_unseen"]  # the report: provenance only
-    assert scout.TOOLS_NOTE in adapter.calls[3][1]["content"]
+    assert scout.REPORT_NOTE in adapter.calls[3][1]["content"]
     # the control: a report that cites what a tool returned passes with the budget spent
     eid, gateway, _ = begin(
         monkeypatch, DONE, SEARCH, report(evidence(R0)), budget=Budget(tool_calls=1)
@@ -1262,7 +1262,7 @@ def test_refused_repeats_spend_the_tool_budget(monkeypatch, tool_proposal):
     assert go(gateway, eid).tool_calls == 1
     assert codes(eid) == ["search_repeated", "tool_budget_exhausted"]
     third = scout_prompts(adapter)[2]  # no call left after the repeat: ask for the report
-    assert "Tool calls left: 0" in third and scout.TOOLS_NOTE in third
+    assert "Tool calls left: 0" in third and scout.REPORT_NOTE in third
     assert scout.REPEAT_NOTE not in third
     assert closed(raised(go, gateway, eid))  # every resume check passes on this log
 
@@ -1294,9 +1294,21 @@ def test_resume_checks_a_logged_repeat_against_the_prompt(monkeypatch):
     assert go(gateway, eid).phase == "done"
 
 
-def test_a_changed_repeat_note_aborts_the_resume(monkeypatch):
+def test_a_scout_out_of_tool_calls_is_told_to_report_at_once_and_after_a_bad_reply(monkeypatch):
+    refused = Completion("", INVALID_OUTPUT)  # what the provider's 400 becomes (#218)
+    script = [DONE, SEARCH, LIST, refused, refused, REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script, budget=Budget(tool_calls=2))
+    assert go(gateway, eid).phase == "done"
+    assert codes(eid) == ["proposal_malformed"] * 2
+    asked = [scout.REPORT_NOTE in prompt for prompt in scout_prompts(adapter)]
+    assert asked == [False, False, True, True, True]  # from the first prompt with none left
+    assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "done"
+
+
+@pytest.mark.parametrize("name", ["REPEAT_NOTE", "REPORT_NOTE"])
+def test_a_changed_note_aborts_the_resume(monkeypatch, name):
     eid, gateway, _ = begin(monkeypatch, DONE, REPORT)
-    monkeypatch.setattr(scout, "REPEAT_NOTE", "Be brief.")
+    monkeypatch.setattr(scout, name, "Be brief.")
     assert str(raised(go, gateway, eid)) == "engagement_fingerprint_mismatch:templates"
 
 
