@@ -1,6 +1,6 @@
 # 0074. v0.2: a head receipt shows when an event log was cut short
 
-**Status:** Proposed (2026-12-26; ticket #185). Accepted when the PR that adds it is merged. It adds a check to `discover --verify` (ADR 0073) and narrows one consequence of ADR 0050 and ADR 0073 for a log that has a receipt. ADR 0061's resume order is unchanged. No pinned model, provider, corpus SHA, threshold or seed changes.
+**Status:** Proposed (2026-12-26; ticket #185). Accepted when the PR that adds it is merged. It adds a check to `discover --verify` (ADR 0073) and narrows the two cases that ADR 0050 and ADR 0073 call undetected, a cut end and a rebuilt chain, each only for events up to a receipt's sequence number. ADR 0061's resume order is unchanged. No pinned model, provider, corpus SHA, threshold or seed changes.
 
 ## Context
 

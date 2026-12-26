@@ -115,12 +115,11 @@ uv run specwalk discover --verify run-eng-<26 hex> --head <seq>:<hash>
 
 Checks a finished, stopped or open engagement offline (ADR 0073). It calls no model, needs no key and no terminal, asks nothing and writes nothing under `runs/`.
 
-It runs, in this order:
-1. The checks every open of the log runs (schema, identity, sequence, hash chain).
-2. With `--head`, the receipt, compared as soon as the log has passed the checks of step 1: the log must still hold the event it names (`event_log_corrupt:head`).
-3. The checks a resume runs: the fingerprint, the fold of the log, the replay of every logged tool call and every logged prompt decision. It does not refuse a closed engagement.
-4. If the log records a spec: code renders it again from the log, and its hash and size must be the logged ones (`event_malformed:invalid_value`). Then `runs/<id>/spec.md` on disk must have the logged hash (`spec_file_unbound:missing` or `:differs`).
-5. Every logged measurement is measured again against your question set, a closed engagement's included.
+Opening the log runs the checks every open runs (schema, identity, sequence, hash chain). Then, in this order:
+1. With `--head`, the receipt: the log must still hold the event it names (`event_log_corrupt:head`).
+2. The checks a resume runs: the fingerprint, the fold of the log, the replay of every logged tool call and every logged prompt decision. It does not refuse a closed engagement.
+3. If the log records a spec: code renders it again from the log, and its hash and size must be the logged ones (`event_malformed:invalid_value`). Then `runs/<id>/spec.md` on disk must have the logged hash (`spec_file_unbound:missing` or `:differs`).
+4. Every logged measurement is measured again against your question set, a closed engagement's included.
 
 A pass prints:
 
