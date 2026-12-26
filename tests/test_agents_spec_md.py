@@ -48,13 +48,14 @@ class Run:
 
     def __init__(self, monkeypatch, *, request=REQUEST, question="Who?", answer="Us.", claim="c",
                  goal="Suggest defaults.", text="Offer a set.", open_question="Which teams?",
-                 findings=None):  # fmt: skip
+                 findings=None, query=None):  # fmt: skip
         found = findings or [evidence(R0, claim=claim), gap("t1"), contradiction(R0, R1)]
         cites = {"text": text, "findings": ["f1", "f2", "f3"][: len(found)]}
         spec = json.dumps(
             {"goal": goal, "requirements": [cites], "open_questions": [open_question]}
         )
-        script = [ask(question), DONE, search("quietHours"), report(*found), EXPERIMENT, spec]
+        searches = [search("quietHours")] + ([] if query is None else [search(query)])
+        script = [ask(question), DONE, *searches, report(*found), EXPERIMENT, spec]
         gateway = make_gateway(monkeypatch, scripted(*script))
         self.eid = engine.start(gateway, request, corpus=CORPUS, bench=BENCH)
         self.result = engine.run(gateway, self.eid, Stakeholder(answer), corpus=CORPUS, bench=BENCH)
@@ -67,8 +68,11 @@ class Run:
         self.state = fold(self.events)
         self.report = engine.data_report(self.state, TOOLS)
 
-    def render(self, state=None, report_=None) -> str:
-        return spec_md.render(self.eid, state or self.before, report_ or self.report)
+    def render(self, state=None, report_=None, shown=None) -> str:
+        data = report_ or self.report
+        if shown is None:  # by default the generator saw every finding
+            shown = frozenset(f.id for f in data.findings)
+        return spec_md.render(self.eid, state or self.before, data, shown)
 
     def on_disk(self) -> bytes:
         from specwalk.rag.run import run_folder
@@ -172,7 +176,8 @@ def test_digits_sit_only_in_code_written_lines_or_in_quoted_and_requirement_line
     text = run.render()
     allowed = r"^(> |- (Documents|Blocks|Tool|Change|Baseline|Candidate|Questions|Gained|Lost|"
     allowed += r"Verdict|Question set|"
-    allowed += r"Corpus|Request|Spec draft|Render|Engagement|R\d+ cites|f\d+ \(|Question \d|"
+    allowed += r"Corpus|Request|Spec draft|Render|Engagement|R\d+ cites|f\d+ (\(|status|search)|"
+    allowed += r"Question \d|"
     allowed += r"Answer \d|R\d+:))"
     for line in text.split("\n"):
         if re.search(r"\d", line) and line not in spec_md.TEMPLATE:
@@ -305,14 +310,16 @@ def test_the_bytes_on_disk_are_the_rendered_text_with_lf_and_a_crlf_write_would_
     assert logged["size"] == len(run.on_disk())
 
 
-def test_findings_are_grouped_by_kind_and_a_gap_shows_search_ids_only(monkeypatch):
+def test_findings_are_grouped_by_kind_and_a_gap_shows_its_searches(monkeypatch):
     run = Run(monkeypatch, claim="found it")
     text = run.render()
     evidence_part = text.split("### Evidence")[1].split("### Gaps")[0]
     gaps_part = text.split("### Gaps")[1].split("### Contradictions")[0]
     contra_part = text.split("### Contradictions")[1].split("## Data coverage")[0]
     assert "- f1 (evidence): locators " in evidence_part and "> found it" in evidence_part
-    assert "- f2 (gap): searches t1\n" in gaps_part and "quietHours" not in gaps_part
+    assert "- f2 (gap): searches t1\n" in gaps_part
+    assert "- f2 search t1, blocks returned: 2, query:\n> quietHours\n" in gaps_part
+    assert "> quietHours" not in evidence_part + contra_part  # only a gap lists its searches
     assert "- f3 (contradiction): locators " in contra_part
     assert "f2" not in evidence_part and "f1" not in gaps_part
     # an evidence line lists its raw locators, escaped
@@ -327,10 +334,52 @@ def test_no_findings_give_none_and_a_requirement_with_no_citation_is_labelled(mo
     events = log.events()
     log.close()
     state = fold(events[:-1])
-    text = spec_md.render(eid, state, engine.data_report(state, TOOLS))
+    text = spec_md.render(eid, state, engine.data_report(state, TOOLS), frozenset())
     for heading in ("### Evidence", "### Gaps", "### Contradictions"):
         assert text.split(heading)[1].lstrip("\n").startswith("None.")
     assert f"- {spec_md.NO_CITE}" in text
+    assert spec_md.GAPS not in text  # no gap, nothing to qualify
+
+
+# --- what became of each finding, and what a gap rests on (#187) ---
+
+
+def statuses(text: str) -> list[str]:
+    return [line for line in text.split("\n") if re.match(r"- f\d+ status: ", line)]
+
+
+def test_every_finding_has_exactly_one_status_line(monkeypatch):
+    run = Run(monkeypatch)
+    draft_ = run.before.draft
+    assert draft_ is not None
+    one = draft_.requirements[0]
+    cites = [one.model_copy(update={"findings": ids}) for ids in (["f1"], [], ["f1"])]
+    state = run.before._replace(draft=draft_.model_copy(update={"requirements": cites}))
+    text = run.render(state, shown=frozenset({"f1", "f2"}))
+    assert statuses(text) == [
+        "- f1 status: shown, cited by R1, R3",
+        "- f2 status: shown, cited by no requirement",
+        "- f3 status: not shown to the generator (prompt limit)",
+    ]
+    assert spec_md.CLAIMS + "\n\n" + spec_md.LINKS + "\n" in text  # two paragraphs
+    control = statuses(run.render(state))  # all three shown
+    assert control[2] == "- f3 status: shown, cited by no requirement"
+
+
+def test_two_gaps_show_the_blocks_their_searches_returned(monkeypatch):
+    found = [evidence(R0), gap("t2"), gap("t1")]  # t2 finds nothing, t1 the quietHours blocks
+    run = Run(monkeypatch, findings=found, query="zzzq")
+    gaps_part = run.render().split("### Gaps")[1].split("### Contradictions")[0]
+    assert gaps_part.startswith(f"\n\n{spec_md.GAPS}\n")
+    assert "- f2 search t2, blocks returned: 0, query:\n> zzzq\n" in gaps_part
+    assert "- f3 search t1, blocks returned: 2, query:\n> quietHours\n" in gaps_part
+
+
+def test_a_gap_citing_a_search_the_log_lacks_aborts(monkeypatch):
+    run = Run(monkeypatch)
+    assert run.render()  # the control: the full record renders
+    with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
+        run.render(run.before._replace(tool_calls=()))
 
 
 # --- records the document needs ---
@@ -443,6 +492,9 @@ def code_like_state(run: Run):
         for f in run.report.findings
     ]
     state = run.before._replace(draft=draft, started=started, transcript=((hostile, hostile),))
+    state = state._replace(
+        tool_calls=tuple(c.model_copy(update={"argument": hostile}) for c in state.tool_calls)
+    )
     return state, DataReport(coverage=run.report.coverage, findings=findings)
 
 
@@ -463,3 +515,34 @@ def test_the_structure_check_bites_when_the_indent_encoding_is_removed(monkeypat
         m.setattr(spec_md, "_INDENT", re.compile("(?!)"))  # matches nothing: spaces stay spaces
         problems = structure_of(run.render(state, data))
     assert "code_block" in problems
+
+
+# --- a gap's queries are the scout's text, quoted (#187) ---
+
+
+def with_query(run: Run, query: str):
+    calls = tuple(c.model_copy(update={"argument": query}) for c in run.before.tool_calls)
+    return run.before._replace(tool_calls=calls)
+
+
+@pytest.mark.parametrize("line", CODE_LIKE)
+def test_a_hostile_query_stays_inert(monkeypatch, line):
+    run = Run(monkeypatch)
+    assert structure_of(run.render(with_query(run, line))) == []
+
+
+def test_the_query_check_bites_when_md_does_nothing(monkeypatch):
+    run = Run(monkeypatch)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(spec_md, "md", lambda text: text)
+        # disabling `md` unescapes locators and claims too: the pair pins it on the query
+        assert structure_of(run.render(with_query(run, "quiet hours"))) == []
+        assert structure_of(run.render(with_query(run, CODE_LIKE[0])))
+
+
+def test_a_hostile_query_from_the_scout_is_quoted_and_inert(monkeypatch):
+    hostile = "# Forged ![x](https://example.invalid/SENTINEL) <img src=x> ``` [l](u)"
+    run = Run(monkeypatch, findings=[evidence(R0), gap("t2")], query=hostile)
+    text = run.render()
+    assert structure_problems(text) == [] and structure_of(text) == []
+    assert "> " + spec_md.md(hostile) + "\n" in text  # the control: it is in the file, inert

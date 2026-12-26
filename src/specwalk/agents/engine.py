@@ -191,7 +191,7 @@ def verify(
             raise AgentAborted(Reason.EVENT_LOG_CORRUPT, "head")
         state, tools = _check_log(gateway, events, corpus, bench)  # an empty log aborts here
         if state.written is not None:
-            _check_spec(log, state, tools)
+            _check_spec(log, events, state, tools)
         measured = _check_measurements(state, bench)
         head = events[-1]
         spec = None if state.written is None else state.written.sha256
@@ -216,12 +216,21 @@ def _check_log(
     return state, tools
 
 
-def _check_spec(log: LogReader, state: State, tools: ScoutTools) -> None:
+def _spec_text(engagement_id: str, events: list, state: State, tools: ScoutTools) -> str:
+    """`spec.md` from the log alone, for the write and for the re-render. The findings the
+    generator was shown are rebuilt from the log before the accepted draft: the state after it
+    has lost the retry note, which takes prompt space."""
+    at = next(i for i, event in enumerate(events) if event.kind == "spec_drafted")
+    _, _, shown = _prompt(fold(events[:at]), tools)
+    return spec_md.render(engagement_id, state, data_report(state, tools), shown)
+
+
+def _check_spec(log: LogReader, events: list, state: State, tools: ScoutTools) -> None:
     """The recorded spec against the log, then the file against the record (ADR 0073). The
-    re-render reads neither `phase`, `reason` nor `written`, so the final state renders as the
-    write did."""
+    re-render reads neither `phase`, `reason` nor `written` from the final state, and rebuilds
+    what was shown from the log as the write did, so it renders as the write did."""
     assert state.written is not None
-    text = spec_md.render(log.engagement_id, state, data_report(state, tools))
+    text = _spec_text(log.engagement_id, events, state, tools)
     data = text.encode("utf-8", "surrogatepass")  # it can't raise, so a plant ends as a code
     written = (state.written.sha256, state.written.size)
     if (hashlib.sha256(data).hexdigest(), len(data)) != written:
@@ -688,9 +697,8 @@ def _specify(
     """The spec's narrative from the generator, then `spec.md` from code. The write follows the
     recorded draft and makes no model call, so a crash at any point resumes without one, and
     writes the same bytes again. A stop here is final: v0.1 has no spec without a draft."""
-    report = data_report(state, tools)  # also checks every seen locator against the index
     if state.draft is not None:
-        text = spec_md.render(log.engagement_id, state, report)
+        text = _spec_text(log.engagement_id, log.events(), state, tools)
         sha, size = log.write_spec(text)
         written = SpecWritten(name="spec.md", sha256=sha, size=size)
         record(log, "specifying:written", Actor.ENGINE, "spec_written", written)
