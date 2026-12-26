@@ -9,10 +9,10 @@ made, or an empty log is `event_malformed:<detail>`. The fold has no corpus: tha
 locator exists in the index, and that its result is the one logged, is the engine's replay check.
 
 The fold is size-blind: it does not judge the size of a prompt or what a prompt showed. That a
-logged charge fitted its cap, that a logged `prompt_too_large` stop did not, and that a draft
-cites only the findings its prompt showed are the engine's resume checks (ADR 0059, audit A14
-and A16), which rebuild the prompt. In `src` only the engine calls `fold`; any other reader gets
-no size check."""
+logged charge fitted its cap, that a logged `prompt_too_large` stop did not, that a logged search
+repeated none its prompt showed, and that a draft cites only the findings its prompt showed are
+the engine's resume checks (ADR 0059, audit A14 and A16; ADR 0075), which rebuild the prompt. In
+`src` only the engine calls `fold`; any other reader gets no such check."""
 
 import hashlib
 import re

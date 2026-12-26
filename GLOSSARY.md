@@ -415,6 +415,9 @@ A raw locator as the scout's model sees it: `&`, `"`, `<` and `>` escaped (`esca
 **Provenance check**:
 The rule that every locator and search ID a scout proposal names was returned or made by an earlier tool call. A failure is a charged rejection (`provenance_unseen`), checked when the proposal arrives and again in the fold (ADR 0054).
 
+**Repeated search**:
+A scout search whose BM25 words (the lower-case words the index reads) are the same set as those of an earlier search whose results are in full in the prompt the proposal answered. It is not run: a charged rejection (`search_repeated`) that also spends one tool call. A search whose results no longer show may be repeated. Every resume and verify rebuilds the prompt of each logged search and aborts on one that was a repeat (ADR 0075).
+
 **Demo question set**:
 The owner's questions about the docs in `demo/questions.jsonl`, each with one to five expected `(doc, heading)` sections. It is read by `sources.read_demo_records` and nothing else, checked against the corpus before any model call, and recorded in the fingerprint by hash and count only. It is the population of the v0.1 experiment, not an evaluation set (ADR 0055), and, like the request, is accepted only as committed at HEAD at that exact path with no link, byte for byte or differing only by CRLF line endings (ADR 0060).
 
