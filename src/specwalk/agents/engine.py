@@ -379,11 +379,14 @@ def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]
         )
         return Actor.INTERVIEWER, interviewer.messages(view), frozenset()
     if stage == "scouting":
+        # the last call the budget allows is offered no tool call, so the prompt asks for the
+        # report (ADR 0082). Calls made: `charges`, less one if this call is already charged
+        last = state.charges - state.open_call >= budget.scout_calls - 1
         seen = scout.View(
             request=state.started.request,
             transcript=state.transcript,
             results=tuple(_replay(call, tools) for call in state.tool_calls),
-            tools_left=budget.tool_calls - tools_spent(state),
+            tools_left=0 if last else budget.tool_calls - tools_spent(state),
             rejection=state.last_rejection,
         )
         cap = MAX_PROMPT_CHARS[Actor.SCOUT.value]

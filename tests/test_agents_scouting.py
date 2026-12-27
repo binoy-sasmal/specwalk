@@ -1321,3 +1321,39 @@ def test_a_changed_note_aborts_the_resume(monkeypatch, name):
 def test_only_a_search_repeats_a_search(monkeypatch, tools):
     eid, gateway, _ = begin(monkeypatch, DONE, *tools, REPORT)
     assert go(gateway, eid).tool_calls == 2 and codes(eid) == []
+
+
+# --- the last call the scout budget allows is offered no tool (B02, ADR 0082) ---
+
+UNCITABLE = report(evidence("docs/nowhere.md#b0"))  # refused: no tool returned it
+QUERIES = ["quietHours", "maxRetries", "nightly jobs", "cadence words", "teams", "options", "run"]
+
+
+def late_in_the_scout(monkeypatch, *last):
+    """Four refused reports and seven searches: 11 of the 12 scout calls, 7 of the 8 tool calls."""
+    return begin(monkeypatch, DONE, *[UNCITABLE] * 4, *[search(q) for q in QUERIES], *last)
+
+
+def test_the_last_scout_call_is_offered_no_tool_live_and_on_its_replay(monkeypatch):
+    eid, gateway, adapter = late_in_the_scout(monkeypatch, KeyboardInterrupt(), REPORT)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    assert go(gateway, eid).phase == "done"
+    prompts_ = scout_prompts(adapter)
+    assert len(prompts_) == 13  # twelve calls, the last one asked twice
+    before, live, replayed = prompts_[-3:]
+    assert before.endswith("Tool calls left: 2\n")  # the control: the call before it
+    assert live.endswith(f"Tool calls left: 0\n{scout.REPORT_NOTE}") and replayed == live
+    assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "done"
+
+
+@pytest.mark.parametrize(
+    ("query", "tools", "refused"),
+    [("job start", 8, []), (QUERIES[-1], 7, ["search_repeated"])],
+    ids=["a new search runs", "a repeat is refused"],
+)
+def test_a_search_made_on_the_last_scout_call_anyway(monkeypatch, query, tools, refused):
+    eid, gateway, _ = late_in_the_scout(monkeypatch, search(query))
+    result = go(gateway, eid)
+    assert (result.phase, result.reason, result.tool_calls) == ("stopped", "budget_exhausted", tools)
+    assert codes(eid)[4:] == refused
+    assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "stopped"

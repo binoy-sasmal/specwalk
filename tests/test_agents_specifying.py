@@ -774,7 +774,8 @@ def test_a_finding_the_retry_note_hid_is_marked_not_shown(monkeypatch):
     first, second = (c[1]["content"] for c in adapter.calls[-2:])
     assert "[f2] gap" in first and "[f2] gap" not in second
     text = spec_path(eid).read_text(encoding="utf-8")
-    assert f"- f2 status: {spec_md.HIDDEN}\n" in text
+    # f2 was shown once, to the refused draft: the line speaks of the accepted one (B03)
+    assert "- f2 status: not shown for the accepted draft (prompt limit)\n" in text
     assert "- f1 status: shown, cited by R1\n" in text
     # the control: the final state has no note, so a prompt built from it would show f2
     assert "f2" in engine._prompt(fold(events_of(eid)), ScoutTools.build(CORPUS))[2]

@@ -33,7 +33,7 @@ from specwalk.agents.state import (
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v8"
+SPEC_RENDER_VERSION = "spec-md-v9"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",
@@ -64,7 +64,7 @@ GAPS = (
     "A gap is unresolved in this corpus until the source owner confirms it. Each query is the "
     "scout model's, quoted; code counted the blocks it returned."
 )
-HIDDEN = "not shown to the generator (prompt limit)"
+HIDDEN = "not shown for the accepted draft (prompt limit)"
 UNCITED = "shown, cited by no requirement"
 CITED = "shown, cited by {items}"
 REQUIREMENTS = "Written by the generator model. A number in a requirement is not checked."
@@ -125,8 +125,8 @@ F_STATUS = "- {id} status: {status}"
 F_SEARCH = "- {id} search {search}, blocks returned: {count}, query:"
 F_ITEM = "- {text}"
 F_COVERAGE = (
-    "- Documents seen: {documents_seen} of {documents}",
-    "- Blocks seen: {blocks_seen} of {blocks}",
+    "- Documents with a block returned by tools: {documents_seen} of {documents}",
+    "- Blocks returned by tools: {blocks_seen} of {blocks}",
     "- Blocks cited by findings: {blocks_cited}",
     "- Tool calls: {tool_calls} (searches {searches}, empty searches {empty_searches}, "
     "reads {reads})",
