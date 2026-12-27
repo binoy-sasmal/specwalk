@@ -319,8 +319,9 @@ def _check_decisions(events: list, tools: ScoutTools) -> None:
         searched = event.kind == "tool_called" and event.payload["tool"] == "search"
         if event.kind not in ("model_call_charged", "spec_drafted") and not (stopped or searched):
             continue
-        # shortcut: quadratic prefix folds; the call budgets bound a log to about 150 events;
-        # switch to a states() generator if budgets grow
+        # shortcut: quadratic prefix folds; the call budgets bound a log to about 150 events, not
+        # counting rate-limited calls, which give their charge back and so are not bounded by them
+        # (ADR 0082); switch to a states() generator if budgets grow or such aborts pile up
         state = fold(events[:index])
         actor, prompt, shown = _prompt(state, tools)
         if searched:

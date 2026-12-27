@@ -738,6 +738,7 @@ def test_a_rate_limit_abort_prints_its_code_and_how_to_resume(term):
     assert cli.main(["discover", term.request()]) == 1
     handle = term.engagement()
     assert term.err() == (
+        "rate limited; the provider asks for a wait of 86400 s\n"
         f"aborted: provider_rate_limited; resume with: specwalk discover --resume {handle}\n"
     )
     assert cli.main(["discover", "--resume", handle]) == 0  # the resume completes the engagement

@@ -548,7 +548,9 @@ class State(NamedTuple):
     pending: Pending | None
     transcript: tuple[tuple[str, str], ...]  # (question, answer)
     questions_asked: int
-    charges: int  # model_call_charged events of this phase, aborted or not: the budget's count
+    # the budget's count: model_call_charged events of this phase, less those aborted as
+    # `provider_rate_limited` (ADR 0082)
+    charges: int
     outcomes: int  # accepted proposals plus rejections of this phase: the `n` of the step ID
     rejections: int  # malformed rejections in a row
     aborts: int  # model_call_aborted events in the current step: the `k` of the call
@@ -660,7 +662,11 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
                 and payload.k == state.aborts
                 and event_id == f"{step}:call:{payload.k}:aborted"
             )
-            return state._replace(aborts=state.aborts + 1, open_call=False) if ok else _bad()
+            if not ok:
+                return _bad()
+            # nothing was answered, so the charge comes back; `aborts` still rises, so IDs don't
+            charges = state.charges - (payload.code == "provider_rate_limited")
+            return state._replace(charges=charges, aborts=state.aborts + 1, open_call=False)
         case "proposal_rejected":
             refused = payload.code != "proposal_malformed"  # a rule said no: not a malformed one
             ok = state.open_call and event_id == f"{step}:rejected"
