@@ -4,7 +4,7 @@
 
 ## Context
 
-An independent session of Claude Opus 5.6, the same model that ran the build, audited `v0.1.0` to `40cc2eb` (the report is added by PR #222, as `docs/audit/claude-audit-2026-12-27.md`). It found no blocker, four findings to fix (B01 to B04) and eight notes (B05 to B12). One change covers them all, because several change what a logged prompt or budget check means, and one renderer version marks that.
+An independent session of Claude Opus 5.6, the same model that ran the build, audited `v0.1.0` to `40cc2eb` (the report is [`docs/audit/claude-audit-2026-12-27.md`](../audit/claude-audit-2026-12-27.md)). It found no blocker, four findings to fix (B01 to B04) and eight notes (B05 to B12). One change covers them all, because several change what a logged prompt or budget check means, and one renderer version marks that.
 
 ## Decision
 
