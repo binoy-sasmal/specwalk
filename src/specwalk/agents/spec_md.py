@@ -224,10 +224,11 @@ def md(text: str) -> str:
     """One line of untrusted text, made inert. A lone surrogate becomes U+FFFD (the file is
     UTF-8), a tab becomes four spaces, a format character becomes visible `\\uXXXX` text,
     markdown punctuation gets a backslash, and so does a leading `-`, `+` or `=`, or a number
-    and its `.` or `)` (a list item or a setext underline). Then `& < > "` and every control character or line separator become entities, so the
-    result is one line; the backslashes come first so that an entity's `#` stays whole. Last,
-    each leading space becomes `&#32;`: four of them after a `> ` or `- ` would open an indented
-    code block, and an entity is never read as indentation (ADR 0058, audit A09)."""
+    and its `.` or `)` (a list item or a setext underline). Then `& < > "` and every control
+    character or line separator become entities, so the result is one line; the backslashes
+    come first so that an entity's `#` stays whole. Last, each leading space becomes `&#32;`:
+    four of them after a `> ` or `- ` would open an indented code block, and an entity is never
+    read as indentation (ADR 0058, audit A09)."""
     text = _SURROGATE.sub("�", text).replace("\t", "    ")
     text = "".join(map(_visible, text))  # before the escapes: its backslash gets one too
     text = _ORDERED.sub(r"\1\\\2", _LEADING.sub(r"\1\\\2", _ESCAPED.sub(r"\\\1", text)))

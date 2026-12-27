@@ -1354,7 +1354,11 @@ def test_the_last_scout_call_is_offered_no_tool_live_and_on_its_replay(monkeypat
 def test_a_search_made_on_the_last_scout_call_anyway(monkeypatch, query, tools, refused):
     eid, gateway, _ = late_in_the_scout(monkeypatch, search(query))
     result = go(gateway, eid)
-    assert (result.phase, result.reason, result.tool_calls) == ("stopped", "budget_exhausted", tools)
+    assert (result.phase, result.reason, result.tool_calls) == (
+        "stopped",
+        "budget_exhausted",
+        tools,
+    )
     assert codes(eid)[4:] == refused
     assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "stopped"
 
