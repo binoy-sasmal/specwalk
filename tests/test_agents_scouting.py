@@ -1357,3 +1357,31 @@ def test_a_search_made_on_the_last_scout_call_anyway(monkeypatch, query, tools, 
     assert (result.phase, result.reason, result.tool_calls) == ("stopped", "budget_exhausted", tools)
     assert codes(eid)[4:] == refused
     assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "stopped"
+
+
+# --- audit B07: two checks no test held ---
+
+
+@pytest.mark.parametrize(
+    ("result", "code"),
+    [(None, None), ("f" * 64, "event_malformed:invalid_value")],
+    ids=["the true digest", "a false digest"],
+)
+def test_verify_replays_the_last_tool_call_of_an_interrupted_scout(monkeypatch, result, code):
+    """No later charge rebuilds a prompt from this call, so only the tool replay can tell."""
+    eid, gateway, _ = begin(monkeypatch, DONE, KeyboardInterrupt())
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)  # a charged, open scout call
+    call, event_id = tool_event("t1", "search", "quietHours", HITS, result=result)
+    forge(eid, (event_id, "scout", "tool_called", call))
+    if code is None:
+        assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "scouting"
+    else:
+        assert str(raised(engine.verify, gateway, eid, corpus=CORPUS, bench=BENCH)) == code
+
+
+def test_data_coverage_counts_reads_apart_from_searches(monkeypatch):
+    script = [DONE, SEARCH, search("maxRetries"), read_block(R0), REPORT]
+    eid, gateway, _ = begin(monkeypatch, *script)
+    assert go(gateway, eid).phase == "done"
+    coverage = engine.data_report(fold(events_of(eid)), TOOLS).coverage
+    assert (coverage.tool_calls, coverage.searches, coverage.reads) == (3, 2, 1)

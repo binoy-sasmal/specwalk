@@ -331,6 +331,8 @@ def forged(plant: str, bench, *, true: bool) -> tuple:
         named = list(base.hit_ids)
         if lie and plant == "baseline hits":
             named = named[1:]
+        if lie and plant == "baseline order":  # the same IDs, not in the question file's order
+            named = named[::-1]
         if lie and plant == "baseline ids":  # the same count: a hit swapped for a missed one
             named = [*named[1:], next(i for i in cand.hit_ids if i not in named)]
         sha = PLANT_FINGERPRINT if lie and plant == "baseline fingerprint" else base.fingerprint
@@ -353,6 +355,7 @@ def forged(plant: str, bench, *, true: bool) -> tuple:
 LOW_BENCH = make_bench(CORPUS, QUESTIONS, FakeEmbedder(), LOW)
 MEASURE_PLANTS = {  # plant: (the bench, the event the run is interrupted at)
     "baseline hits": (BENCH, BASELINE_AT),
+    "baseline order": (BENCH, BASELINE_AT),  # ADR 0076: in order (B07)
     "baseline fingerprint": (BENCH, BASELINE_AT),
     "baseline ids": (LOW_BENCH, BASELINE_AT),
     "candidate hits": (LOW_BENCH, CANDIDATE_AT),
