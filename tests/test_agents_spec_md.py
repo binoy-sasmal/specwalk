@@ -5,6 +5,7 @@ invented text only."""
 import hashlib
 import json
 import re
+import unicodedata
 from typing import get_args
 
 import pytest
@@ -904,3 +905,25 @@ def test_a_stopped_report_refuses_a_draft_or_records_its_phase_cannot_hold(monke
     for plant in ({"baseline": None}, {"findings": None}):
         with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
             run.render(unmeasured._replace(**plant))
+
+
+# --- audit B10: a format character can't hide or reorder text in a document ---
+
+INVISIBLE = "Teams \u202eeman\u202c zero\u200bwidth \ufeff\U000e0041."
+
+
+@pytest.mark.parametrize("name", ["spec.md", "stopped.md"])
+def test_a_format_character_is_written_as_visible_text(monkeypatch, name):
+    if name == "spec.md":
+        fields = ("request", "question", "answer", "claim", "goal", "text", "open_question")
+        run: Run | Stopped = Run(monkeypatch, **dict.fromkeys(fields, INVISIBLE))
+    else:
+        script = [ask(INVISIBLE), DONE, search("quietHours"), report(evidence(R0, claim=INVISIBLE))]
+        script += [EXPERIMENT, BAD, BAD, BAD]
+        run = Stopped(monkeypatch, *script, request=INVISIBLE, answer=INVISIBLE)
+    text = run.on_disk().decode("utf-8")
+    assert not [c for c in text if unicodedata.category(c) == "Cf"]
+    for code in ("\\\\u202e", "\\\\u200b", "\\\\U000e0041"):  # a doubled backslash in markdown
+        assert code in text
+    shown_to_a_reader = MarkdownIt("commonmark").render(text)
+    assert "zero\\u200bwidth" in shown_to_a_reader

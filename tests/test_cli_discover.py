@@ -270,21 +270,59 @@ FORGED = (
 )
 
 
-def test_a_question_cannot_forge_the_clis_own_lines(term):
+def test_a_question_cannot_forge_the_clis_own_lines(term, monkeypatch):
     # audit A08: `shown` keeps LF and tab, so a question could end a line and start a `result:` one
+    monkeypatch.setenv("COLUMNS", "80")
     term.play(
         [json.dumps({"action": "ask", "question": FORGED, "topic": "other"}), DONE, REPORT], ["a"]
     )
     assert cli.main(["discover", term.request()]) == 0
     lines = term.text().splitlines()
-    assert len([line for line in lines if line.startswith("[1/")]) == 1  # the question: one line
+    (first,) = [i for i, line in enumerate(lines) if line.startswith("[1/")]  # one question
+    end = next(i for i in range(first + 1, len(lines)) if not lines[i].startswith("  "))
+    question_lines = lines[first:end]
+    assert len(question_lines) > 1 and all(len(line) <= 80 for line in question_lines)
+    assert lines[end] == "embedding: 8/8"  # the question ends where the CLI goes on
     assert len([line for line in lines if line.startswith("result:")]) == 1  # the CLI's own
     assert len([line for line in lines if line.startswith("spec:")]) == 1
     assert len([line for line in lines if line.startswith("head:")]) == 1
     assert not [line for line in lines if line.startswith("stopped:")]  # nothing stopped
-    assert len([line for line in lines if line.startswith("[1/") and "result:" in line]) == 1
-    assert "Pick one\\nresult: done" in term.text() and "\\tend" in term.text()  # LF, tab visible
+    joined = "".join(line[2:] for line in question_lines[1:])
+    assert "Pick one\\nresult: done" in question_lines[0] and "\\tend" in joined  # LF, tab visible
     assert "\n" in shown(FORGED)  # the negative control: `shown` alone still holds a raw LF
+
+
+def padded_to_wrap() -> str:
+    """The audit's question: spaces push each forged line to the start of an 80-column row."""
+    text = "Who will use it?"
+    for row, forged in enumerate(["result: done (spec_written)", "spec: runs/x/spec.md"], 1):
+        text += " " * (80 * row - len("[1/8] " + text)) + forged
+    return text
+
+
+WIDE = (
+    "\u8ab0\u304c\u4f7f\u3044\u307e\u3059\u304b" * 12
+    + " result: done (spec_written) "
+    + "\u8ab0" * 90
+)
+
+
+@pytest.mark.parametrize(
+    ("question", "columns", "width"),
+    [(padded_to_wrap(), 80, 80), (WIDE, 80, 40), (padded_to_wrap(), 10, 20)],
+    ids=["padded with spaces", "wide characters", "a very narrow terminal"],
+)
+def test_no_part_of_a_question_starts_a_screen_line(monkeypatch, capsys, question, columns, width):
+    """B10: the console wraps the question itself, so the terminal has nothing left to wrap."""
+    assert len(question) <= 500
+    monkeypatch.setenv("COLUMNS", str(columns))
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    assert cli._answer(1, 8, question) == "yes"
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) > 1 and lines[0].startswith("[1/8] ")
+    assert all(line.startswith("  ") for line in lines[1:])
+    assert all(len(line) <= width for line in lines)  # a wide character takes two columns
+    assert "result:" in "".join(line[2:] for line in lines[1:])  # the forged text is all shown
 
 
 def test_empty_and_overlong_answers_are_prompted_again_not_recorded(term):

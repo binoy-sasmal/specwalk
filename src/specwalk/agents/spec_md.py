@@ -15,6 +15,7 @@ fence, an indented code block, a list or a setext underline of its own. There is
 rendering the same records twice gives the same bytes."""
 
 import re
+import unicodedata
 from collections.abc import Callable
 from typing import Annotated, Literal
 
@@ -211,15 +212,24 @@ _ORDERED = re.compile(r"^( *[0-9]+)([.)])")  # `1.` and `2)` start a numbered li
 _INDENT = re.compile(r"^ +")
 
 
+def _visible(char: str) -> str:
+    """A format character (category Cf) as `\\uXXXX` text, as the console shows it: it can't
+    hide text or turn it round (ADR 0082)."""
+    if unicodedata.category(char) != "Cf":
+        return char
+    return f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}"
+
+
 def md(text: str) -> str:
     """One line of untrusted text, made inert. A lone surrogate becomes U+FFFD (the file is
-    UTF-8), a tab becomes four spaces, markdown punctuation gets a backslash, and so does a
-    leading `-`, `+` or `=`, or a number and its `.` or `)` (a list item or a setext underline).
-    Then `& < > "` and every control character or line separator become entities, so the
+    UTF-8), a tab becomes four spaces, a format character becomes visible `\\uXXXX` text,
+    markdown punctuation gets a backslash, and so does a leading `-`, `+` or `=`, or a number
+    and its `.` or `)` (a list item or a setext underline). Then `& < > "` and every control character or line separator become entities, so the
     result is one line; the backslashes come first so that an entity's `#` stays whole. Last,
     each leading space becomes `&#32;`: four of them after a `> ` or `- ` would open an indented
     code block, and an entity is never read as indentation (ADR 0058, audit A09)."""
     text = _SURROGATE.sub("�", text).replace("\t", "    ")
+    text = "".join(map(_visible, text))  # before the escapes: its backslash gets one too
     text = _ORDERED.sub(r"\1\\\2", _LEADING.sub(r"\1\\\2", _ESCAPED.sub(r"\\\1", text)))
     return _INDENT.sub(lambda m: "&#32;" * len(m.group()), escape_locator(text))
 

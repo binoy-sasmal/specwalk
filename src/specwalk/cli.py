@@ -2,7 +2,9 @@
 
 import argparse
 import re
+import shutil
 import sys
+import textwrap
 import traceback
 import uuid
 
@@ -86,7 +88,14 @@ def _answer(n: int, total: int, question: str) -> str:
     # `shown` keeps LF and tab: show them as text, so a question is one line and can't forge
     # the CLI's own `result:`, `head:`, `spec:` or `stopped:` lines (ADR 0058, audit A08)
     text = shown(question).replace("\n", "\\n").replace("\t", "\\t")
-    print(f"[{n}/{total}] {text}")
+    # wrapped here, prefix included, so the terminal wraps nothing itself and every line after
+    # the first starts with two spaces (ADR 0082). Half the width for text that is not ASCII,
+    # since one of its characters can take two columns
+    columns = shutil.get_terminal_size().columns
+    width = max(columns if text.isascii() else columns // 2, 20)
+    prefix = f"[{n}/{total}] "
+    for line in textwrap.wrap(text, width, initial_indent=prefix, subsequent_indent="  "):
+        print(line)
     while True:
         closed, line = False, ""
         try:
