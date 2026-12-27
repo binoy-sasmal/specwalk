@@ -53,8 +53,8 @@ SYSTEM = (
     "gap."
 )
 # shortcut: a request holding "</request>", or an answer holding a forged `Tool calls left:` line,
-# can fake prompt structure; the owner writes both (O7), and escaping is due once text from any
-# other source reaches a prompt
+# can fake prompt structure. Both are the owner's (O7); the engine puts the model's questions on one
+# line (ADR 0082). Escaping is due once anyone else writes a request or an answer
 USER = (
     "<request>\n{request}\n</request>\n\n"
     "Questions and answers so far:\n{transcript}\n\n"
@@ -209,7 +209,8 @@ def _messages(view: View, shown: int) -> list[dict[str, str]]:
     lines = [f"Q{n}: {q}\nA{n}: {a}" for n, (q, a) in enumerate(view.transcript, 1)]
     cut = len(view.results) - shown
     results = [_result(r, n >= cut) for n, r in enumerate(view.results)]
-    # with no tool call left only the report can follow, whatever the last outcome was (ADR 0079)
+    # no tool call left, or the last scout call: ask for the report, whatever the last outcome was
+    # (ADR 0079, ADR 0082)
     asked = note(view.rejection) if view.tools_left else REPORT_NOTE
     return [
         {"role": "system", "content": system},

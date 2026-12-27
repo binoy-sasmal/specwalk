@@ -460,13 +460,16 @@ def test_no_hint_is_the_unchanged_backoff_and_prints_nothing(sleeps, capsys):
 
 
 @pytest.mark.parametrize("hint", [91, 3600, 86400, 999_999_999])
-def test_a_hint_above_the_cap_aborts_provider_rate_limited_without_waiting(sleeps, hint):
+def test_a_hint_above_the_cap_aborts_provider_rate_limited_without_waiting(sleeps, capsys, hint):
     fake = FakeAdapter([ProviderUnavailable(hint), Completion("x", "stop")])
     with pytest.raises(LlmAborted) as caught:
         runner.call_with_retries(fake_generator(fake), MESSAGES)
     assert caught.value.reason is Reason.PROVIDER_RATE_LIMITED
     assert str(caught.value) == "provider_rate_limited" and caught.value.__context__ is None
     assert sleeps == [] and len(fake.calls) == 1  # no wait, and no second call
+    captured = capsys.readouterr()  # the owner is told how long to wait, on stderr only (B01)
+    assert captured.out == ""
+    assert captured.err == f"rate limited; the provider asks for a wait of {hint} s\n"
 
 
 def test_a_hint_above_the_cap_on_the_last_attempt_still_aborts_not_no_output(sleeps):

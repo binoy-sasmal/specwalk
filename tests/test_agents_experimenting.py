@@ -331,6 +331,8 @@ def forged(plant: str, bench, *, true: bool) -> tuple:
         named = list(base.hit_ids)
         if lie and plant == "baseline hits":
             named = named[1:]
+        if lie and plant == "baseline order":  # the same IDs, not in the question file's order
+            named = named[::-1]
         if lie and plant == "baseline ids":  # the same count: a hit swapped for a missed one
             named = [*named[1:], next(i for i in cand.hit_ids if i not in named)]
         sha = PLANT_FINGERPRINT if lie and plant == "baseline fingerprint" else base.fingerprint
@@ -353,6 +355,7 @@ def forged(plant: str, bench, *, true: bool) -> tuple:
 LOW_BENCH = make_bench(CORPUS, QUESTIONS, FakeEmbedder(), LOW)
 MEASURE_PLANTS = {  # plant: (the bench, the event the run is interrupted at)
     "baseline hits": (BENCH, BASELINE_AT),
+    "baseline order": (BENCH, BASELINE_AT),  # ADR 0076: in order (B07)
     "baseline fingerprint": (BENCH, BASELINE_AT),
     "baseline ids": (LOW_BENCH, BASELINE_AT),
     "candidate hits": (LOW_BENCH, CANDIDATE_AT),
@@ -606,6 +609,17 @@ def test_the_first_differing_field_is_still_named_first():
     for recorded, field in cases:
         error = raised(fingerprint.check, {**current, **recorded}, current)
         assert str(error) == f"engagement_fingerprint_mismatch:{field}"
+
+
+def test_the_fingerprint_check_refuses_a_recorded_field_it_does_not_know():
+    """B08: a field nothing compares is a log this code did not write. The known fields are
+    compared first, so an older log still reports its mismatch."""
+    current = {field: 1 for field in fingerprint.FIELDS}
+    fingerprint.check(dict(current), current)  # the control
+    error = raised(fingerprint.check, {**current, "extra": 1}, current)
+    assert str(error) == "event_malformed:unknown_field"
+    error = raised(fingerprint.check, {**current, "extra": 1, "render": 2}, current)
+    assert str(error) == "engagement_fingerprint_mismatch:render"
 
 
 # --- the fold's own checks ---

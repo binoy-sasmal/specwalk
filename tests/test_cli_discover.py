@@ -270,21 +270,60 @@ FORGED = (
 )
 
 
-def test_a_question_cannot_forge_the_clis_own_lines(term):
+def test_a_question_cannot_forge_the_clis_own_lines(term, monkeypatch):
     # audit A08: `shown` keeps LF and tab, so a question could end a line and start a `result:` one
+    monkeypatch.setenv("COLUMNS", "80")
     term.play(
         [json.dumps({"action": "ask", "question": FORGED, "topic": "other"}), DONE, REPORT], ["a"]
     )
     assert cli.main(["discover", term.request()]) == 0
     lines = term.text().splitlines()
-    assert len([line for line in lines if line.startswith("[1/")]) == 1  # the question: one line
+    (first,) = [i for i, line in enumerate(lines) if line.startswith("[1/")]  # one question
+    end = next(i for i in range(first + 1, len(lines)) if not lines[i].startswith("  "))
+    question_lines = lines[first:end]
+    assert len(question_lines) > 1 and all(len(line) <= 80 for line in question_lines)
+    assert lines[end] == "embedding: 8/8"  # the question ends where the CLI goes on
     assert len([line for line in lines if line.startswith("result:")]) == 1  # the CLI's own
     assert len([line for line in lines if line.startswith("spec:")]) == 1
     assert len([line for line in lines if line.startswith("head:")]) == 1
     assert not [line for line in lines if line.startswith("stopped:")]  # nothing stopped
-    assert len([line for line in lines if line.startswith("[1/") and "result:" in line]) == 1
-    assert "Pick one\\nresult: done" in term.text() and "\\tend" in term.text()  # LF, tab visible
+    joined = "".join(line[2:] for line in question_lines[1:])
+    assert "Pick one\\nresult: done" in question_lines[0] and "\\tend" in joined  # LF, tab visible
     assert "\n" in shown(FORGED)  # the negative control: `shown` alone still holds a raw LF
+
+
+def padded_to_wrap() -> str:
+    """The audit's question: spaces push each forged line to the start of an 80-column row."""
+    text = "Who will use it?"
+    for row, forged in enumerate(["result: done (spec_written)", "spec: runs/x/spec.md"], 1):
+        text += " " * (80 * row - len("[1/8] " + text)) + forged
+    return text
+
+
+WIDE = (
+    "\u8ab0\u304c\u4f7f\u3044\u307e\u3059\u304b" * 12
+    + " result: done (spec_written) "
+    + "\u8ab0" * 90
+)
+
+
+@pytest.mark.parametrize(
+    ("question", "columns", "width"),
+    [(padded_to_wrap(), 80, 80), (WIDE, 80, 40), (padded_to_wrap(), 10, 20)],
+    ids=["padded with spaces", "wide characters", "a very narrow terminal"],
+)
+def test_no_part_of_a_question_starts_a_screen_line(monkeypatch, capsys, question, columns, width):
+    """B10: the console wraps the question itself, so the terminal has nothing left to wrap."""
+    assert len(question) <= 500
+    monkeypatch.setenv("COLUMNS", str(columns))
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    assert cli._answer(1, 8, question) == "yes"
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) > 1 and lines[0].startswith("[1/8] ")
+    assert all(line.startswith("  ") for line in lines[1:])
+    assert all(len(line) <= width for line in lines)  # a wide character takes two columns
+    assert columns >= 20 or max(len(line) for line in lines) > columns  # the floor is used
+    assert "result:" in "".join(line[2:] for line in lines[1:])  # the forged text is all shown
 
 
 def test_empty_and_overlong_answers_are_prompted_again_not_recorded(term):
@@ -738,6 +777,7 @@ def test_a_rate_limit_abort_prints_its_code_and_how_to_resume(term):
     assert cli.main(["discover", term.request()]) == 1
     handle = term.engagement()
     assert term.err() == (
+        "rate limited; the provider asks for a wait of 86400 s\n"
         f"aborted: provider_rate_limited; resume with: specwalk discover --resume {handle}\n"
     )
     assert cli.main(["discover", "--resume", handle]) == 0  # the resume completes the engagement
@@ -1051,3 +1091,23 @@ def test_verify_prints_the_stopped_line_and_an_edited_file_its_code_only(term):
     assert verified(term, eid, 1) == f"engagement: {eid}\n"
     assert term.err() == "aborted: stopped_file_unbound:missing\n"
     assert not paths.ERRORS_DIR.exists() and SECRET not in term.text()
+
+
+# --- audit B12: damage that SQLite reports as bytes that are not UTF-8 ---
+
+
+@pytest.mark.parametrize("how", ["--verify", "--resume"])
+def test_invalid_utf8_in_the_stored_schema_is_an_unreadable_log(term, how):
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+    eid = term.engagement()
+    database = run.RUNS_DIR / eid / "events.sqlite"
+    good = database.read_bytes()
+    at = good.index(b"TABLE events(")  # in the stored SQL: its parse error quotes the bytes
+    database.write_bytes(good[:at] + bytes([good[at] | 0x80]) + good[at + 1 :])
+    term.err()
+    assert cli.main(["discover", how, eid]) == 1
+    assert term.err() == "aborted: event_log_unreadable\n"
+    assert not paths.ERRORS_DIR.exists()  # a coded abort: no error record
+    database.write_bytes(good)  # the control: the undamaged log
+    assert cli.main(["discover", "--verify", eid]) == 0

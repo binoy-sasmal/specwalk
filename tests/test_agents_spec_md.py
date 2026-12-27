@@ -5,6 +5,7 @@ invented text only."""
 import hashlib
 import json
 import re
+import unicodedata
 from typing import get_args
 
 import pytest
@@ -108,8 +109,8 @@ def test_the_file_is_the_render_and_the_hash_is_of_its_bytes(monkeypatch):
 # --- every number comes from the records ---
 
 LINE = {
-    "seen": r"- Documents seen: (\d+) of (\d+)",
-    "blocks": r"- Blocks seen: (\d+) of (\d+)",
+    "seen": r"- Documents with a block returned by tools: (\d+) of (\d+)",
+    "blocks": r"- Blocks returned by tools: (\d+) of (\d+)",
     "cited": r"- Blocks cited by findings: (\d+)",
     "calls": r"- Tool calls: (\d+) \(searches (\d+), empty searches (\d+), reads (\d+)\)",
     "change": r"- Change: (\w+), (\w+) (\S+) -> (\S+)",
@@ -465,7 +466,7 @@ def test_every_finding_has_exactly_one_status_line(monkeypatch):
     assert statuses(text) == [
         "- f1 status: shown, cited by R1, R3",
         "- f2 status: shown, cited by no requirement",
-        "- f3 status: not shown to the generator (prompt limit)",
+        "- f3 status: not shown for the accepted draft (prompt limit)",
     ]
     assert spec_md.CLAIMS + "\n\n" + spec_md.LINKS + "\n" in text  # two paragraphs
     control = statuses(run.render(state))  # all three shown
@@ -829,9 +830,18 @@ def test_a_report_with_no_findings_keeps_none_under_each_kind(monkeypatch):
 
 def test_a_scouting_stop_with_no_tool_call_is_not_an_interview_stop(monkeypatch):
     run = Stopped(monkeypatch, DONE, BAD, BAD, BAD)
-    assert headed(run.render())["## Data coverage"][0] == "- Documents seen: 0 of 2"
+    first = headed(run.render())["## Data coverage"][0]
+    assert first == "- Documents with a block returned by tools: 0 of 2"
     control = Stopped(monkeypatch, BAD, BAD, BAD)
     assert headed(control.render())["## Data coverage"] == [spec_md.NOT_REACHED]
+
+
+def test_a_run_that_only_listed_the_documents_counts_none_as_returned(monkeypatch):
+    run = Stopped(monkeypatch, DONE, json.dumps({"action": "list_documents"}), BAD, BAD, BAD)
+    listed, returned, cited, calls = headed(run.render())["## Data coverage"]
+    assert listed == "- Documents with a block returned by tools: 0 of 2"
+    assert returned == f"- Blocks returned by tools: 0 of {len(TOOLS.index.chunks)}"
+    assert calls == "- Tool calls: 1 (searches 0, empty searches 0, reads 0)"
 
 
 def test_every_stop_reason_has_a_fixed_text():
@@ -895,3 +905,25 @@ def test_a_stopped_report_refuses_a_draft_or_records_its_phase_cannot_hold(monke
     for plant in ({"baseline": None}, {"findings": None}):
         with pytest.raises(AgentAborted, match="event_malformed:invalid_value"):
             run.render(unmeasured._replace(**plant))
+
+
+# --- audit B10: a format character can't hide or reorder text in a document ---
+
+INVISIBLE = "Teams \u202eeman\u202c zero\u200bwidth \ufeff\U000e0041."
+
+
+@pytest.mark.parametrize("name", ["spec.md", "stopped.md"])
+def test_a_format_character_is_written_as_visible_text(monkeypatch, name):
+    if name == "spec.md":
+        fields = ("request", "question", "answer", "claim", "goal", "text", "open_question")
+        run: Run | Stopped = Run(monkeypatch, **dict.fromkeys(fields, INVISIBLE))
+    else:
+        script = [ask(INVISIBLE), DONE, search("quietHours"), report(evidence(R0, claim=INVISIBLE))]
+        script += [EXPERIMENT, BAD, BAD, BAD]
+        run = Stopped(monkeypatch, *script, request=INVISIBLE, answer=INVISIBLE)
+    text = run.on_disk().decode("utf-8")
+    assert not [c for c in text if unicodedata.category(c) == "Cf"]
+    for code in ("\\\\u202e", "\\\\u200b", "\\\\U000e0041"):  # a doubled backslash in markdown
+        assert code in text
+    shown_to_a_reader = MarkdownIt("commonmark").render(text)
+    assert "zero\\u200bwidth" in shown_to_a_reader

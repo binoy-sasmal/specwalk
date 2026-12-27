@@ -942,10 +942,10 @@ def test_a_provider_without_an_endpoint_fingerprints_nulls(monkeypatch):
     assert roles["training_cutoff"] == "2024-06-30"
 
 
-# --- the rate limit: an abort that is recorded, resumable and charged (ADR 0057) ---
+# --- the rate limit: an abort that is recorded, resumable and gives its charge back (ADR 0082) ---
 
 
-def test_a_rate_limit_abort_is_recorded_resumable_and_charged_once(monkeypatch):
+def test_a_rate_limit_abort_is_recorded_and_resumable(monkeypatch):
     waited = []
     monkeypatch.setattr(runner, "_sleep", waited.append)
     limited = ProviderUnavailable(86400)  # a daily limit: far beyond the wait cap
@@ -963,6 +963,48 @@ def test_a_rate_limit_abort_is_recorded_resumable_and_charged_once(monkeypatch):
     assert go(gateway, eid, Stakeholder()).phase == "done"  # the resume completes the step
     charges = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
     assert charges[:2] == ["interviewer:interviewing:0:call:0", "interviewer:interviewing:0:call:1"]
+
+
+def test_the_fold_gives_a_rate_limited_call_its_charge_back():
+    log = [begun(), charge()]
+    limited = fold([*log, aborted_call("provider_rate_limited")])
+    assert (limited.charges, limited.aborts, limited.open_call) == (0, 1, False)
+    other = fold([*log, aborted_call("provider_request_rejected")])  # the control
+    assert (other.charges, other.aborts, other.open_call) == (1, 1, False)
+
+
+@pytest.mark.parametrize(
+    ("failure", "phase"),
+    [
+        (ProviderUnavailable(86400), "done"),
+        (LlmAborted(LlmReason.PROVIDER_REQUEST_REJECTED), "stopped"),  # the control
+    ],
+    ids=["rate limited", "another abort"],
+)
+def test_only_a_rate_limit_leaves_the_experiment_its_three_calls(monkeypatch, failure, phase):
+    """Three aborts at the experiment call, each resumed early. The phase has three calls."""
+    eid, gateway, _ = begin(monkeypatch, DONE, REPORT, failure, failure, failure)
+    for _ in range(3):
+        assert isinstance(raised(go, gateway, eid, Stakeholder()), LlmAborted)
+        assert "engagement_stopped" not in kinds(eid)
+    result = go(gateway, eid, Stakeholder())
+    assert result.phase == phase
+    assert result.reason == ("spec_written" if phase == "done" else "budget_exhausted")
+    assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == phase
+    calls = [e.event_id for e in events_of(eid) if e.kind == "model_call_charged"]
+    ids = [i for i in calls if i.startswith("experiment:")]  # each call keeps its own ID
+    assert ids == [f"experiment:experimenting:0:call:{k}" for k in range(len(ids))]
+    assert len(ids) == (4 if phase == "done" else 3)
+
+
+def test_a_rate_limit_on_the_replay_of_an_open_call_gives_one_charge_back(monkeypatch):
+    limited = ProviderUnavailable(86400)
+    eid, gateway, _ = begin(monkeypatch, KeyboardInterrupt(), limited, DONE, REPORT)
+    assert isinstance(raised(go, gateway, eid, Stakeholder()), KeyboardInterrupt)
+    assert isinstance(raised(go, gateway, eid, Stakeholder()), LlmAborted)  # the replay, uncharged
+    folded = state.fold(events_of(eid))
+    assert (folded.charges, folded.aborts, folded.open_call) == (0, 1, False)
+    assert go(gateway, eid, Stakeholder()).phase == "done"
 
 
 # --- audit A01 (startup gap): `start` is one transaction, so no handle lacks its first event ---

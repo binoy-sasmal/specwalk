@@ -100,7 +100,8 @@ def call_with_retries(
 ) -> tuple[Completion | None, int]:
     """Up to MAX_ATTEMPTS calls, retrying service errors only; anything else propagates. A 429
     that asks for a wait waits `max(hint, backoff)`; one that asks for more than MAX_WAIT aborts
-    `provider_rate_limited` at once, on any attempt, so the engagement can be resumed later."""
+    `provider_rate_limited` at once, on any attempt, so the engagement can be resumed later, and
+    first says on stderr how long the provider asked for."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         hint = None  # per attempt: an earlier hint must not delay a later plain error
         try:
@@ -108,6 +109,7 @@ def call_with_retries(
         except ProviderUnavailable as error:
             hint = error.retry_after
         if hint is not None and hint > MAX_WAIT:
+            print(f"rate limited; the provider asks for a wait of {hint} s", file=sys.stderr)
             raise LlmAborted(Reason.PROVIDER_RATE_LIMITED)
         if attempt < MAX_ATTEMPTS:
             delay = BACKOFF[attempt - 1] if hint is None else max(hint, BACKOFF[attempt - 1])

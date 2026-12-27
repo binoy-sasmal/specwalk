@@ -1,6 +1,6 @@
 """The renderers of `spec.md` (ADR 0056), a pure function of the fold, the data report and the
-finding IDs the generator was shown, and of `stopped.md` (ADR 0080), the report of a stopped
-engagement, from the same sections.
+finding IDs the accepted draft's prompt showed, and of `stopped.md` (ADR 0080), the report of a
+stopped engagement, from the same sections.
 
 Code writes the numbers, counts, locators, fingerprints and hashes of the Data coverage,
 Retrieval experiment and Provenance sections, read from the records, and under Findings what
@@ -15,6 +15,7 @@ fence, an indented code block, a list or a setext underline of its own. There is
 rendering the same records twice gives the same bytes."""
 
 import re
+import unicodedata
 from collections.abc import Callable
 from typing import Annotated, Literal
 
@@ -33,7 +34,7 @@ from specwalk.agents.state import (
 from specwalk.rag.config import RUNNABLE
 from specwalk.rag.prompts import escape_locator
 
-SPEC_RENDER_VERSION = "spec-md-v8"
+SPEC_RENDER_VERSION = "spec-md-v9"
 QUOTE, ITEM = "> ", "- "  # the fixed prefix of every untrusted line
 HEADINGS = (
     "# Specification",
@@ -64,7 +65,7 @@ GAPS = (
     "A gap is unresolved in this corpus until the source owner confirms it. Each query is the "
     "scout model's, quoted; code counted the blocks it returned."
 )
-HIDDEN = "not shown to the generator (prompt limit)"
+HIDDEN = "not shown for the accepted draft (prompt limit)"
 UNCITED = "shown, cited by no requirement"
 CITED = "shown, cited by {items}"
 REQUIREMENTS = "Written by the generator model. A number in a requirement is not checked."
@@ -125,8 +126,8 @@ F_STATUS = "- {id} status: {status}"
 F_SEARCH = "- {id} search {search}, blocks returned: {count}, query:"
 F_ITEM = "- {text}"
 F_COVERAGE = (
-    "- Documents seen: {documents_seen} of {documents}",
-    "- Blocks seen: {blocks_seen} of {blocks}",
+    "- Documents with a block returned by tools: {documents_seen} of {documents}",
+    "- Blocks returned by tools: {blocks_seen} of {blocks}",
     "- Blocks cited by findings: {blocks_cited}",
     "- Tool calls: {tool_calls} (searches {searches}, empty searches {empty_searches}, "
     "reads {reads})",
@@ -211,15 +212,25 @@ _ORDERED = re.compile(r"^( *[0-9]+)([.)])")  # `1.` and `2)` start a numbered li
 _INDENT = re.compile(r"^ +")
 
 
+def _visible(char: str) -> str:
+    """A format character (category Cf) as `\\uXXXX` text, as the console shows it: it can't
+    hide text or turn it round (ADR 0082)."""
+    if unicodedata.category(char) != "Cf":
+        return char
+    return f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}"
+
+
 def md(text: str) -> str:
     """One line of untrusted text, made inert. A lone surrogate becomes U+FFFD (the file is
-    UTF-8), a tab becomes four spaces, markdown punctuation gets a backslash, and so does a
-    leading `-`, `+` or `=`, or a number and its `.` or `)` (a list item or a setext underline).
-    Then `& < > "` and every control character or line separator become entities, so the
-    result is one line; the backslashes come first so that an entity's `#` stays whole. Last,
-    each leading space becomes `&#32;`: four of them after a `> ` or `- ` would open an indented
-    code block, and an entity is never read as indentation (ADR 0058, audit A09)."""
+    UTF-8), a tab becomes four spaces, a format character becomes visible `\\uXXXX` text,
+    markdown punctuation gets a backslash, and so does a leading `-`, `+` or `=`, or a number
+    and its `.` or `)` (a list item or a setext underline). Then `& < > "` and every control
+    character or line separator become entities, so the result is one line; the backslashes
+    come first so that an entity's `#` stays whole. Last, each leading space becomes `&#32;`:
+    four of them after a `> ` or `- ` would open an indented code block, and an entity is never
+    read as indentation (ADR 0058, audit A09)."""
     text = _SURROGATE.sub("�", text).replace("\t", "    ")
+    text = "".join(map(_visible, text))  # before the escapes: its backslash gets one too
     text = _ORDERED.sub(r"\1\\\2", _LEADING.sub(r"\1\\\2", _ESCAPED.sub(r"\\\1", text)))
     return _INDENT.sub(lambda m: "&#32;" * len(m.group()), escape_locator(text))
 
@@ -259,7 +270,7 @@ def _where(locators: list[str], searches: list[str]) -> str:
 
 
 def _status(ident: str, draft: SpecDrafted, shown: frozenset[str]) -> str:
-    """What became of one finding: hidden from the generator, or shown and cited or not."""
+    """What became of one finding: not shown for the accepted draft, or shown and cited or not."""
     if ident not in shown:
         return HIDDEN
     citing = [f"R{n}" for n, r in enumerate(draft.requirements, 1) if ident in r.findings]

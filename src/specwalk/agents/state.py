@@ -42,8 +42,8 @@ from specwalk.rag import config
 from specwalk.rag.config import RagConfig
 
 MALFORMED_LIMIT = 3  # model outputs in a row that fail their schema
-# the owner's two inputs, small enough that every prompt fits its cap (ADR 0058; ADR 0052 had
-# 2000 and 16 000)
+# the owner's two inputs, cut so that prompts fit their caps (ADR 0058; ADR 0052 had 2000 and
+# 16 000). A long scout history can still pass its cap: ADR 0082, B05
 ANSWER_MAX = 500
 REQUEST_MAX = 2_000
 RESPONDENT = "terminal"  # who types an answer (ADR 0052, owner decision O7)
@@ -548,7 +548,9 @@ class State(NamedTuple):
     pending: Pending | None
     transcript: tuple[tuple[str, str], ...]  # (question, answer)
     questions_asked: int
-    charges: int  # model_call_charged events of this phase, aborted or not: the budget's count
+    # the budget's count: model_call_charged events of this phase, less those aborted as
+    # `provider_rate_limited` (ADR 0082)
+    charges: int
     outcomes: int  # accepted proposals plus rejections of this phase: the `n` of the step ID
     rejections: int  # malformed rejections in a row
     aborts: int  # model_call_aborted events in the current step: the `k` of the call
@@ -660,7 +662,12 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
                 and payload.k == state.aborts
                 and event_id == f"{step}:call:{payload.k}:aborted"
             )
-            return state._replace(aborts=state.aborts + 1, open_call=False) if ok else _bad()
+            if not ok:
+                return _bad()
+            # nothing was answered, so the charge comes back; `aborts` still rises, so no call ID
+            # is used twice
+            charges = state.charges - (payload.code == "provider_rate_limited")
+            return state._replace(charges=charges, aborts=state.aborts + 1, open_call=False)
         case "proposal_rejected":
             refused = payload.code != "proposal_malformed"  # a rule said no: not a malformed one
             ok = state.open_call and event_id == f"{step}:rejected"

@@ -61,7 +61,8 @@ class Reason(StrEnum):
     # a stored payload, kind or sequence fails the fold, or a logged decision (a charge, a size
     # stop, a repeated search, a draft's citations) contradicts the prompt the engine rebuilds on
     # resume (ADR 0059, ADR 0075), or a recorded measurement differs from the bench's measure of it
-    # (ADR 0061), or the logged hash or size of `spec.md` is not what the re-render gives (ADR 0073)
+    # (ADR 0061), or the logged hash or size of `spec.md` is not what the re-render gives (ADR
+    # 0073), or the recorded fingerprint holds a field this code doesn't know (ADR 0082)
     EVENT_MALFORMED = "event_malformed"
     # a resume or a verify under changes
     ENGAGEMENT_FINGERPRINT_MISMATCH = "engagement_fingerprint_mismatch"

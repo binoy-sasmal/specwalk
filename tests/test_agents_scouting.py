@@ -1321,3 +1321,82 @@ def test_a_changed_note_aborts_the_resume(monkeypatch, name):
 def test_only_a_search_repeats_a_search(monkeypatch, tools):
     eid, gateway, _ = begin(monkeypatch, DONE, *tools, REPORT)
     assert go(gateway, eid).tool_calls == 2 and codes(eid) == []
+
+
+# --- the last call the scout budget allows is offered no tool (B02, ADR 0082) ---
+
+UNCITABLE = report(evidence("docs/nowhere.md#b0"))  # refused: no tool returned it
+QUERIES = ["quietHours", "maxRetries", "nightly jobs", "cadence words", "teams", "options", "run"]
+
+
+def late_in_the_scout(monkeypatch, *last):
+    """Four refused reports and seven searches: 11 of the 12 scout calls, 7 of the 8 tool calls."""
+    return begin(monkeypatch, DONE, *[UNCITABLE] * 4, *[search(q) for q in QUERIES], *last)
+
+
+def test_the_last_scout_call_is_offered_no_tool_live_and_on_its_replay(monkeypatch):
+    eid, gateway, adapter = late_in_the_scout(monkeypatch, KeyboardInterrupt(), REPORT)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    assert go(gateway, eid).phase == "done"
+    prompts_ = scout_prompts(adapter)
+    assert len(prompts_) == 13  # twelve calls, the last one asked twice
+    before, live, replayed = prompts_[-3:]
+    assert before.endswith("Tool calls left: 2\n")  # the control: the call before it
+    assert live.endswith(f"Tool calls left: 0\n{scout.REPORT_NOTE}") and replayed == live
+    assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "done"
+
+
+def test_the_call_before_the_last_is_replayed_as_first_sent(monkeypatch):
+    # an open call is already charged: counted twice, its replay would ask for the report too early
+    script = [DONE, *[UNCITABLE] * 4, *[search(q) for q in QUERIES[:-1]]]
+    script += [KeyboardInterrupt(), search(QUERIES[-1]), REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    assert go(gateway, eid).phase == "done"
+    first, replayed = scout_prompts(adapter)[-3:-1]
+    assert replayed == first and first.endswith("Tool calls left: 2\n")
+
+
+@pytest.mark.parametrize(
+    ("query", "tools", "refused"),
+    [("job start", 8, []), (QUERIES[-1], 7, ["search_repeated"])],
+    ids=["a new search runs", "a repeat is refused"],
+)
+def test_a_search_made_on_the_last_scout_call_anyway(monkeypatch, query, tools, refused):
+    eid, gateway, _ = late_in_the_scout(monkeypatch, search(query))
+    result = go(gateway, eid)
+    assert (result.phase, result.reason, result.tool_calls) == (
+        "stopped",
+        "budget_exhausted",
+        tools,
+    )
+    assert codes(eid)[4:] == refused
+    assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "stopped"
+
+
+# --- audit B07: two checks no test held ---
+
+
+@pytest.mark.parametrize(
+    ("result", "code"),
+    [(None, None), ("f" * 64, "event_malformed:invalid_value")],
+    ids=["the true digest", "a false digest"],
+)
+def test_verify_replays_the_last_tool_call_of_an_interrupted_scout(monkeypatch, result, code):
+    """No later charge rebuilds a prompt from this call, so only the tool replay can tell."""
+    eid, gateway, _ = begin(monkeypatch, DONE, KeyboardInterrupt())
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)  # a charged, open scout call
+    call, event_id = tool_event("t1", "search", "quietHours", HITS, result=result)
+    forge(eid, (event_id, "scout", "tool_called", call))
+    if code is None:
+        assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "scouting"
+    else:
+        assert str(raised(engine.verify, gateway, eid, corpus=CORPUS, bench=BENCH)) == code
+
+
+def test_data_coverage_counts_reads_apart_from_searches(monkeypatch):
+    script = [DONE, SEARCH, search("maxRetries"), read_block(R0), REPORT]
+    eid, gateway, _ = begin(monkeypatch, *script)
+    assert go(gateway, eid).phase == "done"
+    coverage = engine.data_report(fold(events_of(eid)), TOOLS).coverage
+    assert (coverage.tool_calls, coverage.searches, coverage.reads) == (3, 2, 1)

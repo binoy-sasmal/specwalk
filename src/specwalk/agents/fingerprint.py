@@ -93,7 +93,9 @@ def current(
 
 
 def check(recorded: dict[str, Any], current: dict[str, Any]) -> None:
-    """Aborts naming the first field that differs; a field missing from `recorded` differs. Fields
+    """Aborts naming the first field that differs; a field missing from `recorded` differs. A
+    recorded field this code doesn't know is `event_malformed:unknown_field`, after the known ones
+    are compared, so an older log still reports its mismatch (ADR 0082). Fields
     are compared as canonical JSON, not with `==`: `3.0` and `3`, or `True` and `1`, are equal to
     Python and different to the log (ADR 0061, audit A22). `open_log` admits only canonical JSON,
     so `recorded` always encodes; `current` could fail only through a code bug."""
@@ -102,3 +104,5 @@ def check(recorded: dict[str, Any], current: dict[str, Any]) -> None:
             current[field]
         ):
             raise AgentAborted(Reason.ENGAGEMENT_FINGERPRINT_MISMATCH, field)
+    if set(recorded) - set(FIELDS):
+        raise AgentAborted(Reason.EVENT_MALFORMED, "unknown_field")

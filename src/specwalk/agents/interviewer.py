@@ -26,8 +26,8 @@ SYSTEM = (
     '{"action": "done", "question": null, "topic": null}'
 )
 # shortcut: a request holding "</request>", or an answer holding a forged `Questions left:` line,
-# can fake prompt structure; the owner writes both (O7), and escaping is due (C2.4's `escape_doc`)
-# once text from any other source reaches a prompt
+# can fake prompt structure. Both are the owner's (O7); the engine puts the model's questions on one
+# line (ADR 0082). Escaping (C2.4's `escape_doc`) is due once anyone else writes a request or answer
 USER = (
     "<request>\n{request}\n</request>\n\n"
     "Questions and answers so far:\n{transcript}\n\n"

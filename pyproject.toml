@@ -1,6 +1,6 @@
 [project]
 name = "specwalk"
-version = "0.2.0"
+version = "0.3.0.dev0"
 description = "Multi-agent discovery system: vague AI request to data-checked spec, golden eval set and tested architecture decisions."
 requires-python = ">=3.12"
 dependencies = [
