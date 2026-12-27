@@ -53,8 +53,8 @@ SYSTEM = (
     "gap."
 )
 # shortcut: a request holding "</request>", or an answer holding a forged `Tool calls left:` line,
-# can fake prompt structure; the owner writes both (O7), and escaping is due once text from any
-# other source reaches a prompt
+# can fake prompt structure. Both are the owner's (O7); the engine puts the model's questions on one
+# line (ADR 0082). Escaping is due once anyone else writes a request or an answer
 USER = (
     "<request>\n{request}\n</request>\n\n"
     "Questions and answers so far:\n{transcript}\n\n"

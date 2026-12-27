@@ -370,10 +370,13 @@ def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]
     live step and the resume check, so they cannot drift."""
     budget = state.started.budget
     stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
+    # a question is model text: one line in every prompt, so it can't forge an answer line
+    # (ADR 0082). The log, `spec.md` and the console keep it as asked
+    transcript = tuple((" ".join(q.split()), a) for q, a in state.transcript)
     if stage == "interviewing":
         view = interviewer.View(
             request=state.started.request,
-            transcript=state.transcript,
+            transcript=transcript,
             left=budget.stakeholder_questions - state.questions_asked,
             rejections=state.rejections,
         )
@@ -384,7 +387,7 @@ def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]
         last = state.charges - state.open_call >= budget.scout_calls - 1
         seen = scout.View(
             request=state.started.request,
-            transcript=state.transcript,
+            transcript=transcript,
             results=tuple(_replay(call, tools) for call in state.tool_calls),
             tools_left=0 if last else budget.tool_calls - tools_spent(state),
             rejection=state.last_rejection,
@@ -411,7 +414,7 @@ def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]
     report = data_report(state, tools)  # also checks every seen locator against the index
     written = spec_writer.View(
         request=state.started.request,
-        transcript=state.transcript,
+        transcript=transcript,
         findings=tuple((f.id, f.finding.kind, f.finding.claim) for f in report.findings),
         rejection=state.last_rejection,
     )
