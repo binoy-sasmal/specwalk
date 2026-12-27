@@ -664,7 +664,8 @@ def _step(state: State | None, event: Any, payload: Any) -> State:
             )
             if not ok:
                 return _bad()
-            # nothing was answered, so the charge comes back; `aborts` still rises, so IDs don't
+            # nothing was answered, so the charge comes back; `aborts` still rises, so no call ID
+            # is used twice
             charges = state.charges - (payload.code == "provider_rate_limited")
             return state._replace(charges=charges, aborts=state.aborts + 1, open_call=False)
         case "proposal_rejected":

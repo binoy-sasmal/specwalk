@@ -209,7 +209,8 @@ def _messages(view: View, shown: int) -> list[dict[str, str]]:
     lines = [f"Q{n}: {q}\nA{n}: {a}" for n, (q, a) in enumerate(view.transcript, 1)]
     cut = len(view.results) - shown
     results = [_result(r, n >= cut) for n, r in enumerate(view.results)]
-    # with no tool call left only the report can follow, whatever the last outcome was (ADR 0079)
+    # no tool call left, or the last scout call: ask for the report, whatever the last outcome was
+    # (ADR 0079, ADR 0082)
     asked = note(view.rejection) if view.tools_left else REPORT_NOTE
     return [
         {"role": "system", "content": system},
