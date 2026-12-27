@@ -1101,7 +1101,15 @@ def refused_closed(gateway, eid, bench=BENCH) -> None:
 
 def test_three_refused_drafts_leave_the_experiment_and_none_of_their_text(monkeypatch):
     script = [DONE, search("quietHours"), report(evidence(R0, claim=CLAIM_SENTINEL)), EXPERIMENT]
+    written, real = [], Path.write_bytes
+
+    def recording(self, data):
+        written.append(self.name)
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", recording)
     eid, _, _, result = stop_run(monkeypatch, [*script, *[REFUSED_DRAFT] * 3])
+    assert written == ["stopped.md.tmp"]  # the report goes through its own temporary file
     data = stopped_path(eid).read_bytes()
     assert hashlib.sha256(data).hexdigest() == result.stopped_sha256
     assert b"- Baseline: hits 3/3 (" in data and b"- Candidate: hits 3/3 (" in data
