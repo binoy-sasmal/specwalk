@@ -12,10 +12,10 @@ An independent session of Claude Opus 5.6, the same model that ran the build, au
 - **B02: the last scout call is offered no tool call.** When the call being built is the last the scout budget allows (calls made are the charges, less one if the call is already charged), the prompt says that no tool call is left, so it ends with `REPORT_NOTE`. All four tools are still sent. A tool call made anyway is handled as on any other call: it runs and is logged, or a search that repeats one still shown is refused. The run then stops as before.
 - **B03:** a finding the accepted draft's prompt did not show reads `not shown for the accepted draft (prompt limit)`, since an earlier, refused draft may have been shown it.
 - **B04:** the coverage lines read `Documents with a block returned by tools` and `Blocks returned by tools`. A result the tools returned need not have been in a prompt. The payload and field names stay.
-- **B06: a question is one line in every prompt.** Each run of whitespace in a question becomes one space, in the one function that builds prompts, for the interviewer, the scout and the generator. The log, `spec.md`, `stopped.md` and the console keep the question as asked. No reply is refused for it.
+- **B06: a question is one line in every prompt.** Each run of whitespace in a question becomes one space, in the one function that builds prompts, for the interviewer, the scout and the generator. The log, `spec.md` and `stopped.md` keep the question as asked, and the console wraps it (B10). No reply is refused for it.
 - **B07:** tests for three things no test held: the order of `hit_ids`, the tool replay of an interrupted scout's last call, and `reads` in the data coverage.
 - **B08:** a recorded fingerprint field that this code does not know aborts `event_malformed:unknown_field`, after the known fields are compared, so an older log still reports its mismatch.
-- **B10:** the console wraps a question itself, to the terminal's width, and every line after the first starts with two spaces. Half the width is used for text that is not ASCII, since a character can take two columns. In `spec.md` and `stopped.md` a format character (Unicode category `Cf`) in untrusted text is written as visible `\uXXXX` text, or `\UXXXXXXXX`, as the console does.
+- **B10:** the console wraps a question itself, to the terminal's width (20 columns at least), and every line after the first starts with two spaces. Half the width is used for text that is not ASCII, since a character can take two columns. In `spec.md` and `stopped.md` a format character (Unicode category `Cf`) in untrusted text is written as visible `\uXXXX` text, or `\UXXXXXXXX`, as the console does.
 - **B11:** the version is `0.3.0.dev0`, and the README says what came after `v0.2.0`.
 - **B12:** bytes in a damaged log that are not UTF-8, raised by SQLite as `UnicodeDecodeError` while the log is opened, are `event_log_unreadable`.
 - **B05 and B09** are README text only.
@@ -24,9 +24,9 @@ The documents are now `spec-md-v9`.
 
 ## What it narrows
 
-- **ADR 0050** ("The uncounted call"): an aborted call is no longer always charged again, and the budget no longer bounds every resume loop.
+- **ADR 0050** ("The uncounted call"): an aborted call is no longer always charged again, and neither the budget nor any other count bounds every resume loop ("Resume loops are bounded only by counts").
 - **ADR 0057** ("Rate limits"): a `provider_rate_limited` abort no longer uses a unit of the role's budget.
-- **ADR 0059** ("Cost"): the call budgets no longer bound a log, since each rate-limited call adds two events that keep no charge. The prefix folds stay quadratic.
+- **ADR 0059** ("Cost"): the call budgets no longer bound a log, since each rate-limited call adds two events that keep no charge. The prefix folds stay quadratic. `fingerprint.check` no longer "only compares fields": it also refuses one it does not know (B08).
 - **ADR 0054** (known limit): a scout that spends its spare calls on rejections is now asked for the report on its last call.
 - **ADR 0079:** `REPORT_NOTE` also ends the prompt of the last scout call, when a tool call is left.
 - **ADR 0058** (decision 7): a question's later console lines are now prefixed.

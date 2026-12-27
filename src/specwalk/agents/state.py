@@ -42,8 +42,8 @@ from specwalk.rag import config
 from specwalk.rag.config import RagConfig
 
 MALFORMED_LIMIT = 3  # model outputs in a row that fail their schema
-# the owner's two inputs, small enough that every prompt fits its cap (ADR 0058; ADR 0052 had
-# 2000 and 16 000)
+# the owner's two inputs, cut so that prompts fit their caps (ADR 0058; ADR 0052 had 2000 and
+# 16 000). A long scout history can still pass its cap: ADR 0082, B05
 ANSWER_MAX = 500
 REQUEST_MAX = 2_000
 RESPONDENT = "terminal"  # who types an answer (ADR 0052, owner decision O7)

@@ -1346,6 +1346,17 @@ def test_the_last_scout_call_is_offered_no_tool_live_and_on_its_replay(monkeypat
     assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "done"
 
 
+def test_the_call_before_the_last_is_replayed_as_first_sent(monkeypatch):
+    # an open call is already charged: counted twice, its replay would ask for the report too early
+    script = [DONE, *[UNCITABLE] * 4, *[search(q) for q in QUERIES[:-1]]]
+    script += [KeyboardInterrupt(), search(QUERIES[-1]), REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    assert go(gateway, eid).phase == "done"
+    first, replayed = scout_prompts(adapter)[-3:-1]
+    assert replayed == first and first.endswith("Tool calls left: 2\n")
+
+
 @pytest.mark.parametrize(
     ("query", "tools", "refused"),
     [("job start", 8, []), (QUERIES[-1], 7, ["search_repeated"])],

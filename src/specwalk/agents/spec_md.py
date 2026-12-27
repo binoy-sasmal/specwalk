@@ -1,6 +1,6 @@
 """The renderers of `spec.md` (ADR 0056), a pure function of the fold, the data report and the
-finding IDs the generator was shown, and of `stopped.md` (ADR 0080), the report of a stopped
-engagement, from the same sections.
+finding IDs the accepted draft's prompt showed, and of `stopped.md` (ADR 0080), the report of a
+stopped engagement, from the same sections.
 
 Code writes the numbers, counts, locators, fingerprints and hashes of the Data coverage,
 Retrieval experiment and Provenance sections, read from the records, and under Findings what
@@ -270,7 +270,7 @@ def _where(locators: list[str], searches: list[str]) -> str:
 
 
 def _status(ident: str, draft: SpecDrafted, shown: frozenset[str]) -> str:
-    """What became of one finding: hidden from the generator, or shown and cited or not."""
+    """What became of one finding: not shown for the accepted draft, or shown and cited or not."""
     if ident not in shown:
         return HIDDEN
     citing = [f"R{n}" for n, r in enumerate(draft.requirements, 1) if ident in r.findings]

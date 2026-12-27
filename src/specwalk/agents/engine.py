@@ -371,7 +371,7 @@ def _prompt(state: State, tools: ScoutTools) -> tuple[Actor, list[dict[str, str]
     budget = state.started.budget
     stage = "interviewing" if state.phase == "awaiting_answer" else state.phase
     # a question is model text: one line in every prompt, so it can't forge an answer line
-    # (ADR 0082). The log, `spec.md` and the console keep it as asked
+    # (ADR 0082). The log, `spec.md` and `stopped.md` keep it as asked
     transcript = tuple((" ".join(q.split()), a) for q, a in state.transcript)
     if stage == "interviewing":
         view = interviewer.View(

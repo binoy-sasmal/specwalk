@@ -322,6 +322,7 @@ def test_no_part_of_a_question_starts_a_screen_line(monkeypatch, capsys, questio
     assert len(lines) > 1 and lines[0].startswith("[1/8] ")
     assert all(line.startswith("  ") for line in lines[1:])
     assert all(len(line) <= width for line in lines)  # a wide character takes two columns
+    assert columns >= 20 or max(len(line) for line in lines) > columns  # the floor is used
     assert "result:" in "".join(line[2:] for line in lines[1:])  # the forged text is all shown
 
 

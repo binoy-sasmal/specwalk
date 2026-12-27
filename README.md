@@ -168,7 +168,7 @@ On stdout:
 |---|---|
 | `engagement: run-eng-<26 hex>` | The handle, printed once startup is done. |
 | `embedding: n/m` | Progress of an embedding pass (see Run and Resume). |
-| `[n/8] <question>` then `> ` | The interviewer's question, wrapped to the terminal's width (half of it for text that is not ASCII), with every further line starting with two spaces; a terminal resized afterwards can still re-wrap a line. Format characters, zero-width joiners and soft hyphens among them, show as `\uXXXX`. Your answer is the line you type. |
+| `[n/8] <question>` then `> ` | The interviewer's question, wrapped to the terminal's width (half of it for text that is not ASCII), with every further line starting with two spaces. A terminal can still re-wrap a line if it is resized afterwards, or if it is narrower than 20 columns (40 for text that is not ASCII). Format characters, zero-width joiners and soft hyphens among them, show as `\uXXXX`. Your answer is the line you type. |
 | `answer must be 1 to 500 characters` | The answer was blank or too long, and is asked again. |
 | `result: <done\|stopped> (<reason>), questions asked: N, tool calls: N, findings: N` | How the engagement ended. |
 | `experiment: <intervention> <old> -> <new>; hits a/t -> b/t, gained g, lost l (<verdict>)` | Printed when the experiment was measured. `g` and `l` count the questions only the change hits and only the baseline hits; `spec.md` names them by ID. The verdict is `improved`, `unchanged` or `worse`. |
