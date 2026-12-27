@@ -56,7 +56,8 @@ from specwalk.agents.log import Actor, Log, open_log
 from specwalk.agents.scout_tools import ScoutTools
 from specwalk.agents.state import Budget, ToolCalled
 from specwalk.llm.adapters.fake import FakeAdapter
-from specwalk.llm.base import INVALID_OUTPUT, Completion, ProviderUnavailable
+from specwalk.llm.base import INVALID_OUTPUT, Completion, LlmAborted, ProviderUnavailable
+from specwalk.llm.base import Reason as LlmReason
 from specwalk.rag import prompts, run
 from specwalk.rag.config import RagConfig
 
@@ -1357,6 +1358,30 @@ def test_the_call_before_the_last_is_replayed_as_first_sent(monkeypatch):
     assert replayed == first and first.endswith("Tool calls left: 2\n")
 
 
+def test_a_charged_abort_counts_towards_the_last_scout_call(monkeypatch):
+    # audit B14: three refused reports, one abort that keeps its charge and seven searches are 11
+    aborted = LlmAborted(LlmReason.PROVIDER_REQUEST_REJECTED)
+    script = [DONE, aborted, *[UNCITABLE] * 3, *[search(q) for q in QUERIES], REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert raised(go, gateway, eid) is aborted
+    assert go(gateway, eid).phase == "done"
+    before, final = scout_prompts(adapter)[-2:]
+    assert before.endswith("Tool calls left: 2\n")
+    assert final.endswith(f"Tool calls left: 0\n{scout.REPORT_NOTE}")
+
+
+def test_a_rate_limit_before_the_last_scout_call_does_not_ask_early(monkeypatch):
+    # audit B14: the limited call gave its charge back, so call 11 is still not the last
+    script = [DONE, *[UNCITABLE] * 4, *[search(q) for q in QUERIES[:-1]]]
+    script += [ProviderUnavailable(86400), search(QUERIES[-1]), REPORT]
+    eid, gateway, adapter = begin(monkeypatch, *script)
+    assert isinstance(raised(go, gateway, eid), LlmAborted)
+    assert go(gateway, eid).phase == "done"
+    limited, again, final = scout_prompts(adapter)[-3:]
+    assert again == limited and again.endswith("Tool calls left: 2\n")
+    assert final.endswith(f"Tool calls left: 0\n{scout.REPORT_NOTE}")
+
+
 @pytest.mark.parametrize(
     ("query", "tools", "refused"),
     [("job start", 8, []), (QUERIES[-1], 7, ["search_repeated"])],
@@ -1372,6 +1397,15 @@ def test_a_search_made_on_the_last_scout_call_anyway(monkeypatch, query, tools, 
     )
     assert codes(eid)[4:] == refused
     assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "stopped"
+
+
+def test_a_search_on_the_replay_of_the_last_scout_call_runs(monkeypatch):
+    # audit B14: as on the live call, the search runs and is logged, and the budget then stops it
+    eid, gateway, _ = late_in_the_scout(monkeypatch, KeyboardInterrupt(), search("job start"))
+    assert isinstance(raised(go, gateway, eid), KeyboardInterrupt)
+    result = go(gateway, eid)
+    assert (result.reason, result.tool_calls) == ("budget_exhausted", 8)
+    assert codes(eid)[4:] == []
 
 
 # --- audit B07: two checks no test held ---

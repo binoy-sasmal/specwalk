@@ -46,3 +46,7 @@ The documents are now `spec-md-v9`.
 ## Independent source (decision rule 11)
 
 Nothing here reports how complete it is. Each code fix has a test that failed before it, or, for the three tests of B07, one that fails under the mutant it is there to catch.
+
+## Errata
+
+Erratum 2026-12-27 (re-audit B13): 'Resuming too early is no longer fatal' corrected to 'Resuming too early no longer uses up the budget. It can still end the run: four failed attempts in a row, none of which asks for a wait of over 90 s, stop it as `no_output`, which is final. That rule is older than this ADR (ADR 0057).'; decision unchanged.

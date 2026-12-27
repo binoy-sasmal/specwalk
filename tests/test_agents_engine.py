@@ -969,8 +969,9 @@ def test_the_fold_gives_a_rate_limited_call_its_charge_back():
     log = [begun(), charge()]
     limited = fold([*log, aborted_call("provider_rate_limited")])
     assert (limited.charges, limited.aborts, limited.open_call) == (0, 1, False)
-    other = fold([*log, aborted_call("provider_request_rejected")])  # the control
-    assert (other.charges, other.aborts, other.open_call) == (1, 1, False)
+    for code in state.CALL_ABORT_CODES - {"provider_rate_limited"}:  # every other abort keeps it
+        other = fold([*log, aborted_call(code)])
+        assert (other.charges, other.aborts, other.open_call) == (1, 1, False), code
 
 
 @pytest.mark.parametrize(
