@@ -35,7 +35,7 @@ The documents are now `spec-md-v9`.
 ## Consequences
 
 - **Older logs no longer resume or verify** with a build that has this change, finished, open and stopped ones alike: the fingerprint differs (`templates`, in its `spec_md` hash). The build that wrote a log can still check it.
-- **Resuming too early is no longer fatal.** The budgets bound the calls that were not rate-limited. They no longer bound how often the owner may resume while limited, or the requests sent to the provider. This rests on a person typing each resume: an MCP `resume` needs a bound of its own.
+- **Resuming too early no longer uses up the budget.** It can still end the run: four failed attempts in a row, none of which asks for a wait of over 90 s, stop it as `no_output`, which is final. That rule is older than this ADR (ADR 0057). The budgets bound the calls that were not rate-limited. They no longer bound how often the owner may resume while limited, or the requests sent to the provider. This rests on a person typing each resume: an MCP `resume` needs a bound of its own.
 - **A logged abort code now changes the budget.** A rebuilt log can relabel an abort as rate-limited, or the reverse. Only a head receipt catches it.
 - **The last scout prompt can be up to 228 characters longer** than before, on a run that had a tool call left there. Near the cap it can show one result fewer in full, or stop `prompt_too_large`, which is terminal.
 - **The scout can stop `prompt_too_large` well below the maximum inputs** (B05, unchanged in kind). Measured through the engine after eight searches, on this change: it starts at 8,213 of the 10,000 characters of request, questions and answers with queries of 200 characters, 8,613 with 150 and 9,333 with 60. A long locator in a `read_block` header lowers it further.
@@ -46,3 +46,7 @@ The documents are now `spec-md-v9`.
 ## Independent source (decision rule 11)
 
 Nothing here reports how complete it is. Each code fix has a test that failed before it, or, for the three tests of B07, one that fails under the mutant it is there to catch.
+
+## Errata
+
+Erratum 2026-12-27 (#227, re-audit B13): 'Resuming too early is no longer fatal' corrected to 'Resuming too early no longer uses up the budget. It can still end the run: four failed attempts in a row, none of which asks for a wait of over 90 s, stop it as `no_output`, which is final. That rule is older than this ADR (ADR 0057).'; decision unchanged.
