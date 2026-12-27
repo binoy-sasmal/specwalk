@@ -67,3 +67,7 @@ If Groq refuses a reply under the schema, that is `proposal_malformed:refused_ou
 ## Independent source (decision rule 11)
 
 The list of topics is the closed list in code, and the report is derived from the log. Nothing independent says whether a question was filed under the right topic.
+
+## Errata
+
+Erratum 2026-12-27 (#223): '`done` was rare before this change too' corrected to 'No `done` was seen before this change either: the six logs contain none, and they used the old prompt. By the plan's own rule the live test was inconclusive on `done`.'; decision unchanged.

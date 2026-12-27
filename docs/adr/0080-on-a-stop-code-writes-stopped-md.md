@@ -31,3 +31,7 @@ This also narrows ADR 0056's "`write_spec` writes `spec.md`" and its "v0.1 write
 ## Independent source (decision rule 11)
 
 The report has none of its own: it is derived from the log. The log's own sources are the corpus index (tool replay), the bench measured again and a head receipt kept elsewhere.
+
+## Errata
+
+Erratum 2026-12-27 (#223): 'The `v0.2.0` tag can still check them.' corrected to 'The `v0.2.0` tag can check only the logs its own build wrote.'; decision unchanged.
