@@ -1406,6 +1406,7 @@ def test_a_search_on_the_replay_of_the_last_scout_call_runs(monkeypatch):
     result = go(gateway, eid)
     assert (result.reason, result.tool_calls) == ("budget_exhausted", 8)
     assert codes(eid)[4:] == []
+    assert engine.verify(gateway, eid, corpus=CORPUS, bench=BENCH).phase == "stopped"
 
 
 # --- audit B07: two checks no test held ---
