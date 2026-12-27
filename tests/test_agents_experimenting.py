@@ -611,6 +611,17 @@ def test_the_first_differing_field_is_still_named_first():
         assert str(error) == f"engagement_fingerprint_mismatch:{field}"
 
 
+def test_the_fingerprint_check_refuses_a_recorded_field_it_does_not_know():
+    """B08: a field nothing compares is a log this code did not write. The known fields are
+    compared first, so an older log still reports its mismatch."""
+    current = {field: 1 for field in fingerprint.FIELDS}
+    fingerprint.check(dict(current), current)  # the control
+    error = raised(fingerprint.check, {**current, "extra": 1}, current)
+    assert str(error) == "event_malformed:unknown_field"
+    error = raised(fingerprint.check, {**current, "extra": 1, "render": 2}, current)
+    assert str(error) == "engagement_fingerprint_mismatch:render"
+
+
 # --- the fold's own checks ---
 
 CONFIG = BASELINE.model_dump(mode="json")

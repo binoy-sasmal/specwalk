@@ -390,7 +390,7 @@ def open_log(
         if mode == "rwc":
             _create(connection, engagement_id, clock, first)
         detail = _verify(connection, engagement_id)
-    except sqlite3.Error:
+    except (sqlite3.Error, UnicodeDecodeError):  # damage can leave SQLite's error text not UTF-8
         failed = True
     except BaseException:
         if connection is not None:

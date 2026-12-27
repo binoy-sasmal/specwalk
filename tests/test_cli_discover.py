@@ -1052,3 +1052,23 @@ def test_verify_prints_the_stopped_line_and_an_edited_file_its_code_only(term):
     assert verified(term, eid, 1) == f"engagement: {eid}\n"
     assert term.err() == "aborted: stopped_file_unbound:missing\n"
     assert not paths.ERRORS_DIR.exists() and SECRET not in term.text()
+
+
+# --- audit B12: damage that SQLite reports as bytes that are not UTF-8 ---
+
+
+@pytest.mark.parametrize("how", ["--verify", "--resume"])
+def test_invalid_utf8_in_the_stored_schema_is_an_unreadable_log(term, how):
+    term.play([DONE, REPORT], [])
+    assert cli.main(["discover", term.request()]) == 0
+    eid = term.engagement()
+    database = run.RUNS_DIR / eid / "events.sqlite"
+    good = database.read_bytes()
+    at = good.index(b"TABLE events(")  # in the stored SQL: its parse error quotes the bytes
+    database.write_bytes(good[:at] + bytes([good[at] | 0x80]) + good[at + 1 :])
+    term.err()
+    assert cli.main(["discover", how, eid]) == 1
+    assert term.err() == "aborted: event_log_unreadable\n"
+    assert not paths.ERRORS_DIR.exists()  # a coded abort: no error record
+    database.write_bytes(good)  # the control: the undamaged log
+    assert cli.main(["discover", "--verify", eid]) == 0
